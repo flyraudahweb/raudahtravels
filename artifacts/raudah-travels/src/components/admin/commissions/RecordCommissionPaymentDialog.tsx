@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -22,6 +22,7 @@ import { uploadFile } from "@/lib/upload";
 import {
   commissionApi,
   fmtNaira,
+  type CommissionPaymentItem,
   type CommissionPaymentSettings,
   type CommissionRecordItem,
 } from "@/lib/commissionPayments";
@@ -85,6 +86,7 @@ export function RecordCommissionPaymentDialog({
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState("");
+  const busy = useRef(false);
 
   useEffect(() => {
     if (open && records.length > 0) {
@@ -138,7 +140,8 @@ export function RecordCommissionPaymentDialog({
   const agentId = records[0]?.agentId || "";
 
   const handleEvidenceUpload = async (file: File | null) => {
-    if (!file) return;
+    if (!file || busy.current) return;
+    busy.current = true;
     setUploading(true);
     try {
       const url = await uploadFile(file, "receipts");
@@ -151,13 +154,14 @@ export function RecordCommissionPaymentDialog({
         variant: "destructive",
       });
     } finally {
+      busy.current = false;
       setUploading(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!agentId || records.length === 0) return;
+    if (busy.current || !idempotencyKey || !agentId || records.length === 0) return;
 
     const allocations: { commissionRecordId: string; amount: number }[] = [];
     for (const r of records) {
@@ -200,18 +204,22 @@ export function RecordCommissionPaymentDialog({
     }
 
     const parsedDate = new Date(paymentDate);
-    if (Number.isNaN(parsedDate.getTime())) {
+    if (!Number.isFinite(parsedDate.getTime()) || parsedDate.getTime() > Date.now()) {
       toast({
         title: "Invalid payment date",
-        description: "Please select a valid payment date and time.",
+        description: "Enter the date and time the payout already happened.",
         variant: "destructive",
       });
       return;
     }
 
+    busy.current = true;
     setSubmitting(true);
     try {
-      await commissionApi("/api/admin/commission-payments/payments", {
+      const result = await commissionApi<{
+        payment: CommissionPaymentItem;
+        idempotentReplay: boolean;
+      }>("/api/admin/commission-payments/payments", {
         method: "POST",
         body: JSON.stringify({
           agentId,
@@ -241,13 +249,13 @@ export function RecordCommissionPaymentDialog({
         }),
       });
 
+      const { payment } = result;
+      let title = "Payout record saved";
+      if (result.idempotentReplay) title = "Existing payout record found";
+      if (payment.status === "pending_verification") title = "Payout awaiting verification";
       toast({
-        title: willRequireApproval
-          ? "Payment submitted for verification"
-          : "Commission payment recorded",
-        description: willRequireApproval
-          ? `${fmtNaira(totalBeingPaid)} to ${agentName} is awaiting finance approval.`
-          : `${fmtNaira(totalBeingPaid)} paid to ${agentName} successfully.`,
+        title,
+        description: `${payment.paymentNumber} · ${fmtNaira(payment.totalAmount)} · ${agentName}`,
       });
       onSuccess();
       onClose();
@@ -258,21 +266,24 @@ export function RecordCommissionPaymentDialog({
         variant: "destructive",
       });
     } finally {
+      busy.current = false;
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+    <Dialog open={open} onOpenChange={(v) => !v && !busy.current && onClose()}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-black text-[#1C1F66] flex items-center gap-2">
             <Banknote className="w-5 h-5 text-[#FF3B00]" />
-            Record Commission Payment
+            Record an existing payout
           </DialogTitle>
           <DialogDescription>
-            Disburse full or partial commission payment to{" "}
-            <span className="font-bold text-[#1C1F66]">{agentName}</span>.
+            Enter the amount already paid to{" "}
+            <span className="font-bold text-[#1C1F66]">{agentName}</span> and
+            the original payment date. This form updates the commission ledger
+            only.
           </DialogDescription>
         </DialogHeader>
 
@@ -397,6 +408,7 @@ export function RecordCommissionPaymentDialog({
               <Input
                 type="datetime-local"
                 value={paymentDate}
+                max={toLocalDateTimeInputValue()}
                 onChange={(e) => setPaymentDate(e.target.value)}
                 required
               />
@@ -478,13 +490,14 @@ export function RecordCommissionPaymentDialog({
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs text-[#334155]">
-                    Cash Voucher / Receipt Ref
+                    Cash Voucher / Receipt Ref <span className="text-red-500">*</span>
                   </Label>
                   <Input
                     value={cashVoucherNumber}
                     onChange={(e) => setCashVoucherNumber(e.target.value)}
-                    placeholder="CV-2026-001 (optional)"
+                    placeholder="CV-2026-001"
                     className="bg-white"
+                    required
                   />
                 </div>
               </div>
@@ -599,7 +612,12 @@ export function RecordCommissionPaymentDialog({
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#F1F5F9]">
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => !busy.current && onClose()}
+              disabled={submitting || uploading}
+            >
               Cancel
             </Button>
             <Button
@@ -614,7 +632,7 @@ export function RecordCommissionPaymentDialog({
               )}
               {willRequireApproval
                 ? `Submit for Approval (${fmtNaira(totalBeingPaid)})`
-                : `Confirm Payment (${fmtNaira(totalBeingPaid)})`}
+                : `Record payout (${fmtNaira(totalBeingPaid)})`}
             </Button>
           </div>
         </form>

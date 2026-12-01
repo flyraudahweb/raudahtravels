@@ -218,6 +218,10 @@ const cancelReasonSchema = z.object({
   reason: z.string().trim().min(3, "Please provide a reason (at least 3 characters)").max(1000),
 });
 
+const cancelPaymentSchema = cancelReasonSchema.extend({
+  expectedStatus: z.enum(["pending_verification", "completed"]),
+});
+
 const reconcileSchema = z.object({
   reconciled: z.boolean(),
   reconciliationReference: z.string().trim().max(160).optional(),
@@ -417,10 +421,11 @@ router.post(
   requireCommissionAccess("approve"),
   async (req, res) => {
     try {
-      const { reason } = cancelReasonSchema.parse(req.body);
+      const { reason, expectedStatus } = cancelPaymentSchema.parse(req.body);
       const payment = await cancelOrReverseCommissionPayment(
         String(req.params.id),
         reason,
+        expectedStatus,
         actorFromReq(req),
       );
       return res.json({ payment });

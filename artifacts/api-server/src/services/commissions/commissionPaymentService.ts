@@ -6,6 +6,7 @@ import {
   gte,
   inArray,
   lte,
+  ne,
   sql,
 } from "drizzle-orm";
 import {
@@ -287,7 +288,7 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
 
   if (missingRows.length === 0) return 0;
 
-  // Fetch any orphaned unpaid online records (e.g. from package upgrades) in one query
+  // Keep funded records linked to their original payout history after a package change.
   const bookingIds = [...new Set(missingRows.map((r) => r.bookingId).filter(Boolean))];
   const orphanedRows = bookingIds.length
     ? await db
@@ -298,13 +299,16 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
             eq(commissionRecordsTable.bookingType, "online"),
             inArray(commissionRecordsTable.bookingId, bookingIds),
             sql`${commissionRecordsTable.sourceCommissionId} IS NULL`,
-            eq(commissionRecordsTable.amountPaid, "0.00"),
-            eq(commissionRecordsTable.pendingVerificationAmount, "0.00"),
+            ne(commissionRecordsTable.status, "cancelled"),
           ),
         )
+        .orderBy(commissionRecordsTable.id)
     : [];
-  const orphanedByBooking = new Map(
-    orphanedRows.map((r) => [r.bookingId!, r]),
+  const fundedBookings = new Set(
+    orphanedRows.filter((r) => r.status !== "unpaid").map((r) => r.bookingId),
+  );
+  const orphanedByBookingAndAgent = new Map(
+    orphanedRows.map((r) => [JSON.stringify([r.bookingId, r.agentId]), r]),
   );
 
   let synced = 0;
@@ -313,6 +317,7 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
   for (const row of missingRows) {
     const commKobo = toKobo(row.commissionAmount);
     if (commKobo <= 0) continue;
+    if (fundedBookings.has(row.bookingId)) continue;
 
     const netPriceKobo = toKobo(row.bookingTotalPrice);
     const originalBookingKobo = Math.max(netPriceKobo, netPriceKobo + commKobo);
@@ -323,27 +328,39 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
     const bookingRef =
       row.bookingReference?.trim() || `BK-${shortRefToken(row.bookingId)}`;
 
-    const orphanedUnpaid = orphanedByBooking.get(row.bookingId);
+    const isLegacyPaid = row.legacyStatus === "paid";
+    const orphanedUnpaid = orphanedByBookingAndAgent.get(
+      JSON.stringify([row.bookingId, row.agentId]),
+    );
     if (orphanedUnpaid) {
-      orphanedByBooking.delete(row.bookingId);
-      await db
+      const adopted = await db
         .update(commissionRecordsTable)
         .set({
           sourceCommissionId: row.commissionId,
-          agentId: row.agentId,
           bookingReference: bookingRef,
           customerName,
           packageOrService: row.packageName || orphanedUnpaid.packageOrService,
           bookingAmount: dbMoney(originalBookingKobo),
           commissionAmount: dbMoney(commKobo),
+          ...(isLegacyPaid && { amountPaid: dbMoney(commKobo), status: "paid" }),
           updatedAt: new Date(),
         })
-        .where(eq(commissionRecordsTable.id, orphanedUnpaid.id));
-      synced++;
+        .where(
+          and(
+            eq(commissionRecordsTable.id, orphanedUnpaid.id),
+            eq(commissionRecordsTable.agentId, row.agentId),
+            sql`${commissionRecordsTable.sourceCommissionId} IS NULL`,
+            eq(commissionRecordsTable.status, "unpaid"),
+            eq(commissionRecordsTable.amountPaid, "0.00"),
+            eq(commissionRecordsTable.pendingVerificationAmount, "0.00"),
+          ),
+        )
+        .returning({ id: commissionRecordsTable.id });
+      // A competing write may have funded or adopted the row while sync waited.
+      synced += adopted.length;
       continue;
     }
 
-    const isLegacyPaid = row.legacyStatus === "paid";
     toInsert.push({
       id: randomUUID(),
       commissionReference: `COM-ONL-${shortRefToken(row.commissionId)}`,
@@ -703,10 +720,23 @@ export async function recordCommissionPayment(
   if (Number.isNaN(paymentDate.getTime())) {
     throw new CommissionServiceError(400, "Invalid payment date");
   }
+  if (paymentDate.getTime() > Date.now()) {
+    throw new CommissionServiceError(400, "Payment date cannot be in the future");
+  }
 
   const txRef = input.transactionReference?.trim() || null;
   const idempotencyKey = input.idempotencyKey?.trim() || null;
   const evidenceUrl = input.evidenceUrl?.trim() || null;
+  const submittedDetails = {
+    evidenceUrl,
+    description: input.description?.trim() || null,
+    bankName: input.bankName?.trim() || null,
+    accountNumber: input.accountNumber?.trim() || null,
+    cashRecipientName: input.cashRecipientName?.trim() || null,
+    cashVoucherNumber: input.cashVoucherNumber?.trim() || null,
+  };
+  const { cashVoucherNumber } = submittedDetails;
+  const requestedAuthorizer = input.authorizedBy?.trim() || null;
 
   if (
     evidenceUrl &&
@@ -734,12 +764,27 @@ export async function recordCommissionPayment(
         );
       }
 
-      // 1. Idempotency replay check (must match agent, total, method, and exact allocations)
+      // Serialize requests sharing a key before checking for a saved payout.
       if (idempotencyKey) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`commission-payout:${idempotencyKey}`}, 0))`,
+        );
         const existingByKey = await tx.query.commissionPaymentsTable.findFirst({
           where: eq(commissionPaymentsTable.idempotencyKey, idempotencyKey),
         });
         if (existingByKey) {
+          const originalAudit = await tx.query.commissionPaymentAuditLogsTable.findFirst({
+            where: and(
+              eq(commissionPaymentAuditLogsTable.paymentId, existingByKey.id),
+              inArray(commissionPaymentAuditLogsTable.action, [
+                "payment_initiated",
+                "payment_completed",
+              ]),
+            ),
+          });
+          const originalDetails = originalAudit?.details as
+            | { requestedAuthorizer?: string | null }
+            | undefined;
           const existingAllocs = await tx
             .select({
               commissionRecordId:
@@ -762,6 +807,16 @@ export async function recordCommissionPayment(
             existingByKey.agentId !== input.agentId ||
             toKobo(existingByKey.totalAmount) !== totalKobo ||
             existingByKey.paymentMethod !== methodMeta.key ||
+            (methodMeta.key === "other" &&
+              existingByKey.paymentMethodLabel !== methodMeta.label) ||
+            existingByKey.transactionReference?.toLowerCase() !==
+              txRef?.toLowerCase() ||
+            (Object.keys(submittedDetails) as (keyof typeof submittedDetails)[])
+              .some((key) => existingByKey[key] !== submittedDetails[key]) ||
+            (originalDetails?.requestedAuthorizer !== undefined &&
+              originalDetails.requestedAuthorizer !== requestedAuthorizer) ||
+            (input.paymentDate &&
+              existingByKey.paymentDate.getTime() !== paymentDate.getTime()) ||
             existingSig !== incomingSig
           ) {
             throw new CommissionServiceError(
@@ -772,6 +827,31 @@ export async function recordCommissionPayment(
           }
           const enriched = await hydrateSinglePayment(tx, existingByKey.id);
           return { payment: enriched, idempotentReplay: true };
+        }
+      }
+
+      if (methodMeta.key === "cash") {
+        if (!cashVoucherNumber) {
+          throw new CommissionServiceError(400, "A cash voucher or receipt reference is required.");
+        }
+        await tx.execute(sql`
+          SELECT pg_advisory_xact_lock(
+            hashtextextended('commission-cash-voucher:' || lower(${cashVoucherNumber}), 0)
+          )
+        `);
+        const duplicate = await tx.execute(sql`
+          SELECT payment_number FROM commission_payments
+          WHERE payment_method = 'cash'
+            AND lower(cash_voucher_number) = lower(${cashVoucherNumber})
+            AND status IN ('pending_verification', 'completed')
+          LIMIT 1
+        `);
+        if (duplicate.rows.length > 0) {
+          throw new CommissionServiceError(
+            409,
+            `Cash voucher already recorded on payout ${duplicate.rows[0].payment_number}.`,
+            "DUPLICATE_CASH_VOUCHER",
+          );
         }
       }
 
@@ -841,6 +921,13 @@ export async function recordCommissionPayment(
             `Commission record ${rec.commissionReference} is cancelled and cannot be paid`,
           );
         }
+        if (rec.bookingType === "online" && !rec.sourceCommissionId) {
+          throw new CommissionServiceError(
+            409,
+            "The source commission changed. Review the booking before recording another payout.",
+            "COMMISSION_SOURCE_CHANGED",
+          );
+        }
         const commissionKobo = toKobo(rec.commissionAmount);
         const paidKobo = toKobo(rec.amountPaid);
         const pendingKobo = toKobo(rec.pendingVerificationAmount);
@@ -882,10 +969,10 @@ export async function recordCommissionPayment(
         confirmedByName = actor.fullName;
         confirmedAt = now;
 
-        if (input.authorizedBy) {
+        if (requestedAuthorizer) {
           const authProfile = await tx.query.profilesTable.findFirst({
             where: and(
-              eq(profilesTable.id, input.authorizedBy),
+              eq(profilesTable.id, requestedAuthorizer),
               eq(profilesTable.accountStatus, "active"),
               inArray(profilesTable.role, ["super_admin", "admin", "staff"]),
             ),
@@ -919,12 +1006,7 @@ export async function recordCommissionPayment(
         paymentDate,
         transactionReference: txRef,
         idempotencyKey,
-        description: input.description?.trim() || null,
-        evidenceUrl,
-        bankName: input.bankName?.trim() || null,
-        accountNumber: input.accountNumber?.trim() || null,
-        cashRecipientName: input.cashRecipientName?.trim() || null,
-        cashVoucherNumber: input.cashVoucherNumber?.trim() || null,
+        ...submittedDetails,
         status: paymentStatus,
         processedBy: actor.id,
         processedByName: actor.fullName,
@@ -972,8 +1054,9 @@ export async function recordCommissionPayment(
           evidenceUrl,
           bankName: input.bankName?.trim() || null,
           cashRecipientName: input.cashRecipientName?.trim() || null,
-          cashVoucherNumber: input.cashVoucherNumber?.trim() || null,
+          cashVoucherNumber,
           status: paymentStatus,
+          requestedAuthorizer,
           authorizedByName,
           allocations: normalizedAllocations.map((a) => ({
             commissionRecordId: a.commissionRecordId,
@@ -1100,6 +1183,7 @@ export async function approveCommissionPayment(
 export async function cancelOrReverseCommissionPayment(
   paymentId: string,
   reason: string,
+  expectedStatus: "pending_verification" | "completed",
   actor: CommissionActor,
 ) {
   const trimmedReason = reason.trim();
@@ -1125,15 +1209,16 @@ export async function cancelOrReverseCommissionPayment(
       throw new CommissionServiceError(404, "Commission payment not found");
     }
 
-    if (payment.status === "cancelled" || payment.status === "reversed") {
+    if (payment.status !== expectedStatus) {
       throw new CommissionServiceError(
         409,
-        `Payment ${payment.paymentNumber} has already been ${payment.status}.`,
+        "This payout status changed. Close the dialog and review the latest status before trying again.",
+        "PAYOUT_STATUS_CHANGED",
       );
     }
 
     const nextStatus =
-      payment.status === "pending_verification" ? "cancelled" : "reversed";
+      expectedStatus === "pending_verification" ? "cancelled" : "reversed";
     const auditAction =
       nextStatus === "cancelled" ? "payment_cancelled" : "payment_reversed";
 
@@ -1269,12 +1354,10 @@ function serializeCommissionRecord(
   const outstandingBalance = fromKobo(
     Math.max(0, toKobo(commissionAmount) - toKobo(amountPaid)),
   );
-  const availableToPay = fromKobo(
-    Math.max(
-      0,
-      toKobo(commissionAmount) - toKobo(amountPaid) - toKobo(pendingVerificationAmount),
-    ),
-  );
+  const sourceChanged = r.bookingType === "online" && !r.sourceCommissionId;
+  const availableToPay = sourceChanged
+    ? 0
+    : fromKobo(Math.max(0, toKobo(outstandingBalance) - toKobo(pendingVerificationAmount)));
   return {
     id: r.id,
     commissionReference: r.commissionReference,

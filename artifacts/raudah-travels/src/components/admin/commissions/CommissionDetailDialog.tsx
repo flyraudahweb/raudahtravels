@@ -172,11 +172,20 @@ export function CommissionDetailDialog({
                       }}
                     >
                       <Banknote className="w-4 h-4 mr-1.5" />
-                      Record Payment ({fmtNaira(rec.availableToPay)})
+                      Record an existing payout
                     </Button>
                   )}
                 </div>
               </div>
+
+              {rec.bookingType === "online" &&
+                !rec.sourceCommissionId &&
+                rec.outstandingBalance > 0 &&
+                rec.status !== "cancelled" && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    The source commission changed. Review the booking before recording another payout.
+                  </p>
+                )}
 
               {showCancelOffline && canCancelOfflineRecord && (
                 <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">

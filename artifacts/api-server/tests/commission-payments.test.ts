@@ -354,39 +354,51 @@ describe("Agent Commission Payment Management System", () => {
 
     // First payment: ₦20,000 by bank transfer
     const idemKey1 = randomUUID();
-    const pay1 = await api("/admin/commission-payments/payments", {
-      method: "POST",
-      user: "clerk-accounts",
-      body: {
-        agentId: agentAId,
-        allocations: [{ commissionRecordId: rec.id, amount: 20000 }],
-        paymentMethod: "bank_transfer",
-        transactionReference: "NIP-GTB-2026-0001",
-        bankName: "GTBank",
-        accountNumber: "0123456789",
-        description: "First tranche bank transfer",
-        idempotencyKey: idemKey1,
-      },
+    const firstPayout = {
+      agentId: agentAId,
+      allocations: [{ commissionRecordId: rec.id, amount: 20000 }],
+      paymentMethod: "bank_transfer",
+      transactionReference: "NIP-GTB-2026-0001",
+      bankName: "GTBank",
+      accountNumber: "0123456789",
+      description: "First tranche bank transfer",
+      paymentDate: new Date(Date.now() - 86_400_000).toISOString(),
+      idempotencyKey: idemKey1,
+    };
+    const submitFirstPayout = (body: typeof firstPayout) =>
+      api("/admin/commission-payments/payments", {
+        method: "POST",
+        user: "clerk-accounts",
+        body,
+      });
+    const futurePayout = await submitFirstPayout({
+      ...firstPayout,
+      paymentDate: new Date(Date.now() + 86_400_000).toISOString(),
     });
-    expect(pay1.status).toBe(201);
+    expect(futurePayout.status).toBe(400);
+
+    const [replay1, pay1] = (await Promise.all([
+      submitFirstPayout(firstPayout),
+      submitFirstPayout(firstPayout),
+    ])).sort((a, b) => a.status - b.status);
+    expect([replay1.status, pay1.status]).toEqual([200, 201]);
     expect(pay1.json.payment.status).toBe("completed");
     expect(pay1.json.payment.totalAmount).toBe(20000);
-
-    // Idempotent replay with same key returns existing payment (no duplicate)
-    const replay1 = await api("/admin/commission-payments/payments", {
-      method: "POST",
-      user: "clerk-accounts",
-      body: {
-        agentId: agentAId,
-        allocations: [{ commissionRecordId: rec.id, amount: 20000 }],
-        paymentMethod: "bank_transfer",
-        transactionReference: "NIP-GTB-2026-0001",
-        idempotencyKey: idemKey1,
-      },
-    });
-    expect(replay1.status).toBe(200);
+    expect(pay1.json.payment.paymentDate).toBe(firstPayout.paymentDate);
     expect(replay1.json.idempotentReplay).toBe(true);
     expect(replay1.json.payment.id).toBe(pay1.json.payment.id);
+    const changedReference = await submitFirstPayout({
+      ...firstPayout,
+      transactionReference: "NIP-GTB-2026-0002",
+    });
+    expect(changedReference.status).toBe(409);
+    expect(changedReference.json.code).toBe("IDEMPOTENCY_CONFLICT");
+    const changedAccount = await submitFirstPayout({
+      ...firstPayout,
+      accountNumber: "1123456789",
+    });
+    expect(changedAccount.status).toBe(409);
+    expect(changedAccount.json.code).toBe("IDEMPOTENCY_CONFLICT");
 
     // Duplicate transaction reference with a new idempotency key is rejected (409)
     const dupRef = await api("/admin/commission-payments/payments", {
@@ -403,20 +415,27 @@ describe("Agent Commission Payment Management System", () => {
     expect(dupRef.status).toBe(409);
 
     // Second payment: ₦15,000 in cash -> total paid ₦35,000, balance ₦15,000, status: partially_paid
-    const pay2 = await api("/admin/commission-payments/payments", {
-      method: "POST",
-      user: "clerk-accounts",
-      body: {
-        agentId: agentAId,
-        allocations: [{ commissionRecordId: rec.id, amount: 15000 }],
-        paymentMethod: "cash",
-        cashRecipientName: "Musa Bello",
-        cashVoucherNumber: "CV-2026-101",
-        description: "Second tranche cash disbursement",
-        idempotencyKey: randomUUID(),
-      },
-    });
+    const cashBody = {
+      agentId: agentAId,
+      allocations: [{ commissionRecordId: rec.id, amount: 15000 }],
+      paymentMethod: "cash",
+      cashRecipientName: "Musa Bello",
+      description: "Second tranche cash disbursement",
+    };
+    const submitCash = (cashVoucherNumber?: string) =>
+      api("/admin/commission-payments/payments", {
+        method: "POST",
+        user: "clerk-accounts",
+        body: { ...cashBody, cashVoucherNumber, idempotencyKey: randomUUID() },
+      });
+    expect((await submitCash()).status).toBe(400);
+    const [pay2, duplicateVoucher] = (await Promise.all([
+      submitCash("CV-2026-101"),
+      submitCash("cv-2026-101"),
+    ])).sort((a, b) => a.status - b.status);
     expect(pay2.status).toBe(201);
+    expect(duplicateVoucher.status).toBe(409);
+    expect(duplicateVoucher.json.code).toBe("DUPLICATE_CASH_VOUCHER");
 
     const midDetail = await api(`/admin/commission-payments/records/${rec.id}`, {
       user: "clerk-accounts",
@@ -434,6 +453,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: rec.id, amount: 15001 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-102",
         idempotencyKey: randomUUID(),
       },
     });
@@ -479,6 +499,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: rec.id, amount: 1 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-103",
         idempotencyKey: randomUUID(),
       },
     });
@@ -562,6 +583,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentBId,
         allocations: [{ commissionRecordId: recId, amount: 20000 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-APPROVAL",
         idempotencyKey: randomUUID(),
       },
     });
@@ -585,7 +607,10 @@ describe("Agent Commission Payment Management System", () => {
       {
         method: "POST",
         user: "clerk-finance",
-        body: { reason: "Entered wrong amount; will re-issue" },
+        body: {
+          reason: "Entered wrong amount; will re-issue",
+          expectedStatus: "pending_verification",
+        },
       },
     );
     expect(cancelOk.status).toBe(200);
@@ -607,6 +632,20 @@ describe("Agent Commission Payment Management System", () => {
     expect(approved.json.payment.status).toBe("completed");
     expect(approved.json.payment.authorizedByName).toBe("Fatima Finance");
     expect(approved.json.payment.confirmedByName).toBe("Fatima Finance");
+
+    const staleCancel = await api(
+      `/admin/commission-payments/payments/${paymentId}/cancel`,
+      {
+        method: "POST",
+        user: "clerk-super",
+        body: {
+          reason: "Cancel requested before approval",
+          expectedStatus: "pending_verification",
+        },
+      },
+    );
+    expect(staleCancel.status).toBe(409);
+    expect(staleCancel.json.code).toBe("PAYOUT_STATUS_CHANGED");
 
     const afterApprove = await api(
       `/admin/commission-payments/records/${recId}`,
@@ -639,7 +678,10 @@ describe("Agent Commission Payment Management System", () => {
       {
         method: "POST",
         user: "clerk-finance",
-        body: { reason: "Cheque bounced due to signature mismatch" },
+        body: {
+          reason: "Cheque bounced due to signature mismatch",
+          expectedStatus: "completed",
+        },
       },
     );
     expect(reversed.status).toBe(200);
@@ -690,6 +732,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: offA.json.record.id, amount: 10000 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-RBAC",
         idempotencyKey: randomUUID(),
       },
     });
@@ -705,6 +748,7 @@ describe("Agent Commission Payment Management System", () => {
           { commissionRecordId: offB.json.record.id, amount: 5000 },
         ],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-CROSS-AGENT",
         idempotencyKey: randomUUID(),
       },
     });
@@ -866,7 +910,10 @@ describe("Agent Commission Payment Management System", () => {
       {
         method: "POST",
         user: "clerk-finance",
-        body: { reason: "Bank returned transfer due to account name mismatch" },
+        body: {
+          reason: "Bank returned transfer due to account name mismatch",
+          expectedStatus: "completed",
+        },
       },
     );
     expect(rev.status).toBe(200);
@@ -928,6 +975,7 @@ describe("Agent Commission Payment Management System", () => {
           agentId: agentAId,
           allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
           paymentMethod: "cash",
+          cashVoucherNumber: "CV-2026-EVIDENCE",
           evidenceUrl: badUrl,
           idempotencyKey: randomUUID(),
         },
@@ -943,6 +991,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-AUTHORIZER",
         authorizedBy: regularUserId,
         idempotencyKey: randomUUID(),
       },
@@ -958,6 +1007,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
         paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-VALID",
         evidenceUrl: "/api/files/receipts/sample-receipt-1.pdf",
         authorizedBy: financeMgrId,
         idempotencyKey: sharedKey,
@@ -965,6 +1015,21 @@ describe("Agent Commission Payment Management System", () => {
     });
     expect(okPay.status).toBe(201);
     expect(okPay.json.payment.authorizedByName).toBe("Fatima Finance");
+    const editedEvidence = await api("/admin/commission-payments/payments", {
+      method: "POST",
+      user: "clerk-accounts",
+      body: {
+        agentId: agentAId,
+        allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
+        paymentMethod: "cash",
+        cashVoucherNumber: "CV-2026-VALID",
+        evidenceUrl: "/api/files/receipts/replacement.pdf",
+        authorizedBy: financeMgrId,
+        idempotencyKey: sharedKey,
+      },
+    });
+    expect(editedEvidence.status).toBe(409);
+    expect(editedEvidence.json.code).toBe("IDEMPOTENCY_CONFLICT");
 
     // Reusing same idempotencyKey for same agent & same amount, but DIFFERENT record -> 409 conflict
     const conflictKey = await api("/admin/commission-payments/payments", {
@@ -1013,5 +1078,59 @@ describe("Agent Commission Payment Management System", () => {
     expect(r2.status).toBe(200);
     expect(r3.status).toBe(200);
     expect(r2.json.records.filter((r: any) => r.bookingType === "online")).toHaveLength(1);
+  });
+
+  it("keeps a funded commission attached to its payout history when its source is replaced", async () => {
+    await registrationService.createBooking({
+      packageId,
+      agentId: agentAId,
+      firstName: "Commission",
+      lastName: "Source Change",
+      paymentMethod: "cash",
+      amountPaid: 450000,
+      markVerified: true,
+      registeredByStaffId: superAdminId,
+    });
+    const list = () => api("/admin/commission-payments/records", {
+      user: "clerk-accounts",
+    });
+    const { records: [original] } = (await list()).json;
+    const postPayout = (reference: string) => api("/admin/commission-payments/payments", {
+      method: "POST",
+      user: "clerk-accounts",
+      body: {
+        agentId: agentAId,
+        allocations: [{ commissionRecordId: original.id, amount: 10000 }],
+        paymentMethod: "bank_transfer",
+        transactionReference: reference,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect((await postPayout("SOURCE-CHANGE-1")).status).toBe(201);
+
+    const newPackageId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO packages (id, name, type, description, price, duration_days, departure_date, return_date, capacity, max_capacity, status, is_active)
+       VALUES ($1, 'Upgraded Umrah', 'umrah', 'Test upgrade', 600000, 14, '2027-03-01', '2027-03-15', 50, 50, 'active', true)`,
+      [newPackageId],
+    );
+    const upgraded = await api(
+      `/admin/bookings/${original.bookingId}/upgrade-package`,
+      { method: "POST", user: "clerk-super", body: { newPackageId } },
+    );
+    expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+    const refreshed = await list();
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.json.records).toHaveLength(1);
+    expect(refreshed.json.records[0]).toMatchObject({
+      id: original.id,
+      sourceCommissionId: null,
+      commissionAmount: 50000,
+      amountPaid: 10000,
+      availableToPay: 0,
+    });
+    const blocked = await postPayout("SOURCE-CHANGE-2");
+    expect(blocked.status).toBe(409);
+    expect(blocked.json.code).toBe("COMMISSION_SOURCE_CHANGED");
   });
 });

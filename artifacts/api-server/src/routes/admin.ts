@@ -21,6 +21,7 @@ import {
   agentPackageDiscountsTable, agentWalletsTable, walletTransactionsTable,
   adminOtpRequestsTable, contactMessagesTable,
   notificationsTable, supportMessagesTable, loginSessionsTable, commissionsTable,
+  commissionRecordsTable,
 } from "@workspace/db";
 import { eq, ilike, and, sql, or, desc, ne, gte, lte, inArray, isNull, isNotNull, lt, gt } from "drizzle-orm";
 import { createHash } from "crypto";
@@ -718,6 +719,10 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
             unitPrice -= perTraveller;
             commission = perTraveller * booking.pilgrimCount;
           }
+          // Use the same lock order as payouts before the delete clears the source FK.
+          await tx.select({ id: commissionRecordsTable.id }).from(commissionRecordsTable)
+            .where(eq(commissionRecordsTable.bookingId, bookingId))
+            .orderBy(commissionRecordsTable.id).for("update");
           await tx.delete(commissionsTable).where(and(eq(commissionsTable.bookingId, bookingId), eq(commissionsTable.status, "pending")));
           if (commission > 0) await tx.insert(commissionsTable).values({
             id: randomUUID(), bookingId, agentId: booking.agentId,

@@ -374,7 +374,10 @@ export default function AdminCommissionPayments() {
         `/api/admin/commission-payments/payments/${cancelTarget.id}/cancel`,
         {
           method: "POST",
-          body: JSON.stringify({ reason: cancelReason.trim() }),
+          body: JSON.stringify({
+            reason: cancelReason.trim(),
+            expectedStatus: cancelTarget.status,
+          }),
         },
       );
       const isReversal = cancelTarget.status === "completed";
@@ -391,6 +394,7 @@ export default function AdminCommissionPayments() {
         description: err.message,
         variant: "destructive",
       });
+      refreshAll();
     } finally {
       setActionBusy(false);
     }
@@ -901,7 +905,7 @@ export default function AdminCommissionPayments() {
               </div>
             )}
 
-            {/* Action strip: Batch pay & exports */}
+            {/* Batch payout recording and exports */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F5F9]">
               <div className="flex items-center gap-2">
                 {access.canRecord && selectedRecords.length > 0 && (
@@ -913,7 +917,7 @@ export default function AdminCommissionPayments() {
                       onClick={() => setPayModalRecords(selectedRecords)}
                     >
                       <Banknote className="w-3.5 h-3.5 mr-1.5" />
-                      Pay Selected ({selectedRecords.length} ·{" "}
+                      Record payout for selected ({selectedRecords.length} ·{" "}
                       {fmtNaira(
                         selectedRecords.reduce((s, r) => s + r.availableToPay, 0),
                       )}
@@ -1085,7 +1089,7 @@ export default function AdminCommissionPayments() {
                                   className="h-7 px-2.5 text-xs bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-lg"
                                   onClick={() => setPayModalRecords([rec])}
                                 >
-                                  Pay
+                                  Record an existing payout
                                 </Button>
                               )}
                             </div>
