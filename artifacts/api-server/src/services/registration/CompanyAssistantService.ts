@@ -51,7 +51,7 @@ export function isCompanyQuestion(
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
   // Never hijack explicit bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|bulk|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip)\b/i.test(text)) {
+  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip)\b/i.test(text)) {
     return false;
   }
   // Never hijack field correction syntax ("name: ...", "phone: ...", etc.)

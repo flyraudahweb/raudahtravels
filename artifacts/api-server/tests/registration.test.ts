@@ -417,4 +417,26 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect(sessionRow.collected_data).toMatchObject({ fullName: "Ibrahim Musa" });
     expect(sessionRow.current_step).toBe("awaiting_contact");
   });
+  it("supports single registration button and custom group size selection", async () => {
+    // 1. /new offers both 1 Pilgrim (Single) and Group (2-20 / Custom)
+    await turn("/new");
+    const newReply = mocks.send.mock.calls.at(-1)?.[1];
+    expect(newReply?.buttons?.some((b: any) => b.id === "/single")).toBe(true);
+    expect(newReply?.buttons?.some((b: any) => b.id === "/bulk")).toBe(true);
+
+    // 2. /bulk offers 1 Pilgrim + 2/3/5 + Custom Number
+    await turn("/bulk");
+    const bulkReply = mocks.send.mock.calls.at(-1)?.[1];
+    expect(bulkReply?.buttons?.some((b: any) => b.id === "/single")).toBe(true);
+    expect(bulkReply?.buttons?.some((b: any) => b.id === "/bulk_custom")).toBe(true);
+
+    // 3. Tapping Custom and replying "4" starts a 4-pilgrim group
+    await turn("/bulk_custom");
+    await turn("25"); // out of range stays on custom prompt
+    expect((await dbModule.pool.query("SELECT collected_data FROM ai_registration_sessions WHERE status='collecting'")).rows[0].collected_data.bulkId).toBeUndefined();
+    await turn("4");
+    const active = (await dbModule.pool.query("SELECT collected_data FROM ai_registration_sessions WHERE status='collecting'")).rows[0];
+    expect(active.collected_data).toMatchObject({ bulkSize: 4, bulkIndex: 1 });
+    expect(mocks.send.mock.calls.at(-1)?.[1]?.text).toContain("4 pilgrims");
+  });
 });

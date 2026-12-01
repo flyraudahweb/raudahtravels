@@ -43,8 +43,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   const preCmd = msg.text?.trim() ?? "";
   const wantsNewFromSubmitted =
     session.status === "pending_review" &&
-    (/^\/?(start|new|new registration|register another(?:\s+pilgrim)?)$/i.test(preCmd) ||
-      /^\/bulk(?:\s|$)/i.test(preCmd) ||
+    (/^\/?(start|new|single|new registration|register (?:another|1)(?:\s+pilgrim)?)$/i.test(preCmd) ||
+      /^\/bulk(?:_custom|\s|$)/i.test(preCmd) ||
       ((msg.type === "image" || msg.type === "document") && Boolean(msg.mediaBase64)));
   if (wantsNewFromSubmitted) {
     session = await getOrCreateSession(msg.channel, msg.channelUserId, true);
@@ -125,16 +125,29 @@ const HELP_GUIDE_TEXT = [
         text: HELP_GUIDE_TEXT,
         buttons:
           session.status === "pending_review"
-            ? [
-                { id: "/new", label: "Register another pilgrim" },
-                { id: "/bulk", label: "Register a group (2–20)" },
-                { id: "/ask", label: "Ask about FlyRaudah" },
-              ]
-            : [
-                { id: "/status", label: "Check my progress" },
-                { id: "/bulk", label: "Register a group" },
-                { id: "/ask", label: "Ask about FlyRaudah" },
-              ],
+            ? session.channel === "whatsapp"
+              ? [
+                  { id: "/single", label: "Register 1 Pilgrim" },
+                  { id: "/bulk", label: "Group (2-20/Custom)" },
+                  { id: "/ask", label: "Ask about FlyRaudah" },
+                ]
+              : [
+                  { id: "/single", label: "👤 Register 1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "👥 Register a Group (2–20 / Custom)" },
+                  { id: "/ask", label: "💬 Ask about FlyRaudah" },
+                ]
+            : session.channel === "whatsapp"
+              ? [
+                  { id: "/single", label: "1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "Group (2-20/Custom)" },
+                  { id: "/status", label: "Check progress" },
+                ]
+              : [
+                  { id: "/single", label: "👤 1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "👥 Register a Group (2–20 / Custom)" },
+                  { id: "/status", label: "Check my progress" },
+                  { id: "/ask", label: "💬 Ask about FlyRaudah" },
+                ],
       },
     };
   }
@@ -175,29 +188,151 @@ const HELP_GUIDE_TEXT = [
     }
     return { session, deduped: false, reply: await buildReply(session) };
   }
-  if (/^\/bulk(?:\s|$)/i.test(trimmedCmd)) {
-    const match = trimmedCmd.match(/^\/bulk\s+(\d+)$/i);
-    const count = Number(match?.[1]);
-    if (!Number.isInteger(count) || count < 2 || count > 20) {
+  const activeData = (session.collectedData as Record<string, any>) || {};
+  const hasStartedCurrent = Boolean(
+    activeData.fullName || activeData.phone || session.passportImageR2Key || activeData.bulkId,
+  );
+
+  // Explicit single-pilgrim selection (/single or "1 pilgrim")
+  if (/^\/?(single|1\s*pilgrim)$/i.test(trimmedCmd)) {
+    if (activeData.bulkId && (activeData.fullName || session.passportImageR2Key || Number(activeData.bulkIndex) > 1)) {
       return {
         session,
         deduped: false,
         reply: {
-          text: "How many pilgrims would you like to register together? Tap a button below or send /bulk followed by a number from 2 to 20 (for example: /bulk 4).",
+          text: "You already have a group registration in progress. Finish this pilgrim or tap Cancel below to switch to single registration.",
+          buttons: [{ id: "/cancel", label: "Cancel & restart" }],
+        },
+      };
+    }
+    if (activeData.awaitingBulkCount || activeData.bulkId) {
+      session = await mergeCollectedData(session.id, {
+        awaitingBulkCount: false,
+        bulkId: undefined,
+        bulkSize: undefined,
+        bulkIndex: undefined,
+      });
+    }
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: [
+          "Single Pilgrim Registration — Step 1 of 4",
+          "",
+          "Send a clear photo of the passport data page right now (we'll read the name & details automatically!) — OR type the pilgrim's full name.",
+        ].join("\n"),
+      },
+    };
+  }
+
+  // Custom group count prompt (/bulk_custom)
+  if (/^\/?bulk_custom$/i.test(trimmedCmd)) {
+    if (hasStartedCurrent) {
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "Finish this pilgrim or send /cancel before starting a group registration.",
+          buttons: [{ id: "/cancel", label: "Cancel & start fresh" }],
+        },
+      };
+    }
+    session = await mergeCollectedData(session.id, { awaitingBulkCount: true });
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: [
+          "Custom Group Size",
+          "",
+          "How many pilgrims are in this group? Just reply with any number from 2 to 20 (for example: 4, 7, 12, or 18).",
+        ].join("\n"),
+        buttons: [
+          { id: "/single", label: "👤 1 Pilgrim (Single instead)" },
+          { id: "/cancel", label: "Cancel" },
+        ],
+      },
+    };
+  }
+
+  // Bulk menu & preset/inline counts (/bulk, /bulk 2, /bulk 3, /bulk 5, /bulk <n>)
+  if (/^\/bulk(?:\s|$)/i.test(trimmedCmd)) {
+    const match = trimmedCmd.match(/^\/bulk\s+(\d+)$/i);
+    const count = Number(match?.[1]);
+    if (!Number.isInteger(count) || count < 2 || count > 20) {
+      if (!hasStartedCurrent) {
+        session = await mergeCollectedData(session.id, { awaitingBulkCount: true });
+      }
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: [
+            "How many pilgrims would you like to register?",
+            "",
+            "Choose an option below, tap Custom Number, or simply type any number from 2 to 20 (e.g. 4 or 10).",
+          ].join("\n"),
+          buttons:
+            session.channel === "whatsapp"
+              ? [
+                  { id: "/single", label: "1 Pilgrim (Single)" },
+                  { id: "/bulk 2", label: "2 Pilgrims" },
+                  { id: "/bulk_custom", label: "Custom Number (2-20)" },
+                ]
+              : [
+                  { id: "/single", label: "👤 1 Pilgrim (Single)" },
+                  { id: "/bulk 2", label: "2 Pilgrims" },
+                  { id: "/bulk 3", label: "3 Pilgrims" },
+                  { id: "/bulk 5", label: "5 Pilgrims" },
+                  { id: "/bulk_custom", label: "✏️ Custom Number (2–20)" },
+                ],
+        },
+      };
+    }
+    if (hasStartedCurrent) {
+      return {
+        session,
+        deduped: false,
+        reply: { text: "Finish this pilgrim or send /cancel before starting a bulk registration." },
+      };
+    }
+    session = await mergeCollectedData(session.id, {
+      awaitingBulkCount: false,
+      bulkId: randomUUID(),
+      bulkSize: count,
+      bulkIndex: 1,
+    });
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
+      },
+    };
+  }
+
+  if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(trimmedCmd)) {
+    return { session, deduped: false, reply: await buildReply(session, true) };
+  }
+  if (/^\/?(start|new|new registration|register (?:another|1)(?:\s+pilgrim)?)$/i.test(trimmedCmd)) {
+    if (hasStartedCurrent) {
+      const nextPrompt = await buildReply(session);
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: `You already have a registration in progress${activeData.fullName ? ` (${activeData.fullName})` : ""}.\n\n${nextPrompt?.text || "Continue below, or tap Cancel to start a new one."}`,
           buttons: [
-            { id: "/bulk 2", label: "2 pilgrims" },
-            { id: "/bulk 3", label: "3 pilgrims" },
-            { id: "/bulk 5", label: "5 pilgrims" },
+            ...(nextPrompt?.buttons || []),
+            { id: "/cancel", label: "Cancel & start fresh" },
           ],
         },
       };
     }
-    if ((session.collectedData as any).fullName || session.passportImageR2Key || (session.collectedData as any).bulkId) return { session, deduped: false, reply: { text: "Finish this pilgrim or send /cancel before starting a bulk registration." } };
-    session = await mergeCollectedData(session.id, { bulkId: randomUUID(), bulkSize: count, bulkIndex: 1 });
-    return { session, deduped: false, reply: { text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.` } };
-  }
-  if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(trimmedCmd)) return { session, deduped: false, reply: await buildReply(session, true) };
-  if (/^\/?(start|new|new registration|register another(?:\s+pilgrim)?)$/i.test(trimmedCmd)) {
+    if (activeData.awaitingBulkCount) {
+      session = await mergeCollectedData(session.id, { awaitingBulkCount: false });
+    }
     return { session, deduped: false, reply: await buildReply(session, true) };
   }
   if (/^\/?cancel$/i.test(trimmedCmd)) {
@@ -207,15 +342,71 @@ const HELP_GUIDE_TEXT = [
       deduped: false,
       reply: {
         text: "Registration cancelled. Tap below or send /start whenever you're ready to begin again.",
-        buttons: [{ id: "/start", label: "Start new registration" }],
+        buttons: [
+          { id: "/single", label: "👤 Register 1 Pilgrim" },
+          { id: "/bulk", label: "👥 Register a Group (2–20)" },
+        ],
       },
     };
   }
+
   let current = session;
 
   if ((msg.type === "image" || msg.type === "document") && msg.mediaBase64) {
+    if ((current.collectedData as Record<string, any>)?.awaitingBulkCount) {
+      current = await mergeCollectedData(current.id, { awaitingBulkCount: false });
+    }
     current = await handlePassportImage(current, msg.mediaBase64, msg.mediaMimeType, msg.channelMessageId);
   } else if ((msg.type === "text" || msg.type === "button") && msg.text) {
+    const curData = (current.collectedData as Record<string, any>) || {};
+    // Handle numeric group size input when user opened Custom / Group count
+    if (curData.awaitingBulkCount && !hasStartedCurrent) {
+      const numMatch = trimmedCmd.match(/^(\d{1,3})(?:\s*pilgrims?)?$/i);
+      if (numMatch) {
+        const count = Number(numMatch[1]);
+        if (count === 1) {
+          current = await mergeCollectedData(current.id, { awaitingBulkCount: false });
+          return {
+            session: current,
+            deduped: false,
+            reply: {
+              text: "Single Pilgrim Registration — Step 1 of 4\n\nSend a clear photo of the passport data page OR type the pilgrim's full name.",
+            },
+          };
+        }
+        if (count >= 2 && count <= 20) {
+          current = await mergeCollectedData(current.id, {
+            awaitingBulkCount: false,
+            bulkId: randomUUID(),
+            bulkSize: count,
+            bulkIndex: 1,
+          });
+          return {
+            session: current,
+            deduped: false,
+            reply: {
+              text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
+            },
+          };
+        }
+        return {
+          session: current,
+          deduped: false,
+          reply: {
+            text: "Please enter a number between 2 and 20 (or tap 1 Pilgrim for a single registration).",
+            buttons: [
+              { id: "/single", label: "👤 1 Pilgrim (Single)" },
+              { id: "/cancel", label: "Cancel" },
+            ],
+          },
+        };
+      }
+      // If user asks a company question instead, answer it without losing awaitingBulkCount
+      if (!isCompanyQuestion(trimmedCmd, current.currentStep, current.status)) {
+        current = await mergeCollectedData(current.id, { awaitingBulkCount: false });
+      }
+    }
+
     const isExactPackageChoice =
       current.currentStep === "awaiting_package" &&
       (await availablePackages()).some(
@@ -241,10 +432,16 @@ const HELP_GUIDE_TEXT = [
         deduped: false,
         reply: {
           text: answer,
-          buttons: [
-            { id: "/start", label: "Start pilgrim registration" },
-            { id: "/bulk", label: "Register a group (2–20)" },
-          ],
+          buttons:
+            current.channel === "whatsapp"
+              ? [
+                  { id: "/single", label: "1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "Group (2-20/Custom)" },
+                ]
+              : [
+                  { id: "/single", label: "👤 Register 1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "👥 Register a Group (2–20)" },
+                ],
         },
       };
     }
@@ -273,11 +470,18 @@ async function buildReply(session: AiRegistrationSession, showWelcomeGuide = fal
       text: data.bulkId
         ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review. We'll send each outcome here.\n\nWant to register another pilgrim or ask a question? Tap below anytime.`
         : "Submitted! Your registration is now with our staff for quick review. We'll message you here once it's approved.\n\nNeed to register another pilgrim or ask about FlyRaudah? Tap a button below or send a new passport photo anytime.",
-      buttons: [
-        { id: "/new", label: "Register another pilgrim" },
-        { id: "/bulk", label: "Register a group (2–20)" },
-        { id: "/ask", label: "Ask about FlyRaudah" },
-      ],
+      buttons:
+        session.channel === "whatsapp"
+          ? [
+              { id: "/single", label: "Register 1 Pilgrim" },
+              { id: "/bulk", label: "Group (2-20/Custom)" },
+              { id: "/ask", label: "Ask about FlyRaudah" },
+            ]
+          : [
+              { id: "/single", label: "👤 Register 1 Pilgrim (Single)" },
+              { id: "/bulk", label: "👥 Register a Group (2–20 / Custom)" },
+              { id: "/ask", label: "💬 Ask about FlyRaudah" },
+            ],
     };
   }
   const data = (session.collectedData as Record<string, any>) || {};
@@ -289,15 +493,23 @@ async function buildReply(session: AiRegistrationSession, showWelcomeGuide = fal
           text: [
             "Welcome to FlyRaudah Pilgrim Registration!",
             "",
-            "Fastest way: just send a clear photo of the passport data page right now (we'll read the name & details automatically), OR type the pilgrim's full name.",
+            "Choose an option below — or simply send a clear photo of the passport data page (or type a full name) right now to start for 1 pilgrim.",
             "",
-            "Commands: /bulk (group) · /status · /help · /cancel",
+            "Commands: /new · /bulk · /ask · /status · /help",
           ].join("\n"),
-          buttons: [
-            { id: "/bulk", label: "Register a group (2–20)" },
-            { id: "/ask", label: "Ask about FlyRaudah" },
-            { id: "/help", label: "How it works / Help" },
-          ],
+          buttons:
+            session.channel === "whatsapp"
+              ? [
+                  { id: "/single", label: "1 Pilgrim (Single)" },
+                  { id: "/bulk", label: "Group (2-20/Custom)" },
+                  { id: "/ask", label: "Ask about FlyRaudah" },
+                ]
+              : [
+                  { id: "/single", label: "👤 1 Pilgrim (Single Registration)" },
+                  { id: "/bulk", label: "👥 Group / Family (2–20 or Custom)" },
+                  { id: "/ask", label: "💬 Ask about FlyRaudah" },
+                  { id: "/help", label: "ℹ️ How it works / Help" },
+                ],
         };
       }
       return { text: `Step 1 of 4${bulkTag} — Send a clear photo of the passport data page OR type the pilgrim's full name.` };
