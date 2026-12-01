@@ -242,7 +242,9 @@ router.get("/files/:folder/:filename", async (req, res) => {
         ? ["payments", "commission_view", "commission_payments", "commission_approve"]
         : folder === "documents"
           ? ["visa_management"]
-          : ["passports"];
+          : folder === "photos"
+            ? ["passports", "ai_registrations"]
+            : ["passports"];
     if (
       ownerId !== profile.id &&
       !await hasStaffGrant(profile, ...folderGrants) &&

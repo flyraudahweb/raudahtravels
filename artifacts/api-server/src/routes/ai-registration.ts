@@ -330,7 +330,7 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({ where: eq(aiRegistrationSubmissionsTable.id, req.params.id) });
       if (!submission) throw new RegistrationError("Submission not found", 404);
       if (submission.status !== "pending_review") throw new RegistrationError(`Submission is already ${submission.status}`, 409);
-      const { duplicateOverrideReason, packageDateId, agentId, profilePhotoUrl, ...patch } = parsed.data;
+      const { duplicateOverrideReason, packageDateId, agentId, ...patch } = parsed.data;
       const merged = { ...(submission.snapshot as Record<string, unknown>), ...(submission.reviewData as Record<string, unknown> ?? {}), ...patch };
       const fields = reviewFieldsSchema.parse(Object.fromEntries(Object.entries(merged).filter(([key]) => key in reviewFieldsSchema.shape)));
       if (!fields.packageId || !fields.fullName || !fields.phone || !fields.passportNumber || !fields.dateOfBirth || !fields.passportExpiry) {
@@ -348,7 +348,7 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai", aiSessionId: session.id,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches,
         passportCopyUrl: submission.passportImageR2Key ? `/api/admin/ai-registrations/${submission.id}/passport-image` : undefined,
-        profilePhotoUrl });
+        profilePhotoUrl: fields.profilePhotoUrl || undefined });
       const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: fields,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: (req as any).staffProfile.id,
         reviewedAt: new Date(), duplicateOverrideReason: duplicateOverrideReason ?? null, bookingId: booking.id, updatedAt: new Date() })

@@ -249,6 +249,7 @@ export default function AdminAiRegistrations() {
   const [cropUsingAi, setCropUsingAi] = useState(false);
   const [confirmedPhotoUrl, setConfirmedPhotoUrl] = useState<string | null>(null);
   const [confirmedPreviewUrl, setConfirmedPreviewUrl] = useState<string | null>(null);
+  const [isRecropping, setIsRecropping] = useState(false);
   const [isUploadingCrop, setIsUploadingCrop] = useState(false);
 
   const { data, isLoading, error: listError } = useQuery({
@@ -359,6 +360,13 @@ export default function AdminAiRegistrations() {
     onError: (e: any) => toast({ title: "Retry failed", description: e.message, variant: "destructive" }),
   });
 
+  const persistedPhotoUrl =
+    typeof detail?.submission?.reviewData?.profilePhotoUrl === "string" && detail.submission.reviewData.profilePhotoUrl.trim()
+      ? detail.submission.reviewData.profilePhotoUrl.trim()
+      : null;
+  const activePhotoUrl = isRecropping ? null : (confirmedPhotoUrl || persistedPhotoUrl);
+  const activePreviewUrl = isRecropping ? null : (confirmedPreviewUrl || persistedPhotoUrl);
+
   const faceBBox: BBox | null | undefined =
     detail?.session?.extractionResult?.faceBoundingBox ??
     (detail?.submission?.snapshot?.extractionResult as { faceBoundingBox?: BBox | null } | undefined)?.faceBoundingBox;
@@ -366,17 +374,18 @@ export default function AdminAiRegistrations() {
   // Re-initialize auto-crop whenever extraction updates (e.g. after Retry Extraction)
   useEffect(() => {
     const img = cropImgRef.current;
-    if (!img || !img.complete || !img.naturalWidth || confirmedPhotoUrl) return;
+    if (!img || !img.complete || !img.naturalWidth || activePhotoUrl) return;
     const init = calculateInitialCrop(faceBBox, img.naturalWidth, img.naturalHeight);
     setCrop(init.crop);
     setCropUsingAi(init.usingAi);
-  }, [faceBBox, confirmedPhotoUrl]);
+  }, [faceBBox, activePhotoUrl]);
 
   function resetCropState() {
     setCrop(undefined);
     setCropUsingAi(false);
     setConfirmedPhotoUrl(null);
     setConfirmedPreviewUrl(null);
+    setIsRecropping(false);
     setIsUploadingCrop(false);
   }
 
@@ -420,8 +429,14 @@ export default function AdminAiRegistrations() {
       if (!dataUrl) throw new Error("Could not crop image from passport");
       const file = dataUrlToFile(dataUrl, `pilgrim-photo-${reviewingId || Date.now()}.jpg`);
       const uploadedUrl = await uploadFile(file, "photos");
+      if (reviewingId) {
+        await updateSubmission(reviewingId, { profilePhotoUrl: uploadedUrl });
+        qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
+        qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+      }
       setConfirmedPhotoUrl(uploadedUrl);
       setConfirmedPreviewUrl(dataUrl);
+      setIsRecropping(false);
       return uploadedUrl;
     } catch (e: any) {
       toast({ title: "Face crop upload failed", description: e?.message || "Please try again", variant: "destructive" });
@@ -465,15 +480,15 @@ export default function AdminAiRegistrations() {
       return;
     }
     // If a passport image exists and staff has not confirmed the auto-crop yet, prompt for confirmation
-    if (detail?.passportImageUrl && !confirmedPhotoUrl) {
+    if (detail?.passportImageUrl && !activePhotoUrl) {
       setMode("confirm_crop");
       return;
     }
-    submitApproval(confirmedPhotoUrl);
+    submitApproval(activePhotoUrl);
   }
 
   async function handleConfirmCropAndApprove() {
-    const url = confirmedPhotoUrl || (await uploadConfirmedCrop());
+    const url = activePhotoUrl || (await uploadConfirmedCrop());
     if (!url) return;
     submitApproval(url);
   }
@@ -679,7 +694,7 @@ export default function AdminAiRegistrations() {
                       <CropIcon className="w-3.5 h-3.5 text-[#2D3199]" />
                       <span>Passport Photo & Face Auto-Crop</span>
                     </div>
-                    {confirmedPhotoUrl ? (
+                    {activePhotoUrl ? (
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                         <Check className="w-3 h-3" /> Face Photo Confirmed
                       </span>
@@ -690,17 +705,17 @@ export default function AdminAiRegistrations() {
                     )}
                   </div>
 
-                  {confirmedPhotoUrl && confirmedPreviewUrl ? (
+                  {activePhotoUrl && activePreviewUrl ? (
                     <div className="flex items-center gap-4 bg-white rounded-xl p-3 border border-[#E2E8F0]">
                       <img
-                        src={confirmedPreviewUrl}
+                        src={activePreviewUrl}
                         alt="Confirmed pilgrim photo"
                         className="w-20 h-20 rounded-xl object-cover border border-emerald-200 shadow-sm flex-shrink-0"
                       />
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-bold text-[#0F172A]">Cropped Pilgrim Headshot Ready</p>
+                        <p className="text-sm font-bold text-[#0F172A]">Cropped Pilgrim Headshot Saved</p>
                         <p className="text-xs text-[#64748B] mt-0.5">
-                          This 400×400 portrait will be saved directly to the booking profile upon approval.
+                          This 400×400 portrait is saved to this submission and will be attached to the booking on approval.
                         </p>
                       </div>
                       <Button
@@ -708,7 +723,7 @@ export default function AdminAiRegistrations() {
                         size="sm"
                         variant="outline"
                         className="rounded-xl text-xs h-8"
-                        onClick={() => { setConfirmedPhotoUrl(null); setConfirmedPreviewUrl(null); }}
+                        onClick={() => { setIsRecropping(true); setConfirmedPhotoUrl(null); setConfirmedPreviewUrl(null); }}
                       >
                         <RotateCcw className="w-3 h-3 mr-1" /> Re-crop
                       </Button>
@@ -742,17 +757,31 @@ export default function AdminAiRegistrations() {
                         <p className="text-[11px] text-[#64748B]">
                           Adjust the square crop around the pilgrim&apos;s face, then confirm.
                         </p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={isUploadingCrop || !crop}
-                          onClick={handleConfirmCropOnly}
-                          className="rounded-xl text-xs h-7 border-[#2D3199]/30 text-[#2D3199] hover:bg-[#2D3199]/5"
-                        >
-                          <Check className="w-3 h-3 mr-1" />
-                          {isUploadingCrop ? "Saving Crop…" : "Confirm Face Crop"}
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          {isRecropping && persistedPhotoUrl && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={isUploadingCrop}
+                              onClick={() => setIsRecropping(false)}
+                              className="rounded-xl text-xs h-7 text-[#64748B]"
+                            >
+                              Cancel
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isUploadingCrop || !crop}
+                            onClick={handleConfirmCropOnly}
+                            className="rounded-xl text-xs h-7 border-[#2D3199]/30 text-[#2D3199] hover:bg-[#2D3199]/5"
+                          >
+                            <Check className="w-3 h-3 mr-1" />
+                            {isUploadingCrop ? "Saving Crop…" : "Confirm Face Crop"}
+                          </Button>
+                        </div>
                       </div>
                     </>
                   )}
@@ -896,7 +925,7 @@ export default function AdminAiRegistrations() {
                     className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
                   >
                     <Send className="w-4 h-4 mr-1.5" />
-                    {confirmedPhotoUrl ? "Approve & Create Booking" : detail.passportImageUrl ? "Crop & Approve Booking" : "Approve & Create Booking"}
+                    {activePhotoUrl ? "Approve & Create Booking" : detail.passportImageUrl ? "Crop & Approve Booking" : "Approve & Create Booking"}
                   </Button>
                 </div>
               )}

@@ -17,11 +17,11 @@ export const reviewFieldsSchema = z.object({
   packageId: z.string().trim().max(100).optional(),
   country: text.optional(), city: text.optional(), address: z.string().trim().max(1000).optional(),
   specialRequests: z.string().trim().max(2000).optional(),
+  profilePhotoUrl: z.union([z.string().trim().regex(/^\/api\/files\/photos\/[\w.-]+$/).max(300), z.literal("")]).optional(),
 }).strict();
 export const approveSchema = reviewFieldsSchema.extend({
   packageDateId: z.string().trim().max(100).optional(),
   agentId: z.string().trim().max(100).optional(),
-  profilePhotoUrl: z.string().trim().regex(/^\/api\/files\/photos\/[\w.-]+$/).max(300).optional(),
   duplicateOverrideReason: z.string().trim().min(5).max(1000).optional(),
 });
 export const rejectSchema = z.object({ reason: z.string().trim().min(3).max(1000) }).strict();

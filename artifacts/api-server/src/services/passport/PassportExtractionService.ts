@@ -129,8 +129,8 @@ async function extractWithMistral(
 
 function classifyGeminiError(err: any): { status: number; message: string } {
   const msg = err?.message ?? "";
-  if (msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429") || msg.includes("quota")) {
-    return { status: 429, message: "Gemini quota reached. Switch to Mistral in Settings → AI Integration." };
+  if (msg.includes("RESOURCE_EXHAUSTED") || msg.includes("429") || msg.includes("402") || msg.includes("quota") || msg.includes("credits")) {
+    return { status: 429, message: "Gemini credits/quota depleted. Top up AI Studio credits or switch to Mistral in Settings." };
   }
   if (msg.includes("API_KEY") || msg.includes("INVALID_ARGUMENT") || msg.includes("API key not valid")) {
     return { status: 503, message: "Invalid Gemini API key. Please update it in Settings." };
@@ -143,8 +143,8 @@ function classifyMistralError(err: any): { status: number; message: string } {
   if (msg.includes("401") || msg.includes("Unauthorized") || msg.includes("API key")) {
     return { status: 503, message: "Invalid Mistral API key. Update it in Settings." };
   }
-  if (msg.includes("429") || msg.includes("rate limit")) {
-    return { status: 429, message: "Mistral rate limit reached. Please try again shortly." };
+  if (msg.includes("429") || msg.includes("402") || msg.includes("rate limit") || msg.includes("budget")) {
+    return { status: 429, message: "Mistral billing budget or rate limit reached. Check Mistral billing or Gemini key in Settings." };
   }
   return { status: 500, message: "AI extraction failed. Please fill in the details manually." };
 }
