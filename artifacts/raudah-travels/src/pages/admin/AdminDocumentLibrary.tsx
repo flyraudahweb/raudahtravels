@@ -184,6 +184,23 @@ const sortChoices = {
 };
 const maxSelection = 50;
 
+function attachmentName(header: string | null, fallback: string) {
+  const encoded = /(?:^|;)\s*filename\*=UTF-8''([^;]+)/i.exec(
+    header ?? "",
+  )?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.trim());
+    } catch {
+      /* Use the regular filename parameter if decoding fails. */
+    }
+  }
+  const plain = /(?:^|;)\s*filename="((?:[^"\\]|\\.)*)"/i.exec(
+    header ?? "",
+  )?.[1];
+  return plain?.replace(/\\(.)/g, "$1") || fallback;
+}
+
 function useLibraryLayout(userId?: string) {
   const key = userId ? `document-library-layout:${userId}` : undefined;
   const [grid, setGrid] = useState(() => {
@@ -784,7 +801,10 @@ function Workspace({
     );
     if (!res.ok)
       throw new Error("This file is unavailable or your access has changed.");
-    return res.blob();
+    return {
+      blob: await res.blob(),
+      name: attachmentName(res.headers.get("content-disposition"), item.name),
+    };
   }
   function saveFile(blob: Blob, name: string) {
     const url = URL.createObjectURL(blob);
@@ -797,7 +817,7 @@ function Workspace({
     window.setTimeout(() => URL.revokeObjectURL(url), 15000);
   }
   async function content(item: Item, version?: number, show = false) {
-    const blob = await getFile(item, version, show);
+    const { blob, name } = await getFile(item, version, show);
     if (show && blob.type.startsWith("text/")) {
       const text = await blob.slice(0, 100000).text();
       setPreview({
@@ -815,7 +835,7 @@ function Workspace({
       });
       return;
     }
-    saveFile(blob, item.name);
+    saveFile(blob, name);
   }
 
   async function downloadArchive(files: Item[]) {
@@ -829,11 +849,11 @@ function Workspace({
     const zip = new Zip();
     let total = 0;
     for (const [index, file] of files.entries()) {
-      const blob = await getFile(file);
+      const { blob, name } = await getFile(file);
       total += blob.size;
       if (total > maximumBytes)
         throw new Error("Select up to 60 MB per download.");
-      zip.file(index + 1 + "-" + file.name, await blob.arrayBuffer());
+      zip.file(index + 1 + "-" + name, await blob.arrayBuffer());
     }
     saveFile(await zip.generateAsync({ type: "blob" }), "raudah-documents.zip");
   }

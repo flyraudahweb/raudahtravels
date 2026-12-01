@@ -677,6 +677,29 @@ function documentType(file: Express.Multer.File) {
   );
 }
 
+const downloadExtensions: Record<string, string[]> = {
+  "application/pdf": ["pdf"],
+  "image/jpeg": ["jpg", "jpeg"],
+  "image/png": ["png"],
+  "text/plain": ["txt"],
+  "text/csv": ["csv"],
+};
+
+function documentDownloadName(name: string, mime: string) {
+  const supported = downloadExtensions[mime];
+  if (!supported) return name;
+  const extensionAt = name.lastIndexOf(".");
+  const extension =
+    extensionAt > 0 ? name.slice(extensionAt + 1).toLowerCase() : "";
+  if (supported.includes(extension)) return name;
+  const base = Object.values(downloadExtensions).some((extensions) =>
+    extensions.includes(extension),
+  )
+    ? name.slice(0, extensionAt)
+    : name;
+  return `${base}.${supported[0]}`;
+}
+
 let activeUploads = 0;
 router.post(
   [prefix + "/:department/files", prefix + "/:department/files/:id/versions"],
@@ -814,6 +837,23 @@ router.post(
     const selectedIds = new Set(ids);
     await db.transaction(async (tx) => {
       await requireGrant(tx, actor, department, grant, true);
+      const nestedMoves = new Set<string>();
+      if (change.action === "move") {
+        await requireFolder(tx, department, change.parent);
+        if (selectedIds.size > 1) {
+          const selected = sql.join(
+            [...selectedIds].map((id) => sql`${id}`),
+            sql`, `,
+          );
+          const { rows } = await tx.execute<{ item_id: string }>(sql`
+            WITH RECURSIVE ancestors(item_id, parent_id) AS (
+              SELECT id,parent_id FROM document_library_items WHERE department_id=${department} AND id IN (${selected})
+              UNION ALL SELECT a.item_id,i.parent_id FROM document_library_items i JOIN ancestors a ON i.id=a.parent_id
+                WHERE i.department_id=${department}
+            ) SELECT DISTINCT item_id FROM ancestors WHERE parent_id IN (${selected})`);
+          for (const row of rows) nestedMoves.add(row.item_id);
+        }
+      }
       for (const id of selectedIds) {
         const item = await itemAt(tx, id, department);
         if (
@@ -822,6 +862,8 @@ router.post(
             : item.deleted_at
         )
           throw missing();
+        // A selected descendant travels with its selected parent folder.
+        if (nestedMoves.has(id)) continue;
         switch (change.action) {
           case "rename":
             await tx.execute(
@@ -829,7 +871,6 @@ router.post(
             );
             break;
           case "move": {
-            await requireFolder(tx, department, change.parent);
             const cycle = await tx.execute(sql`WITH RECURSIVE ancestors AS (
             SELECT id,parent_id FROM document_library_items WHERE id=${change.parent}
             UNION ALL SELECT i.id,i.parent_id FROM document_library_items i JOIN ancestors a ON a.parent_id=i.id
@@ -1063,7 +1104,7 @@ router.get(
       object.contentLength !== content.size_bytes
     )
       throw missing();
-    res.attachment(content.name);
+    res.attachment(documentDownloadName(content.name, content.mime));
     res.type(content.mime);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
