@@ -81,6 +81,10 @@ async function canReadLinkedFile(
       AND ${url} IN (visa_document_url, ticket_document_url)
     UNION ALL
     SELECT 1 FROM bookings WHERE id IN (${ownedBookings}) AND ticket_document_url = ${url}
+    UNION ALL
+    SELECT 1 FROM commission_payments cp
+      INNER JOIN agents a ON a.id = cp.agent_id
+      WHERE a.user_id = ${profileId} AND a.status = 'active' AND cp.evidence_url = ${url}
     ${ownerId ? sql`
     UNION ALL
     SELECT 1 FROM bookings b WHERE b.id IN (${ownedBookings})
@@ -231,9 +235,15 @@ router.get("/files/:folder/:filename", async (req, res) => {
       return;
     }
 
+    const folderGrants =
+      folder === "receipts"
+        ? ["payments", "commission_view", "commission_payments", "commission_approve"]
+        : folder === "documents"
+          ? ["visa_management"]
+          : ["passports"];
     if (
       ownerId !== profile.id &&
-      !await hasStaffGrant(profile, folder === "receipts" ? "payments" : folder === "documents" ? "visa_management" : "passports") &&
+      !await hasStaffGrant(profile, ...folderGrants) &&
       !(await canReadLinkedFile(profile.id, `/api/files/${key}`, ownerId))
     ) {
       (body as Readable).destroy();

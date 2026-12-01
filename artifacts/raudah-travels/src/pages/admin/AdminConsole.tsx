@@ -11,6 +11,7 @@ import AdminPayments from "./AdminPayments";
 import AdminPilgrims from "./AdminPilgrims";
 import AdminBookings from "./AdminBookings";
 import AdminAgents from "./AdminAgents";
+import AdminCommissionPayments from "./AdminCommissionPayments";
 import AdminAnalytics from "./AdminAnalytics";
 import AdminSupport from "./AdminSupport";
 import AdminStaff from "./AdminStaff";
@@ -42,7 +43,7 @@ import {
   Building2, History, Pencil, ShieldCheck, Barcode, MessageCircle,
   FormInput, Settings, Bot, UserPlus, ChevronDown, ChevronUp,
   PanelLeftClose, PanelLeftOpen, LayoutGrid, X, FileImage, Inbox,
-  HardDrive, UsersRound, Code2,
+  HardDrive, UsersRound, Code2, Banknote,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -95,8 +96,9 @@ const ALL_NAV_GROUPS: (NavGroupDef & { permKey?: string })[] = [
   {
     label: "Agents & Finance",
     items: [
-      { href: "/admin/agents",        label: "Agents",        icon: UserCheck, permKey: "agents" },
-      { href: "/admin/bank-accounts", label: "Bank Accounts", icon: Building2, permKey: "bank_accounts" },
+      { href: "/admin/agents",              label: "Agents",              icon: UserCheck, permKey: "agents" },
+      { href: "/admin/commission-payments", label: "Commission Payments", icon: Banknote,  permKeys: ["commission_view", "commission_payments", "commission_approve", "bookings", "agents"] },
+      { href: "/admin/bank-accounts",       label: "Bank Accounts",       icon: Building2, permKey: "bank_accounts" },
     ] as any[],
   },
   {
@@ -311,7 +313,10 @@ export default function AdminConsole() {
     return [...groups, { label: "Travel Distribution", items: [reservations, followups] }]
       .map(group => ({
         ...group,
-        items: (group.items as any[]).filter((item: any) => !item.permKey || allowed.has(item.permKey)),
+        items: (group.items as any[]).filter((item: any) => {
+          if (Array.isArray(item.permKeys)) return item.permKeys.some((k: string) => allowed.has(k));
+          return !item.permKey || allowed.has(item.permKey);
+        }),
       }))
       .filter(group => group.items.length > 0);
   }, [isStaffOnly, profile?.role, myPerms?.permissions, myPerms?.specialties, showEhajj, showDocuments]);
@@ -502,8 +507,9 @@ export default function AdminConsole() {
               <Route path="/admin/bookings"     component={AdminBookings} />
               <Route path="/admin/payments"     component={AdminPayments} />
               <Route path="/admin/pilgrims"     component={AdminPilgrims} />
-              <Route path="/admin/agents"       component={AdminAgents} />
-              <Route path="/admin/analytics"    component={AdminAnalytics} />
+              <Route path="/admin/agents"              component={AdminAgents} />
+              <Route path="/admin/commission-payments" component={AdminCommissionPayments} />
+              <Route path="/admin/analytics"           component={AdminAnalytics} />
               <Route path="/admin/support"      component={AdminSupport} />
               <Route path="/admin/enquiries"    component={AdminEnquiries} />
               <Route path="/admin/staff"        component={AdminStaff} />

@@ -23,3 +23,4 @@ export * from "./hotel-bookings";
 export * from "./ota";
 export * from "./ota-api-keys";
 export * from "./ehajj";
+export * from "./commission-payments";
