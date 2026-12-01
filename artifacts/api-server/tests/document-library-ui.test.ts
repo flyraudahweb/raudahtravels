@@ -63,11 +63,20 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
     expect(first).toContain("bookingId=test-booking");
     expect(container.querySelector('input[type="file"]')).toBeNull();
     expect(container.textContent).not.toContain("New department");
-    const grid = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "Grid",
-    );
-    await act(async () => grid?.click());
-    expect(grid?.getAttribute("aria-pressed")).toBe("true");
+    const layout = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Document layout"]',
+    )!;
+    expect([...layout.options].map((option) => option.text)).toEqual([
+      "List",
+      "Details",
+      "Small icons",
+      "Medium icons",
+      "Large icons",
+    ]);
+    await act(async () => {
+      layout.value = "large";
+      layout.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     const registration = [...container.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Registration",
     );
@@ -76,10 +85,10 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
       container.querySelector('input[type="file"][multiple]'),
     ).not.toBeNull();
     expect(
-      container
-        .querySelector('[aria-label="Document layout"] [aria-pressed="true"]')
-        ?.textContent?.trim(),
-    ).toBe("Grid");
+      container.querySelector<HTMLSelectElement>(
+        '[aria-label="Document layout"]',
+      )?.value,
+    ).toBe("large");
     const search = container.querySelector<HTMLInputElement>(
       '[aria-label="Search documents"]',
     )!;
@@ -102,6 +111,69 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
         }),
       ).toBe(true),
     );
+    let transfer: MockUpload | undefined;
+    class MockUpload {
+      upload = { onprogress: (_event: ProgressEvent) => {}, onload: () => {} };
+      onload = () => {};
+      status = 201;
+      body?: FormData;
+      path = "";
+      open(_method: string, path: string) {
+        this.path = path;
+      }
+      send(body: FormData) {
+        this.body = body;
+        transfer = this;
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", MockUpload);
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="file"][multiple]',
+    )!;
+    const receipt = new File(["receipt"], "receipt.txt", {
+      type: "text/plain",
+    });
+    Object.defineProperty(input, "files", { value: [receipt] });
+    await act(async () =>
+      input.dispatchEvent(new Event("change", { bubbles: true })),
+    );
+    expect(transfer).toBeUndefined();
+    const form = document.querySelector<HTMLFormElement>(
+      '[role="dialog"] form',
+    )!;
+    form.querySelector<HTMLSelectElement>('[name="category"]')!.value =
+      "Receipt";
+    form.querySelector<HTMLInputElement>('[name="tags"]')!.value =
+      "December, group, December";
+    await act(async () =>
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(transfer?.path).toContain("/registration/files");
+    expect(JSON.parse(String(transfer?.body?.get("data")))).toEqual({
+      parent: null,
+      meta: {
+        bookingKind: "ota",
+        bookingId: "test-booking",
+        category: "Receipt",
+        tags: ["December", "group"],
+      },
+    });
+    await act(async () =>
+      transfer?.upload.onprogress(
+        new ProgressEvent("progress", {
+          loaded: 40,
+          total: 100,
+          lengthComputable: true,
+        }),
+      ),
+    );
+    expect(container.querySelector("progress")?.value).toBe(40);
+    await act(async () => transfer?.upload.onload());
+    expect(container.textContent).toContain("Saving to library");
+    await act(async () => transfer?.onload());
+    expect(container.textContent).toContain("1 of 1 saved");
   } finally {
     await act(async () => root.unmount());
     client.clear();

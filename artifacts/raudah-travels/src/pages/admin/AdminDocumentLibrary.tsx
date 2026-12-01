@@ -34,6 +34,10 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import DocumentUploadQueue, {
+  sendDocument,
+  type DocumentUpload,
+} from "./DocumentUploadQueue";
 
 const DocumentPdfPreview = lazy(() => import("./DocumentPdfPreview"));
 const base = "/api/admin/document-library";
@@ -183,6 +187,42 @@ const sortChoices = {
   size: "Largest first",
 };
 const maxSelection = 50;
+const layouts = {
+  list: "List",
+  details: "Details",
+  small: "Small icons",
+  medium: "Medium icons",
+  large: "Large icons",
+};
+type LibraryLayout = keyof typeof layouts;
+const iconViews = {
+  small: {
+    columns: "grid-cols-2 sm:grid-cols-4 xl:grid-cols-6",
+    icon: "size-9",
+    box: "min-h-24",
+  },
+  medium: {
+    columns: "grid-cols-2 sm:grid-cols-3 xl:grid-cols-4",
+    icon: "size-14",
+    box: "min-h-32",
+  },
+  large: {
+    columns: "grid-cols-1 min-[400px]:grid-cols-2 xl:grid-cols-3",
+    icon: "size-20",
+    box: "min-h-40",
+  },
+};
+const uploadCategories = [
+  "Receipt",
+  "Visa document",
+  "Flight ticket",
+  "Hotel voucher",
+  "Passport",
+  "Invoice",
+  "Booking confirmation",
+  "Office document",
+  "Other",
+];
 
 function attachmentName(header: string | null, fallback: string) {
   const encoded = /(?:^|;)\s*filename\*=UTF-8''([^;]+)/i.exec(
@@ -203,22 +243,26 @@ function attachmentName(header: string | null, fallback: string) {
 
 function useLibraryLayout(userId?: string) {
   const key = userId ? `document-library-layout:${userId}` : undefined;
-  const [grid, setGrid] = useState(() => {
+  const [layout, setLayout] = useState<LibraryLayout>(() => {
     try {
-      return !!key && localStorage.getItem(key) === "grid";
+      const saved = key ? localStorage.getItem(key) : null;
+      if (saved === "grid") return "medium";
+      return saved && Object.hasOwn(layouts, saved)
+        ? (saved as LibraryLayout)
+        : "details";
     } catch {
-      return false;
+      return "details";
     }
   });
-  function setLayout(value: boolean) {
-    setGrid(value);
+  function changeLayout(value: LibraryLayout) {
+    setLayout(value);
     try {
-      if (key) localStorage.setItem(key, value ? "grid" : "list");
+      if (key) localStorage.setItem(key, value);
     } catch {
       /* The layout still works with storage disabled. */
     }
   }
-  return [grid, setLayout] as const;
+  return [layout, changeLayout] as const;
 }
 
 function FolderArtwork({ className = "size-10" }: { className?: string }) {
@@ -527,19 +571,26 @@ function DocumentLibrary({ scope }: { scope: Scope }) {
               </p>
             </div>
           </div>
-          {access.data.superAdmin && (
-            <button
-              className={
-                button + " inline-flex items-center gap-2 border-white/30"
-              }
-              onClick={() => {
-                setError("");
-                setCreating(true);
-              }}
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              className={button + " inline-flex items-center gap-2 border-white/30"}
+              href="/FlyRaudah-Document-Library-Cheat-Sheet.pdf"
+              download
             >
-              <Plus size={16} aria-hidden="true" /> New department
-            </button>
-          )}
+              <FileText size={16} aria-hidden="true" /> Download staff guide
+            </a>
+            {access.data.superAdmin && (
+              <button
+                className={button + " inline-flex items-center gap-2 border-white/30"}
+                onClick={() => {
+                  setError("");
+                  setCreating(true);
+                }}
+              >
+                <Plus size={16} aria-hidden="true" /> New department
+              </button>
+            )}
+          </div>
         </header>
       )}
       <div
@@ -623,10 +674,20 @@ function Workspace({
   const [filters, setFilters] = useState(emptyFilters);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<keyof typeof sortChoices>("auto");
-  const [grid, setLayout] = useLibraryLayout(user?.id);
+  const [layout, setLayout] = useLibraryLayout(user?.id);
+  const columns = layout === "details";
+  const icons =
+    layout === "list" || layout === "details" ? undefined : iconViews[layout];
   const [selected, setSelected] = useState<string[]>([]),
     [detail, setDetail] = useState<Item>();
   const [folderInfo, setFolderInfo] = useState<Item>();
+  const [pendingUpload, setPendingUpload] = useState<{
+    files: File[];
+    parent: string;
+    destination: string;
+  }>();
+  const [uploadError, setUploadError] = useState("");
+  const [transfers, setTransfers] = useState<DocumentUpload[]>([]);
   const operationInProgress = useRef(false);
   const detailPanel = useRef<HTMLElement>(null);
   const [dialog, setDialog] = useState<
@@ -760,35 +821,71 @@ function Workspace({
       await client.invalidateQueries({ queryKey: root });
     });
   }
-  function upload(files: File[], item?: Item) {
+  function prepareUpload(files: File[]) {
+    if (!files.length || operationInProgress.current) return;
+    setUploadError("");
+    setPendingUpload({
+      files,
+      parent,
+      destination: list.data?.breadcrumbs.at(-1)?.name ?? department.name,
+    });
+  }
+  function upload(
+    files: File[],
+    item?: Item,
+    options?: { parent: string; category: string; tags: string[] },
+  ) {
     if (!files.length || busy) return;
     void run(async () => {
-      const failures: string[] = [];
+      setTransfers(files.map((file) => ({ name: file.name, state: "queued" })));
+      const update = (
+        index: number,
+        progress: Omit<DocumentUpload, "name">,
+      ) => {
+        setTransfers((current) =>
+          current.map((file, i) =>
+            i === index ? { name: file.name, ...progress } : file,
+          ),
+        );
+      };
       for (let index = 0; index < files.length; index += 3) {
-        const results = await Promise.allSettled(
-          files.slice(index, index + 3).map((file) => {
+        await Promise.all(
+          files.slice(index, index + 3).map(async (file, localIndex) => {
+            const position = index + localIndex;
             const body = new FormData();
             body.set("file", file);
             body.set(
               "data",
-              JSON.stringify({ parent: parent || null, meta: scope }),
+              JSON.stringify({
+                parent: (options?.parent ?? parent) || null,
+                meta: {
+                  ...scope,
+                  category: options?.category,
+                  tags: options?.tags,
+                },
+              }),
             );
-            return api(
-              path + (item ? "/files/" + item.id + "/versions" : "/files"),
-              { method: "POST", body },
-            );
+            update(position, { state: "uploading" });
+            try {
+              await sendDocument(
+                base +
+                  path +
+                  (item ? "/files/" + item.id + "/versions" : "/files"),
+                body,
+                (progress) => update(position, progress),
+              );
+              update(position, { state: "done", percent: 100 });
+            } catch (error) {
+              update(position, {
+                state: "failed",
+                error:
+                  error instanceof Error ? error.message : "Upload failed.",
+              });
+            }
           }),
         );
-        results.forEach((result, localIndex) => {
-          if (result.status === "rejected")
-            failures.push(
-              files[index + localIndex].name + " · " + result.reason.message,
-            );
-        });
       }
       await client.invalidateQueries({ queryKey: root });
-      setMessage(files.length - failures.length + " uploaded.");
-      setError(failures.join(" "));
     });
   }
   async function getFile(item: Item, version?: number, show = false) {
@@ -927,13 +1024,107 @@ function Workspace({
               disabled={busy}
               accept=".pdf,.png,.jpg,.jpeg,.txt,.csv"
               onChange={(e) => {
-                upload(Array.from(e.currentTarget.files ?? []));
+                prepareUpload(Array.from(e.currentTarget.files ?? []));
                 e.currentTarget.value = "";
               }}
             />
           </label>
         )}
       </div>
+      <DocumentUploadQueue files={transfers} dismiss={() => setTransfers([])} />
+      <Dialog
+        open={!!pendingUpload}
+        onOpenChange={(open) => {
+          if (!open) setPendingUpload(undefined);
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Upload files</DialogTitle>
+            <DialogDescription>
+              Destination: {pendingUpload?.destination}. Category and tags apply
+              to this batch.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!pendingUpload || operationInProgress.current) return;
+              const data = new FormData(event.currentTarget);
+              const tags = [
+                ...new Set(
+                  String(data.get("tags") ?? "")
+                    .split(",")
+                    .map((tag) => tag.trim())
+                    .filter(Boolean),
+                ),
+              ];
+              if (tags.length > 15 || tags.some((tag) => tag.length > 40)) {
+                setUploadError(
+                  "Use up to 15 tags, with no more than 40 characters per tag.",
+                );
+                return;
+              }
+              upload(pendingUpload.files, undefined, {
+                parent: pendingUpload.parent,
+                category: String(data.get("category") ?? ""),
+                tags,
+              });
+              setPendingUpload(undefined);
+            }}
+          >
+            <ul className="max-h-36 divide-y overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 text-sm">
+              {pendingUpload?.files.map((file, index) => (
+                <li
+                  key={index}
+                  className="flex items-center justify-between gap-3 px-3 py-2"
+                >
+                  <span className="min-w-0 break-words">{file.name}</span>
+                  <span className="shrink-0 tabular-nums text-slate-600">
+                    {formatBytes(file.size)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <label className="block text-sm font-medium">
+              Document category
+              <select name="category" className={field}>
+                <option value="">Uncategorized</option>
+                {uploadCategories.map((category) => (
+                  <option key={category}>{category}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm font-medium">
+              Tags (comma separated)
+              <input
+                name="tags"
+                className={field}
+                placeholder="e.g. December, Umrah, group booking"
+                maxLength={650}
+              />
+            </label>
+            {uploadError && (
+              <p role="alert" className="text-sm text-rose-900">
+                {uploadError}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className={primary} disabled={busy}>
+                Start upload
+              </button>
+              <button
+                type="button"
+                className={button}
+                onClick={() => setPendingUpload(undefined)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
       {failure && (
         <p
           role="alert"
@@ -1037,26 +1228,28 @@ function Workspace({
                 ))}
               </select>
             </label>
-            <div
-              role="group"
-              aria-label="Document layout"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1"
-            >
-              {[
-                { name: "List", isGrid: false, icon: List },
-                { name: "Grid", isGrid: true, icon: Grid2X2 },
-              ].map(({ name, isGrid, icon: Icon }) => (
-                <button
-                  type="button"
-                  key={name}
-                  aria-pressed={grid === isGrid}
-                  onClick={() => setLayout(isGrid)}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-slate-600 hover:text-indigo-900 aria-pressed:bg-white aria-pressed:text-indigo-950 aria-pressed:shadow-sm"
-                >
-                  <Icon size={16} aria-hidden="true" /> {name}
-                </button>
-              ))}
-            </div>
+            <label className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-indigo-900">
+              {icons ? (
+                <Grid2X2 size={16} aria-hidden="true" />
+              ) : (
+                <List size={16} aria-hidden="true" />
+              )}
+              <span className="font-semibold">View</span>
+              <select
+                aria-label="Document layout"
+                className="min-h-10 rounded-md bg-transparent pr-1 text-sm text-slate-800"
+                value={layout}
+                onChange={(event) =>
+                  setLayout(event.currentTarget.value as LibraryLayout)
+                }
+              >
+                {Object.entries(layouts).map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           {filtered && (
             <div className="flex flex-wrap items-center gap-2">
@@ -1155,7 +1348,7 @@ function Workspace({
             onDrop={(e) => {
               if (canUpload && e.dataTransfer.files.length) {
                 e.preventDefault();
-                upload(Array.from(e.dataTransfer.files));
+                prepareUpload(Array.from(e.dataTransfer.files));
               }
             }}
           >
@@ -1187,7 +1380,7 @@ function Workspace({
                     ? "Select first 50"
                     : "Select all on this page"}
                 </label>
-                {!grid && (
+                {columns && (
                   <div
                     className="hidden w-48 shrink-0 grid-cols-[1fr_4rem] gap-2 pr-10 md:grid"
                     aria-hidden="true"
@@ -1200,8 +1393,8 @@ function Workspace({
             )}
             <ul
               className={
-                grid
-                  ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+                icons
+                  ? `grid gap-2 sm:gap-3 ${icons.columns}`
                   : "divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 empty:hidden"
               }
             >
@@ -1213,14 +1406,15 @@ function Workspace({
                   >
                     <li
                       className={
-                        (grid
-                          ? "rounded-xl border border-slate-200 shadow-sm "
-                          : "") +
-                        "flex min-w-0 items-center gap-2 bg-white p-2.5 transition-colors hover:bg-indigo-50/40 data-[state=open]:bg-indigo-50 sm:p-3"
+                        (icons
+                          ? `relative flex-col justify-center rounded-xl border border-slate-200 px-2 pb-2 pt-5 shadow-sm ${icons.box} `
+                          : "p-2.5 sm:p-3 ") +
+                        "flex min-w-0 items-center gap-2 bg-white transition-colors hover:bg-indigo-50/40 data-[state=open]:bg-indigo-50"
                       }
                     >
                       <input
                         type="checkbox"
+                        className={icons ? "absolute left-2 top-2" : undefined}
                         aria-label={"Select " + item.name}
                         checked={visibleSelection.includes(item.id)}
                         disabled={
@@ -1236,7 +1430,7 @@ function Workspace({
                         }
                       />
                       <button
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        className={`flex w-full min-w-0 flex-1 items-center gap-2 ${icons ? "flex-col justify-center text-center" : "text-left"}`}
                         onClick={() => {
                           if (item.kind === "folder" && view !== "trash")
                             openFolder(item.id);
@@ -1248,11 +1442,18 @@ function Workspace({
                       >
                         {item.kind === "folder" ? (
                           <FolderArtwork
-                            className={grid ? "size-12" : "size-10"}
+                            className={
+                              icons?.icon ?? (columns ? "size-10" : "size-8")
+                            }
                           />
                         ) : (
-                          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
-                            <FileText size={19} aria-hidden="true" />
+                          <span
+                            className={`grid shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700 ${icons?.icon ?? "size-8"}`}
+                          >
+                            <FileText
+                              className="size-[52%]"
+                              aria-hidden="true"
+                            />
                           </span>
                         )}
                         <span className="min-w-0 break-words text-sm font-semibold">
@@ -1263,7 +1464,7 @@ function Workspace({
                               item.category,
                               item.reference,
                               item.customer_name,
-                              grid &&
+                              !columns &&
                                 item.size_bytes != null &&
                                 formatBytes(item.size_bytes),
                               view === "shared" && item.department_name,
@@ -1271,7 +1472,7 @@ function Workspace({
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
-                          {!grid && item.size_bytes != null && (
+                          {columns && item.size_bytes != null && (
                             <span className="block text-xs font-normal text-slate-600 md:hidden">
                               {formatBytes(item.size_bytes)}
                             </span>
@@ -1292,7 +1493,7 @@ function Workspace({
                             {item.parent_name}
                           </button>
                         )}
-                      {!grid && (
+                      {columns && (
                         <div className="hidden w-[9.5rem] shrink-0 grid-cols-[1fr_4rem] gap-2 text-xs tabular-nums text-slate-600 md:grid">
                           <span>
                             {item.updated_at
@@ -1309,7 +1510,7 @@ function Workspace({
                       {item.kind === "folder" && view !== "trash" && (
                         <button
                           type="button"
-                          className="grid size-9 shrink-0 place-items-center rounded-lg text-indigo-700 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-indigo-600"
+                          className={`grid size-9 shrink-0 place-items-center rounded-lg text-indigo-700 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-indigo-600 ${icons ? "absolute right-0 top-0" : ""}`}
                           aria-label={"Folder information for " + item.name}
                           title="Folder information"
                           onClick={() => setFolderInfo(item)}
@@ -1317,12 +1518,13 @@ function Workspace({
                           <Info size={18} aria-hidden="true" />
                         </button>
                       )}
-                      {!grid && (item.kind === "file" || view === "trash") && (
-                        <span
-                          className="hidden size-9 shrink-0 md:block"
-                          aria-hidden="true"
-                        />
-                      )}
+                      {columns &&
+                        (item.kind === "file" || view === "trash") && (
+                          <span
+                            className="hidden size-9 shrink-0 md:block"
+                            aria-hidden="true"
+                          />
+                        )}
                     </li>
                   </ContextMenuTrigger>
                   {item.kind === "folder" && view !== "trash" && (

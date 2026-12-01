@@ -34,7 +34,7 @@ it("opens the sole product's roster and lets staff reach later records", async (
       return Response.json({
         pilgrims: Array.from({ length: 26 }, (_, index) => ({
           id: index + 1,
-          fields: { "First name": "Pilgrim " + (index + 1) },
+          fields: { "First name": "Pilgrim " + (index + 1), Package: index === 25 ? "Economy" : "Premium" },
         })),
       });
     throw new Error("Unexpected request " + path);
@@ -70,10 +70,18 @@ it("opens the sole product's roster and lets staff reach later records", async (
     expect(requested).toContain("/products/42/pilgrims");
     await act(async () => button("Next")?.click());
     await expectText("Showing 26–26 of 26 registered pilgrims");
-    await act(async () => button("Pilgrim 26#26")?.click());
+    await act(async () => button("Pilgrim 26#26Economy")?.click());
     const summary = container.querySelector('[aria-label="Pilgrim summary"]');
     expect(summary?.textContent).toContain("Pilgrim 26");
     expect(document.activeElement).toBe(summary);
+    const filter = container.querySelector<HTMLSelectElement>('[aria-label="Filter by assigned package"]')!;
+    expect([...filter.options].map((option) => option.text)).toEqual(["All assigned packages (2)", "Economy", "Premium"]);
+    await act(async () => {
+      filter.value = "Economy";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await expectText("Showing 1–1 of 1 matching records");
+    expect(button("Pilgrim 26#26Economy")).toBeTruthy();
   } finally {
     await act(async () => root.unmount());
     container.remove();

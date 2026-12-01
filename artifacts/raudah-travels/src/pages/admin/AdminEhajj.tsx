@@ -125,22 +125,25 @@ function ProductBrowser({ userId }: { userId: string }) {
   const products = useProducts(userId);
   const [productId, setProductId] = useState<number>();
   const [search, setSearch] = useState("");
+  const [edition, setEdition] = useState("");
   const available = products.isSuccess ? products.data.products : [];
+  const editions = [...new Set(available.map((item) => item.edition).filter(Boolean))]
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const selectedEdition = editions.includes(edition) ? edition : "";
   const product =
     available.find((item) => item.id === productId) ??
     (available.length === 1 ? available[0] : undefined);
   const term = search.trim().toLowerCase();
   const matchingProducts = available.filter((item) =>
-    [item.name, item.activity, item.edition, String(item.id)].some((value) =>
-      value.toLowerCase().includes(term),
-    ),
+    (!selectedEdition || item.edition === selectedEdition) &&
+    [item.name, item.activity, item.edition, String(item.id)].some((value) => value.toLowerCase().includes(term)),
   );
   return (
     <div className="space-y-5">
       <section className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <PanelHeading icon={Package} title="Active EHajj products">
-            Select a product to view its registered pilgrims.
+          <PanelHeading icon={Package} title="Agency programmes">
+            Select an active Hajj or Umrah programme to view its pilgrims and their assigned packages.
           </PanelHeading>
           <Button
             variant="outline"
@@ -150,6 +153,11 @@ function ProductBrowser({ userId }: { userId: string }) {
             <RefreshCw size={16} aria-hidden="true" /> Refresh products
           </Button>
         </div>
+        {products.isSuccess && (
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
+            This list shows the active programmes available through the connected agency API and your FlyRaudah access.
+          </p>
+        )}
         <ErrorNotice error={products.error} />
         {products.isPending && (
           <p role="status" className="text-sm text-slate-600">
@@ -169,8 +177,19 @@ function ProductBrowser({ userId }: { userId: string }) {
                 className="rounded-full bg-indigo-50 px-3 py-1 text-sm font-medium text-primary"
               >
                 {available.length} active{" "}
-                {available.length === 1 ? "product" : "products"}
+                {available.length === 1 ? "programme" : "programmes"}
               </p>
+              {editions.length > 1 && (
+                <select aria-label="Filter by edition" className={`${selectClass} sm:w-44`} value={selectedEdition}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setEdition(next);
+                    if (next && product?.edition !== next) setProductId(undefined);
+                  }}>
+                  <option value="">All editions</option>
+                  {editions.map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+              )}
               {available.length > 1 && (
                 <div className="relative w-full sm:w-64">
                   <Search
@@ -256,6 +275,7 @@ function PilgrimBrowser({
   product: EhajjProduct;
 }) {
   const [filter, setFilter] = useState("");
+  const [packageFilter, setPackageFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pilgrimId, setPilgrimId] = useState(0);
   const [viewKey, setViewKey] = useState("");
@@ -292,15 +312,19 @@ function PilgrimBrowser({
     gcTime: 0,
   });
   const records = roster.data?.pilgrims ?? [];
+  const packageNames = [...new Set(records.flatMap(({ fields }) => fields.Package ? [fields.Package] : []))]
+    .sort((a, b) => a.localeCompare(b));
+  const selectedPackage = packageNames.includes(packageFilter) ? packageFilter : "";
   const search = filter.trim().toLowerCase();
   const matches = records.filter(
     ({ id, fields }) =>
-      !search ||
-      [
+      (!selectedPackage || fields.Package === selectedPackage) &&
+      (!search || [
         [fields["First name"], fields["Last name"]].filter(Boolean).join(" "),
         fields["Pilgrim number"] ?? "",
+        fields.Package ?? "",
         String(id),
-      ].some((value) => value.toLowerCase().includes(search)),
+      ].some((value) => value.toLowerCase().includes(search))),
   );
   const pageSize = 25;
   const lastPage = Math.max(1, Math.ceil(matches.length / pageSize));
@@ -338,13 +362,14 @@ function PilgrimBrowser({
             />
             <p className="font-medium text-slate-900">No registered pilgrims</p>
             <p className="mt-1 text-sm text-slate-600">
-              EHajj returned no pilgrim records for this product.
+              The connected agency returned no registrations for this programme.
             </p>
           </div>
         )}
         {roster.isSuccess && records.length > 0 && (
           <>
-            <div className="relative">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)]">
+              <div className="relative">
               <Search
                 size={16}
                 aria-hidden="true"
@@ -353,18 +378,30 @@ function PilgrimBrowser({
               <Input
                 aria-label="Find a pilgrim"
                 className="pl-9"
-                placeholder="Find a pilgrim by name or number"
+                placeholder="Search name, number or package"
                 value={filter}
                 onChange={(event) => {
                   setFilter(event.target.value);
                   setPage(1);
                 }}
               />
+              </div>
+              {packageNames.length > 0 && (
+                <select aria-label="Filter by assigned package" className={selectClass} value={selectedPackage}
+                  onChange={(event) => {
+                    setPackageFilter(event.target.value);
+                    setPilgrimId(0);
+                    setPage(1);
+                  }}>
+                  <option value="">All assigned packages ({packageNames.length})</option>
+                  {packageNames.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              )}
             </div>
             <p role="status" className="text-sm text-slate-600">
               {matches.length === 0
                 ? "No pilgrims match your search."
-                : `Showing ${start + 1}–${Math.min(start + pageSize, matches.length)} of ${matches.length} ${search ? "matching records" : "registered pilgrims"}`}
+                : `Showing ${start + 1}–${Math.min(start + pageSize, matches.length)} of ${matches.length} ${search || selectedPackage ? "matching records" : "registered pilgrims"}`}
             </p>
             {matches.length > 0 && (
               <div className="max-h-96 divide-y divide-slate-100 overflow-auto rounded-xl border border-slate-200">
