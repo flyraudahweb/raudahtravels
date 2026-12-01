@@ -84,20 +84,98 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     return { session, deduped: true };
   }
 
+const HELP_GUIDE_TEXT = [
+  "FlyRaudah Registration Guide",
+  "",
+  "How to register a pilgrim:",
+  "1. Send a clear photo of the passport data page (we auto-read the name & passport details!) — or type their full name.",
+  "2. Enter the contact phone number.",
+  "3. Tap a package (or tap 'Let staff choose').",
+  "4. Review the summary and tap 'Yes, submit'.",
+  "",
+  "Quick commands:",
+  "• /start — Start a new registration",
+  "• /bulk 3 — Register a group (2–20 pilgrims)",
+  "• /status — See what details you've entered so far",
+  "• /cancel — Cancel and start over",
+  "• /help — Show this guide anytime",
+  "",
+  "Need to fix a detail? Send 'name: ...' or 'phone: ...' anytime.",
+].join("\n");
+
   if (resumed) return { session, deduped: false, reply: await buildReply(session) };
+  const trimmedCmd = msg.text?.trim() ?? "";
+  if (/^\/?help$/i.test(trimmedCmd)) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: HELP_GUIDE_TEXT,
+        buttons:
+          session.status === "pending_review"
+            ? undefined
+            : [
+                { id: "/status", label: "Check my progress" },
+                { id: "/bulk", label: "Register a group" },
+                { id: "/cancel", label: "Cancel & restart" },
+              ],
+      },
+    };
+  }
+  if (/^\/?status$/i.test(trimmedCmd)) {
+    const d = (session.collectedData as Record<string, any>) || {};
+    const statusLines = [
+      "Current Registration Progress:",
+      `• Status: ${session.status.replace(/_/g, " ")}`,
+      `• Full Name: ${d.fullName || "Not set yet"}`,
+      `• Phone: ${d.phone || "Not set yet"}`,
+      `• Passport Photo: ${session.passportImageR2Key ? "Uploaded" : "Not uploaded yet"}`,
+      `• Passport No.: ${d.passportNumber || "Pending OCR / review"}`,
+    ];
+    const nextPrompt = await buildReply(session);
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `${statusLines.join("\n")}\n\nNext: ${nextPrompt?.text || "Continue below."}`,
+        buttons: nextPrompt?.buttons,
+      },
+    };
+  }
   if (session.status === "pending_review") return { session, deduped: false, reply: await buildReply(session) };
-  if (/^\/bulk(?:\s|$)/i.test(msg.text?.trim() ?? "")) {
-    const match = msg.text?.trim().match(/^\/bulk\s+(\d+)$/i);
+  if (/^\/bulk(?:\s|$)/i.test(trimmedCmd)) {
+    const match = trimmedCmd.match(/^\/bulk\s+(\d+)$/i);
     const count = Number(match?.[1]);
-    if (!Number.isInteger(count) || count < 2 || count > 20) return { session, deduped: false, reply: { text: "Send /bulk followed by a number from 2 to 20, for example /bulk 3. Each pilgrim needs a separate passport and confirmation." } };
+    if (!Number.isInteger(count) || count < 2 || count > 20) {
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "How many pilgrims would you like to register together? Tap a button below or send /bulk followed by a number from 2 to 20 (for example: /bulk 4).",
+          buttons: [
+            { id: "/bulk 2", label: "2 pilgrims" },
+            { id: "/bulk 3", label: "3 pilgrims" },
+            { id: "/bulk 5", label: "5 pilgrims" },
+          ],
+        },
+      };
+    }
     if ((session.collectedData as any).fullName || session.passportImageR2Key || (session.collectedData as any).bulkId) return { session, deduped: false, reply: { text: "Finish this pilgrim or send /cancel before starting a bulk registration." } };
     session = await mergeCollectedData(session.id, { bulkId: randomUUID(), bulkSize: count, bulkIndex: 1 });
-    return { session, deduped: false, reply: { text: `Registering ${count} pilgrims. We'll reuse the contact number and package; each pilgrim will be reviewed separately. Pilgrim 1 of ${count}: what's their full name?` } };
+    return { session, deduped: false, reply: { text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.` } };
   }
-  if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(msg.text?.trim() ?? "")) return { session, deduped: false, reply: await buildReply(session) };
-  if (/^\/?cancel$/i.test(msg.text?.trim() ?? "")) {
+  if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(trimmedCmd)) return { session, deduped: false, reply: await buildReply(session, true) };
+  if (/^\/start$/i.test(trimmedCmd)) return { session, deduped: false, reply: await buildReply(session, true) };
+  if (/^\/?cancel$/i.test(trimmedCmd)) {
     session = await transitionStatus(session.id, "cancelled", "user");
-    return { session, deduped: false, reply: { text: "Registration cancelled. Send /start to begin again." } };
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Registration cancelled. Tap below or send /start whenever you're ready to begin again.",
+        buttons: [{ id: "/start", label: "Start new registration" }],
+      },
+    };
   }
   let current = session;
 
@@ -122,28 +200,67 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 }
 
 /** Picks the next prompt to send back to the user based on where the session landed. */
-async function buildReply(session: AiRegistrationSession): Promise<AgentTurnResult["reply"]> {
+async function buildReply(session: AiRegistrationSession, showWelcomeGuide = false): Promise<AgentTurnResult["reply"]> {
   if (session.status === "pending_review") {
     const data = session.collectedData as Record<string, any>;
-    return { text: data.bulkId ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review. We'll send each outcome here.` : "Thanks! Your registration has been submitted for review. We'll notify you once it's approved." };
+    return { text: data.bulkId ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review. We'll send each outcome here.` : "Submitted! Your registration is now with our staff for quick review. We'll message you here once it's approved." };
   }
+  const data = (session.collectedData as Record<string, any>) || {};
+  const bulkTag = data.bulkId ? ` (Pilgrim ${data.bulkIndex} of ${data.bulkSize})` : "";
   switch (session.currentStep) {
     case "awaiting_name":
-      return { text: "Welcome! Let's get you registered. What's your full name?" };
+      if (showWelcomeGuide && !data.bulkId) {
+        return {
+          text: [
+            "Welcome to FlyRaudah Pilgrim Registration!",
+            "",
+            "Fastest way: just send a clear photo of the passport data page right now (we'll read the name & details automatically), OR type the pilgrim's full name.",
+            "",
+            "Commands: /bulk (group) · /status · /help · /cancel",
+          ].join("\n"),
+          buttons: [
+            { id: "/bulk", label: "Register a group (2–20)" },
+            { id: "/help", label: "How it works / Help" },
+          ],
+        };
+      }
+      return { text: `Step 1 of 4${bulkTag} — Send a clear photo of the passport data page OR type the pilgrim's full name.` };
     case "awaiting_contact":
-      return { text: "Thanks. What's the best phone number to reach you on?" };
+      return {
+        text: `Step 2 of 4${bulkTag}${data.fullName ? ` (${data.fullName})` : ""} — What is the best phone number to reach them on? (e.g. 08031234567)`,
+      };
     case "awaiting_package": {
-      const options = (await availablePackages()).slice(0, 3);
-      return { text: "Choose a package below, send its name, or send 'staff' for help choosing.",
-        buttons: options.map((p) => ({ id: p.id, label: p.name.slice(0, 20) })) };
+      const maxPackages = session.channel === "whatsapp" ? 2 : 5;
+      const options = (await availablePackages()).slice(0, maxPackages);
+      return {
+        text: `Step 3 of 4${bulkTag} — Tap a package below, type a package name, or let our staff assign one:`,
+        buttons: [
+          ...options.map((p) => ({ id: p.id, label: p.name.slice(0, 32) })),
+          { id: "staff", label: "Let staff choose package" },
+        ],
+      };
     }
     case "awaiting_passport_image":
-      return { text: "Please send a clear photo of your passport's data page." };
-    case "awaiting_confirmation":
       return {
-        text: `Please confirm: Name: ${(session.collectedData as any).fullName}; Phone: ${(session.collectedData as any).phone}. Staff will check your passport. Send 'name: ...' or 'phone: ...' to correct your details.`,
-        buttons: [{ id: "confirm", label: "Yes, submit" }],
+        text: `Step 4 of 4${bulkTag} — Please send a clear photo of the passport's data page (avoid glare or cropped edges).`,
       };
+    case "awaiting_confirmation": {
+      const summary = [
+        `Final Check${bulkTag} — Please review and confirm:`,
+        `• Name: ${data.fullName || "—"}`,
+        `• Phone: ${data.phone || "—"}`,
+        ...(data.passportNumber ? [`• Passport No.: ${data.passportNumber}`] : []),
+        "",
+        "Tap 'Yes, submit' if correct, or send 'name: ...' / 'phone: ...' to edit.",
+      ].join("\n");
+      return {
+        text: summary,
+        buttons: [
+          { id: "confirm", label: "Yes, submit registration" },
+          { id: "/cancel", label: "Cancel & start over" },
+        ],
+      };
+    }
     default:
       return undefined;
   }

@@ -115,7 +115,7 @@ export const TelegramAdapter: ChannelAdapter = {
     };
     if (reply.buttons?.length) {
       body.reply_markup = {
-        inline_keyboard: [reply.buttons.map((b) => ({ text: b.label, callback_data: b.id }))],
+        inline_keyboard: reply.buttons.map((b) => [{ text: b.label, callback_data: b.id }]),
       };
     }
     await sendWithRetry(body);
