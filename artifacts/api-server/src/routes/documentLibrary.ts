@@ -389,6 +389,9 @@ router.get(
           .enum(["folder", "recent", "starred", "shared", "trash"])
           .default("folder"),
         type: z.enum(["pdf", "image", "document", "folder"]).optional(),
+        sort: z
+          .enum(["auto", "name", "newest", "updated", "size"])
+          .default("auto"),
         after: z.string().date().optional(),
         before: z.string().date().optional(),
         staff: key.optional(),
@@ -413,7 +416,33 @@ router.get(
       query.customerId && sql`i.customer_id=${query.customerId}`,
       query.paymentId && sql`i.payment_id=${query.paymentId}`,
     ].filter(Boolean);
-    const search = query.q?.toLowerCase();
+    const rawSearch = query.q?.toLowerCase() ?? "";
+    const search = rawSearch.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+    const terms = search ? [...new Set(search.split(" "))] : [];
+    const compactSearch = search?.replaceAll(" ", "");
+    const nameText = sql`trim(regexp_replace(lower(i.name), '[^[:alnum:]]+', ' ', 'g'))`;
+    const searchableText = sql`regexp_replace(lower(concat_ws(' ', i.name, i.reference, i.booking_id,
+      i.payment_id, i.passenger, i.category, array_to_string(i.tags,' '), i.notes,
+      customer.full_name, uploader.full_name)), '[^[:alnum:]]+', ' ', 'g')`;
+    const exactReference = sql`${compactSearch ?? ""} IN (
+      regexp_replace(lower(i.reference), '[^[:alnum:]]+', '', 'g'),
+      regexp_replace(lower(i.booking_id), '[^[:alnum:]]+', '', 'g'),
+      regexp_replace(lower(i.payment_id), '[^[:alnum:]]+', '', 'g')
+    )`;
+    const relevance = sql`CASE WHEN ${exactReference} OR ${nameText}=${search ?? ""} THEN 0
+      WHEN strpos(${nameText}, ${search ?? ""})=1 THEN 1
+      WHEN strpos(${nameText}, ${search ?? ""})>0 THEN 2 ELSE 3 END`;
+    const sortOrder = {
+      auto: search
+        ? sql`${relevance}, i.kind DESC, lower(i.name), i.id`
+        : query.view === "folder"
+          ? sql`i.kind DESC, lower(i.name), i.id`
+          : sql`i.updated_at DESC, i.id`,
+      name: sql`i.kind DESC, lower(i.name), i.id`,
+      newest: sql`i.created_at DESC, i.id`,
+      updated: sql`i.updated_at DESC, i.id`,
+      size: sql`v.size_bytes DESC NULLS LAST, i.kind DESC, lower(i.name), i.id`,
+    }[query.sort];
     const filters = [
       query.view === "shared"
         ? sql`s.department_id IS NOT NULL`
@@ -424,15 +453,23 @@ router.get(
       query.view === "starred" && sql`fav.profile_id IS NOT NULL`,
       query.view === "recent" && sql`i.kind='file'`,
       query.view === "folder" &&
-        !search &&
+        !rawSearch &&
         !scope.length &&
         !query.type &&
         !query.staff &&
         !query.after &&
         !query.before &&
         sql`i.parent_id IS NOT DISTINCT FROM ${parent}::text`,
-      search &&
-        sql`position(${search} in lower(concat_ws(' ',i.name,i.reference,i.booking_id,i.category,array_to_string(i.tags,' '),customer.full_name)))>0`,
+      rawSearch &&
+        (terms.length > 0
+          ? sql`(${exactReference} OR NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY[${sql.join(
+            terms.map((term) => sql`${term}`),
+            sql`, `,
+          )}]::text[]) AS words(term)
+          WHERE strpos(${searchableText}, words.term)=0
+        ))`
+          : sql`strpos(lower(i.name), ${rawSearch})>0`),
       query.type === "folder" && sql`i.kind='folder'`,
       query.type === "pdf" && sql`v.mime='application/pdf'`,
       query.type === "image" && sql`v.mime LIKE 'image/%'`,
@@ -447,7 +484,7 @@ router.get(
       query.view === "folder" &&
       parent &&
       !scope.length &&
-      (search || query.type || query.staff || query.after || query.before);
+      (rawSearch || query.type || query.staff || query.after || query.before);
     if (withinFolder) filters.push(sql`i.id IN (SELECT id FROM descendants)`);
     const items = await db.execute(sql`${
       withinFolder
@@ -460,14 +497,16 @@ router.get(
     }
       SELECT i.*, d.name AS department_name, v.mime,v.size_bytes,
       customer.full_name AS customer_name, uploader.full_name AS uploader_name,
+      CASE WHEN i.department_id=${department} THEN p.name END AS parent_name,
       fav.profile_id IS NOT NULL AS starred, s.download AS shared_download
     FROM document_library_items i INNER JOIN document_departments d ON d.id=i.department_id
     LEFT JOIN document_library_versions v ON v.item_id=i.id AND v.version=i.version
     LEFT JOIN document_library_shares s ON s.item_id=i.id AND s.department_id=${department}
     LEFT JOIN document_library_stars fav ON fav.item_id=i.id AND fav.profile_id=${actor.id}
+    LEFT JOIN document_library_items p ON p.id=i.parent_id AND p.department_id=i.department_id AND p.deleted_at IS NULL
     LEFT JOIN profiles customer ON customer.id=i.customer_id LEFT JOIN profiles uploader ON uploader.id=i.uploaded_by
     WHERE ${sql.join(filters as ReturnType<typeof sql>[], sql` AND `)}
-    ORDER BY ${query.view === "folder" ? sql`i.kind DESC, lower(i.name), i.id` : sql`i.updated_at DESC,i.id`}
+    ORDER BY ${sortOrder}
     LIMIT 61 OFFSET ${query.offset}`);
     const breadcrumbs = parent
       ? (
@@ -772,9 +811,10 @@ router.post(
           : change.action === "star" || change.action === "unstar"
             ? "view"
             : "edit";
+    const selectedIds = new Set(ids);
     await db.transaction(async (tx) => {
       await requireGrant(tx, actor, department, grant, true);
-      for (const id of new Set(ids)) {
+      for (const id of selectedIds) {
         const item = await itemAt(tx, id, department);
         if (
           change.action === "restore"
@@ -822,13 +862,18 @@ router.post(
               item.kind === "folder" &&
               (
                 await tx.execute(
-                  sql`SELECT 1 FROM document_library_items WHERE parent_id=${id} AND deleted_at IS NULL LIMIT 1`,
+                  sql`SELECT 1 FROM document_library_items WHERE department_id=${department}
+                    AND parent_id=${id} AND deleted_at IS NULL
+                    AND id NOT IN (${sql.join(
+                      [...selectedIds].map((selectedId) => sql`${selectedId}`),
+                      sql`, `,
+                    )}) LIMIT 1`,
                 )
               ).rows.length
             )
               throw new LibraryError(
                 409,
-                "Move the folder’s contents before sending it to the recycle bin.",
+                "Select or move every item in the folder before sending it to the recycle bin.",
               );
             await tx.execute(
               sql`UPDATE document_library_items SET deleted_at=now(),updated_at=now() WHERE id=${id}`,
@@ -841,8 +886,10 @@ router.post(
             const parent = item.parent_id
               ? await itemAt(tx, item.parent_id, department)
               : null;
+            const keepParent =
+              parent && (!parent.deleted_at || selectedIds.has(parent.id));
             await tx.execute(sql`UPDATE document_library_items SET deleted_at=NULL,updated_at=now(),
-            parent_id=${parent?.deleted_at ? null : item.parent_id} WHERE id=${id}`);
+            parent_id=${keepParent ? parent.id : null} WHERE id=${id}`);
             break;
           }
           case "star":

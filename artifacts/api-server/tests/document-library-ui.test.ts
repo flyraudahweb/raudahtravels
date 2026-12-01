@@ -63,6 +63,11 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
     expect(first).toContain("bookingId=test-booking");
     expect(container.querySelector('input[type="file"]')).toBeNull();
     expect(container.textContent).not.toContain("New department");
+    const grid = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Grid",
+    );
+    await act(async () => grid?.click());
+    expect(grid?.getAttribute("aria-pressed")).toBe("true");
     const registration = [...container.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Registration",
     );
@@ -70,9 +75,37 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
     expect(
       container.querySelector('input[type="file"][multiple]'),
     ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[aria-label="Document layout"] [aria-pressed="true"]')
+        ?.textContent?.trim(),
+    ).toBe("Grid");
+    const search = container.querySelector<HTMLInputElement>(
+      '[aria-label="Search documents"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(search, "  Visa Lagos  ");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await vi.waitFor(() =>
+      expect(
+        request.mock.calls.some(([url]) => {
+          if (!url.includes("/registration/items?")) return false;
+          const args = new URL(url, "https://example.test").searchParams;
+          return (
+            args.get("q") === "Visa Lagos" &&
+            args.get("bookingId") === "test-booking"
+          );
+        }),
+      ).toBe(true),
+    );
   } finally {
     await act(async () => root.unmount());
     client.clear();
+    localStorage.removeItem("document-library-layout:library-staff");
     container.remove();
     vi.unstubAllGlobals();
   }
@@ -81,13 +114,22 @@ it("scopes an OTA booking library to its booking and shows actions based on the 
 it("opens folder information from the context menu and shows size and immediate contents", async () => {
   route.search = "";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const operations: unknown[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.endsWith("/operations")) {
+        operations.push(JSON.parse(String(options?.body)));
+        return Response.json({ ok: true });
+      }
       if (url.endsWith("/departments"))
         return Response.json({
           departments: [
-            { id: "visa", name: "Visa Processing", permissions: ["view"] },
+            {
+              id: "visa",
+              name: "Visa Processing",
+              permissions: ["view", "edit"],
+            },
           ],
           superAdmin: false,
         });
@@ -115,6 +157,14 @@ it("opens folder information from the context menu and shows size and immediate 
             department_id: "visa",
             kind: "folder",
             name: "Arrivals",
+            tags: [],
+          },
+          {
+            id: "archive",
+            department_id: "visa",
+            kind: "folder",
+            name: "Archive",
+            tags: [],
           },
         ],
         breadcrumbs: [],
@@ -162,6 +212,30 @@ it("opens folder information from the context menu and shows size and immediate 
       expect(dialog?.textContent).toContain("1.5 KB");
       expect(dialog?.textContent).toContain("Manifest.pdf");
     });
+    const folderActions = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Folder actions",
+    );
+    await act(async () => folderActions?.click());
+    const archive = container.querySelector<HTMLInputElement>(
+      '[aria-label="Select Archive"]',
+    );
+    expect(archive).not.toBeNull();
+    await act(async () => archive?.click());
+    const rename = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Rename",
+    );
+    expect(rename).toBeDefined();
+    await act(async () => rename?.click());
+    const form = document.querySelector('[role="dialog"] form');
+    expect(form).not.toBeNull();
+    await act(async () =>
+      form?.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(operations).toEqual([
+      { ids: ["arrivals"], change: { action: "rename", name: "Arrivals" } },
+    ]);
   } finally {
     await act(async () => root.unmount());
     client.clear();

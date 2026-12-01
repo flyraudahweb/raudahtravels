@@ -19,6 +19,7 @@ import {
   Plus,
   Search,
   UploadCloud,
+  X,
 } from "lucide-react";
 import {
   Dialog,
@@ -83,6 +84,9 @@ type Item = {
   customer_name?: string;
   uploader_name?: string;
   size_bytes?: number;
+  parent_id?: string;
+  parent_name?: string;
+  updated_at?: string;
   booking_kind?: string;
   booking_id?: string;
   customer_id?: string;
@@ -169,6 +173,36 @@ function formatBytes(value: string | number) {
   );
 }
 const stamp = (value: string) => new Date(value).toLocaleString("en-NG");
+const shortDate = new Intl.DateTimeFormat("en-NG", { dateStyle: "medium" });
+const emptyFilters = { q: "", type: "", after: "", before: "", staff: "" };
+const sortChoices = {
+  auto: "Default",
+  name: "Name A–Z",
+  newest: "Newest uploads",
+  updated: "Last modified",
+  size: "Largest first",
+};
+const maxSelection = 50;
+
+function useLibraryLayout(userId?: string) {
+  const key = userId ? `document-library-layout:${userId}` : undefined;
+  const [grid, setGrid] = useState(() => {
+    try {
+      return !!key && localStorage.getItem(key) === "grid";
+    } catch {
+      return false;
+    }
+  });
+  function setLayout(value: boolean) {
+    setGrid(value);
+    try {
+      if (key) localStorage.setItem(key, value ? "grid" : "list");
+    } catch {
+      /* The layout still works with storage disabled. */
+    }
+  }
+  return [grid, setLayout] as const;
+}
 
 function FolderArtwork({ className = "size-10" }: { className?: string }) {
   return (
@@ -430,6 +464,7 @@ export default function AdminDocumentLibrary() {
 }
 
 function DocumentLibrary({ scope }: { scope: Scope }) {
+  const { user } = useUser();
   const access = useDocumentLibraryAccess(),
     client = useQueryClient();
   const [departmentId, setDepartmentId] = useState(""),
@@ -513,7 +548,7 @@ function DocumentLibrary({ scope }: { scope: Scope }) {
         </nav>
         {department ? (
           <Workspace
-            key={access.dataUpdatedAt && department.id + JSON.stringify(scope)}
+            key={`${user?.id}:${department.id}:${JSON.stringify(scope)}`}
             department={department}
             scope={scope}
             superAdmin={access.data.superAdmin}
@@ -568,15 +603,11 @@ function Workspace({
   const [view, setView] = useState<keyof typeof views>("folder"),
     [parent, setParent] = useState(""),
     [offset, setOffset] = useState(0);
-  const [filters, setFilters] = useState({
-    q: "",
-    type: "",
-    after: "",
-    before: "",
-    staff: "",
-  });
-  const [grid, setGrid] = useState(false),
-    [selected, setSelected] = useState<string[]>([]),
+  const [filters, setFilters] = useState(emptyFilters);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<keyof typeof sortChoices>("auto");
+  const [grid, setLayout] = useLibraryLayout(user?.id);
+  const [selected, setSelected] = useState<string[]>([]),
     [detail, setDetail] = useState<Item>();
   const [folderInfo, setFolderInfo] = useState<Item>();
   const operationInProgress = useRef(false);
@@ -595,21 +626,31 @@ function Workspace({
     [message, setMessage] = useState("");
   const browsing = view !== "activity" && view !== "access";
   const canUpload = view === "folder" && can("upload");
-  const params = new URLSearchParams({ view, offset: String(offset) });
+  const params = new URLSearchParams({ view, offset: String(offset), sort });
   Object.entries({
     ...scope,
     ...filters,
+    q: search,
     parent: view === "folder" ? parent : "",
   }).forEach(([key, value]) => {
     if (value) params.set(key, value);
   });
   const list = useQuery({
     queryKey: [...root, "items", params.toString()],
-    enabled: browsing,
+    enabled: browsing && filters.q.trim() === search,
     gcTime: 0,
     queryFn: ({ signal }) =>
       api<Listing>(path + "/items?" + params, { signal }),
   });
+  useEffect(() => {
+    const next = filters.q.trim();
+    if (!next) {
+      setSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => setSearch(next), 250);
+    return () => window.clearTimeout(timer);
+  }, [filters.q]);
   const activity = useQuery({
     queryKey: [...root, "activity", offset],
     enabled: view === "activity" && can("manage"),
@@ -671,7 +712,12 @@ function Workspace({
     reset();
     setView("folder");
     setParent(id);
-    setFilters({ q: "", type: "", after: "", before: "", staff: "" });
+    setFilters(emptyFilters);
+    setSearch("");
+  }
+  function updateFilter(key: keyof typeof emptyFilters, value: string) {
+    reset();
+    setFilters((current) => ({ ...current, [key]: value }));
   }
   async function run(action: () => Promise<void>) {
     if (operationInProgress.current) return;
@@ -791,7 +837,16 @@ function Workspace({
     }
     saveFile(await zip.generateAsync({ type: "blob" }), "raudah-documents.zip");
   }
-  const rows = list.data?.items ?? [];
+  const searchPending = filters.q.trim() !== search;
+  const rows = searchPending ? [] : (list.data?.items ?? []);
+  const visibleSelection = selected.filter((id) =>
+    rows.some((row) => row.id === id),
+  );
+  const filtered = Object.values(filters).some((value) => value.trim());
+  const pageSelection = rows.slice(0, maxSelection).map((row) => row.id);
+  const pageSelected =
+    pageSelection.length > 0 &&
+    pageSelection.every((id) => visibleSelection.includes(id));
   const download = (item: Item) =>
     item.kind === "file" &&
     can("download") &&
@@ -799,9 +854,9 @@ function Workspace({
     (view !== "shared" || item.shared_download);
   const owned = detail?.department_id === department.id && view !== "trash";
   const selectedFiles = rows.filter(
-    (row) => selected.includes(row.id) && download(row),
+    (row) => visibleSelection.includes(row.id) && download(row),
   );
-  const ids = selected.length ? selected : detail ? [detail.id] : [];
+  const ids = detail ? [detail.id] : visibleSelection;
   const failure =
     error ||
     list.error?.message ||
@@ -881,14 +936,15 @@ function Workspace({
                 className="absolute left-3 top-3 text-slate-500"
               />
               <input
+                type="search"
                 aria-label="Search documents"
-                className={field + " pl-9"}
-                placeholder="Name, reference, booking or customer"
+                className={
+                  field + " pl-9 [&::-webkit-search-cancel-button]:hidden"
+                }
+                placeholder="Search names, references, tags or notes"
+                maxLength={180}
                 value={filters.q}
-                onChange={(e) => {
-                  reset();
-                  setFilters({ ...filters, q: e.target.value });
-                }}
+                onChange={(e) => updateFilter("q", e.currentTarget.value)}
               />
             </label>
             <details className="relative">
@@ -901,10 +957,9 @@ function Workspace({
                   <select
                     className={field}
                     value={filters.type}
-                    onChange={(e) => {
-                      reset();
-                      setFilters({ ...filters, type: e.target.value });
-                    }}
+                    onChange={(e) =>
+                      updateFilter("type", e.currentTarget.value)
+                    }
                   >
                     <option value="">All types</option>
                     <option value="pdf">PDF</option>
@@ -920,10 +975,7 @@ function Workspace({
                       type="date"
                       className={field}
                       value={filters[key]}
-                      onChange={(e) => {
-                        reset();
-                        setFilters({ ...filters, [key]: e.target.value });
-                      }}
+                      onChange={(e) => updateFilter(key, e.currentTarget.value)}
                     />
                   </label>
                 ))}
@@ -932,10 +984,9 @@ function Workspace({
                   <select
                     className={field}
                     value={filters.staff}
-                    onChange={(e) => {
-                      reset();
-                      setFilters({ ...filters, staff: e.target.value });
-                    }}
+                    onChange={(e) =>
+                      updateFilter("staff", e.currentTarget.value)
+                    }
                   >
                     <option value="">All staff</option>
                     {uploaders.data?.staff.map((person) => (
@@ -947,18 +998,66 @@ function Workspace({
                 </label>
               </div>
             </details>
-            <button
-              className={button}
-              aria-label={grid ? "List view" : "Grid view"}
-              onClick={() => setGrid(!grid)}
+            <label className="min-w-32">
+              <span className="sr-only">Sort documents</span>
+              <select
+                className={field}
+                value={sort}
+                onChange={(event) => {
+                  reset();
+                  setSort(
+                    event.currentTarget.value as keyof typeof sortChoices,
+                  );
+                }}
+              >
+                {Object.entries(sortChoices).map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {value === "auto" && search ? "Best match" : name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div
+              role="group"
+              aria-label="Document layout"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1"
             >
-              {grid ? (
-                <List size={17} aria-hidden="true" />
-              ) : (
-                <Grid2X2 size={17} aria-hidden="true" />
-              )}
-            </button>
+              {[
+                { name: "List", isGrid: false, icon: List },
+                { name: "Grid", isGrid: true, icon: Grid2X2 },
+              ].map(({ name, isGrid, icon: Icon }) => (
+                <button
+                  type="button"
+                  key={name}
+                  aria-pressed={grid === isGrid}
+                  onClick={() => setLayout(isGrid)}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-slate-600 hover:text-indigo-900 aria-pressed:bg-white aria-pressed:text-indigo-950 aria-pressed:shadow-sm"
+                >
+                  <Icon size={16} aria-hidden="true" /> {name}
+                </button>
+              ))}
+            </div>
           </div>
+          {filtered && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-slate-600">
+                {parent && view === "folder"
+                  ? "Searching this folder and its subfolders"
+                  : `Filtered results in ${department.name}`}
+              </span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-900 hover:bg-indigo-100"
+                onClick={() => {
+                  reset();
+                  setFilters(emptyFilters);
+                  setSearch("");
+                }}
+              >
+                <X size={13} aria-hidden="true" /> Clear search and filters
+              </button>
+            </div>
+          )}
           {view === "folder" && (
             <div className="flex flex-wrap items-center gap-2 text-sm text-indigo-900">
               <button className="font-semibold" onClick={() => openFolder("")}>
@@ -980,9 +1079,9 @@ function Workspace({
               )}
             </div>
           )}
-          {selected.length > 0 && (
+          {visibleSelection.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg bg-indigo-50 p-2 text-sm">
-              <span>{selected.length} selected</span>
+              <span>{visibleSelection.length} selected</span>
               <button className={button} onClick={() => setSelected([])}>
                 Clear
               </button>
@@ -999,7 +1098,10 @@ function Workspace({
                 <button
                   className={button}
                   disabled={busy}
-                  onClick={() => setDialog("move")}
+                  onClick={() => {
+                    setDetail(undefined);
+                    setDialog("move");
+                  }}
                 >
                   Move selected
                 </button>
@@ -1015,7 +1117,7 @@ function Workspace({
                         "Move the selected items to the recycle bin?",
                       )
                     )
-                      void apply(selected, {
+                      void apply(visibleSelection, {
                         action: view === "trash" ? "restore" : "delete",
                       });
                   }}
@@ -1037,17 +1139,43 @@ function Workspace({
               }
             }}
           >
-            {list.isPending && (
+            {(searchPending || list.isPending) && (
               <p role="status" className="p-5 text-sm">
-                Loading documents…
+                {filters.q ? "Searching documents…" : "Loading documents…"}
               </p>
             )}
-            {list.isSuccess && !rows.length && (
+            {!searchPending && list.isSuccess && !rows.length && (
               <div className="grid justify-items-center gap-2 rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/30 p-8 text-center text-sm text-slate-600">
                 <FolderArtwork className="size-14" />
-                {canUpload
+                {canUpload && !filtered
                   ? "No documents here. Choose files or drop them in this area."
                   : "No matching documents."}
+              </div>
+            )}
+            {rows.length > 0 && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
+                <label className="flex min-w-0 flex-1 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={pageSelected}
+                    disabled={busy}
+                    onChange={() =>
+                      setSelected(pageSelected ? [] : pageSelection)
+                    }
+                  />
+                  {rows.length > maxSelection
+                    ? "Select first 50"
+                    : "Select all on this page"}
+                </label>
+                {!grid && (
+                  <div
+                    className="hidden w-48 shrink-0 grid-cols-[1fr_4rem] gap-2 pr-10 md:grid"
+                    aria-hidden="true"
+                  >
+                    <span>Modified</span>
+                    <span className="text-right">Size</span>
+                  </div>
+                )}
               </div>
             )}
             <ul
@@ -1074,15 +1202,16 @@ function Workspace({
                       <input
                         type="checkbox"
                         aria-label={"Select " + item.name}
-                        checked={selected.includes(item.id)}
+                        checked={visibleSelection.includes(item.id)}
                         disabled={
-                          !selected.includes(item.id) && selected.length >= 50
+                          !visibleSelection.includes(item.id) &&
+                          visibleSelection.length >= maxSelection
                         }
                         onChange={(e) =>
                           setSelected(
                             e.target.checked
-                              ? [...selected, item.id]
-                              : selected.filter((id) => id !== item.id),
+                              ? [...visibleSelection, item.id]
+                              : visibleSelection.filter((id) => id !== item.id),
                           )
                         }
                       />
@@ -1114,14 +1243,49 @@ function Workspace({
                               item.category,
                               item.reference,
                               item.customer_name,
-                              item.size_bytes && formatBytes(item.size_bytes),
+                              grid &&
+                                item.size_bytes != null &&
+                                formatBytes(item.size_bytes),
                               view === "shared" && item.department_name,
                             ]
                               .filter(Boolean)
                               .join(" · ")}
                           </span>
+                          {!grid && item.size_bytes != null && (
+                            <span className="block text-xs font-normal text-slate-600 md:hidden">
+                              {formatBytes(item.size_bytes)}
+                            </span>
+                          )}
                         </span>
                       </button>
+                      {item.parent_name &&
+                        item.parent_id &&
+                        (filtered || view !== "folder") &&
+                        view !== "trash" &&
+                        !scoped && (
+                          <button
+                            type="button"
+                            className="max-w-24 truncate rounded-md px-1 text-xs font-medium text-indigo-800 hover:underline"
+                            title={`Open containing folder: ${item.parent_name}`}
+                            onClick={() => openFolder(item.parent_id!)}
+                          >
+                            {item.parent_name}
+                          </button>
+                        )}
+                      {!grid && (
+                        <div className="hidden w-[9.5rem] shrink-0 grid-cols-[1fr_4rem] gap-2 text-xs tabular-nums text-slate-600 md:grid">
+                          <span>
+                            {item.updated_at
+                              ? shortDate.format(new Date(item.updated_at))
+                              : "—"}
+                          </span>
+                          <span className="text-right">
+                            {item.size_bytes == null
+                              ? "—"
+                              : formatBytes(item.size_bytes)}
+                          </span>
+                        </div>
+                      )}
                       {item.kind === "folder" && view !== "trash" && (
                         <button
                           type="button"
@@ -1132,6 +1296,12 @@ function Workspace({
                         >
                           <Info size={18} aria-hidden="true" />
                         </button>
+                      )}
+                      {!grid && (item.kind === "file" || view === "trash") && (
+                        <span
+                          className="hidden size-9 shrink-0 md:block"
+                          aria-hidden="true"
+                        />
                       )}
                     </li>
                   </ContextMenuTrigger>
@@ -1649,6 +1819,7 @@ function Workspace({
               className={primary}
               disabled={
                 busy ||
+                (dialog === "move" && !ids.length) ||
                 ((dialog === "move" || dialog === "share") &&
                   !lookups.isSuccess)
               }
