@@ -3,6 +3,7 @@ import { useListBookings, getListBookingsQueryKey, useUpdateBooking } from "@wor
 import { useQueryClient } from "@tanstack/react-query";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DocumentLibraryPanel } from "./AdminDocumentLibrary";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -365,6 +366,7 @@ export default function AdminBookings() {
                   {/* Expanded detail */}
                   {expanded && (
                     <div className="border-t border-[#F1F5F9] px-5 py-4 bg-[#FAFBFF] rounded-b-2xl space-y-4">
+                      <DocumentLibraryPanel scope={{ bookingKind: "package", bookingId: b.id }} />
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
                         <div>
                           <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Booking ID</p>

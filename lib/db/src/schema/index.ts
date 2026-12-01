@@ -6,6 +6,7 @@ export * from "./agents";
 export * from "./bookings";
 export * from "./payments";
 export * from "./documents";
+export * from "./document-library";
 export * from "./notifications";
 export * from "./support";
 export * from "./bank-accounts";

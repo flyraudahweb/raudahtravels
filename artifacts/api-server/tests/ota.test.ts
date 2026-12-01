@@ -52,6 +52,12 @@ vi.mock("../src/lib/r2", async (importOriginal) => {
   const files = new Map<string, { buffer: Buffer; contentType: string; ownerId?: string }>();
   return {
     ...original,
+    r2Client: {
+      send: vi.fn(async (command: { input: { Key?: string } }) => {
+        if (command.input.Key?.startsWith("document-library/")) files.delete(command.input.Key);
+        return {};
+      }),
+    },
     uploadToR2: vi.fn(async (key: string, buffer: Buffer, contentType: string, metadata?: Record<string, string>) => {
       files.set(key, { buffer, contentType, ownerId: metadata?.owner });
       return key;
@@ -228,6 +234,7 @@ beforeAll(async () => {
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0022_ota_followups.sql"), "utf8"));
   await module.pool.query("DROP TABLE ota_reservation_desk");
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0023_ota_reservation_desk.sql"), "utf8"));
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0024_document_library.sql"), "utf8"));
   await module.db.insert(module.profilesTable).values([
     {
       id: "user",
@@ -281,8 +288,10 @@ beforeAll(async () => {
   app.use("/api", (await import("../src/routes/agents")).default);
   app.use("/api", (await import("../src/routes/ehajj")).default);
   app.use("/api", (await import("../src/routes/documents")).default);
+  app.use("/api", (await import("../src/routes/documentLibrary")).default);
   app.use("/api", (await import("../src/routes/upload")).default);
   app.use("/api", (await import("../src/routes/admin")).default);
+  app.use("/api", (await import("../src/routes/backup")).default);
   app.use((await import("../src/services/ota/mobileRoutes")).mobileOtaError);
   server = app.listen(0, "127.0.0.1");
   await new Promise<void>((r) => server.on("listening", r));
@@ -3189,6 +3198,78 @@ describe("OTA authorization and payments", () => {
     })).toHaveLength(1);
     expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining("/transaction/verify/"), expect.anything());
     expect(supplierCalls).toBe(0);
+  });
+  it("isolates document departments and audits allowed uploads, shares, downloads and restores", async () => {
+    const endpoint = baseUrl.replace(/\/ota$/, "/admin/document-library");
+    const call = (route: string, actor?: string, data?: unknown, method = data ? "POST" : "GET") => {
+      const headers = new Headers(actor ? { "x-test-user": actor } : {});
+      if (data && !(data instanceof FormData)) headers.set("Content-Type", "application/json");
+      return httpFetch(endpoint + route, { method, headers,
+        body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined });
+    };
+    expect((await call("/departments")).status).toBe(401);
+    const restoreUrl = baseUrl.replace(/\/ota$/, "/admin/backup/import");
+    expect((await httpFetch(restoreUrl, { method: "POST", headers: { "x-test-user": "admin" } })).status).toBe(403);
+    expect((await call("/departments", "user")).status).toBe(403);
+    expect((await (await call("/departments", "admin")).json()).departments).toEqual([]);
+    expect((await call("/accounts/items", "admin")).status).toBe(403);
+    expect((await call("/departments", "super", { name: "Travel Operations" })).status).toBe(201);
+    await module.db.insert(module.profilesTable).values({ id: "document-staff", clerkUserId: "document-staff", email: "library@example.test", fullName: "Document Staff", role: "staff" });
+    expect((await call("/accounts/members/admin", "super", { permissions: ["view", "manage", "folders"] }, "PUT")).status).toBe(200);
+    expect((await call("/accounts/members/document-staff", "admin", { permissions: ["view", "manage"] }, "PUT")).status).toBe(403);
+    expect((await call("/accounts/members/document-staff", "admin", { permissions: ["view", "folders"] }, "PUT")).status).toBe(200);
+    expect((await call("/accounts/folders", "document-staff", { name: "Reconciliation", parent: null })).status).toBe(201);
+    expect((await call("/visa/items", "document-staff")).status).toBe(403);
+    expect((await call("/visa/members/admin", "super", { permissions: ["view", "download"] }, "PUT")).status).toBe(200);
+    const folder = await call("/accounts/folders", "super", { name: "Receipts", parent: null });
+    expect(folder.status).toBe(201);
+    const { id: parent } = await folder.json();
+    const child = await call("/accounts/folders", "super", { name: "November", parent });
+    expect(child.status).toBe(201);
+    const { id: childId } = await child.json();
+    expect((await call("/accounts/operations", "super", { ids: [parent], change: { action: "move", parent: childId } })).status).toBe(409);
+    const otherFolder = await call("/accounts/folders", "super", { name: "Archive", parent: null });
+    expect(otherFolder.status).toBe(201);
+    const { id: otherFolderId } = await otherFolder.json();
+    const moves = await Promise.all([
+      call("/accounts/operations", "super", { ids: [parent], change: { action: "move", parent: otherFolderId } }),
+      call("/accounts/operations", "super", { ids: [otherFolderId], change: { action: "move", parent } }),
+    ]);
+    expect(moves.map(response => response.status).sort()).toEqual([200, 409]);
+    const form = new FormData();
+    form.set("file", new Blob(["Private receipt"], { type: "text/plain" }), "receipt.txt");
+    form.set("data", JSON.stringify({ parent, meta: { customerId: "user", tags: ["receipt"] } }));
+    expect((await call("/visa/files", "admin", form)).status).toBe(403);
+    const uploaded = await call("/accounts/files", "super", form);
+    expect(uploaded.status).toBe(201);
+    const { id } = await uploaded.json();
+    expect((await (await call("/accounts/items?customerId=user&q=Test%20User", "super")).json()).items[0].id).toBe(id);
+    expect((await call("/visa/files/" + id + "/content?preview=1", "admin")).status).toBe(404);
+    const change = (action: string, extra = {}) => call("/accounts/operations", "super", { ids: [id], change: { action, ...extra } });
+    expect((await change("share", { target: "visa" })).status).toBe(200);
+    expect((await (await call("/visa/items?view=shared", "admin")).json()).items[0].id).toBe(id);
+    expect((await call("/visa/files/" + id + "/content?preview=1", "admin")).status).toBe(404);
+    expect((await call("/visa/files/" + id + "/content", "admin")).status).toBe(404);
+    expect((await change("share", { target: "visa", download: true })).status).toBe(200);
+    const preview = await call("/visa/files/" + id + "/content?preview=1", "admin");
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toBe("Private receipt");
+    expect(preview.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await (await call("/visa/files/" + id + "/content", "admin")).text()).toBe("Private receipt");
+    expect((await call("/accounts/files/" + id + "/versions", "super", form)).status).toBe(201);
+    expect((await call("/visa/files/" + id + "/content?preview=1", "admin")).status).toBe(404);
+    expect((await change("delete")).status).toBe(200);
+    expect((await call("/accounts/files/" + id + "/content", "super")).status).toBe(404);
+    expect((await change("restore")).status).toBe(200);
+    const { events, usage } = await (await call("/accounts/activity", "super")).json();
+    expect(events.map((event: { action: string }) => event.action)).toEqual(expect.arrayContaining(["document_uploaded", "download_requested", "version_uploaded", "delete", "restore"]));
+    expect(usage.versions).toBeGreaterThanOrEqual(2);
+    expect((await change("delete")).status).toBe(200);
+    expect((await call("/accounts/items/" + id, "super", undefined, "DELETE")).status).toBe(409);
+    await module.db.execute(sql`UPDATE document_library_items SET deleted_at=now() - interval '31 days' WHERE id=${id}`);
+    expect((await call("/accounts/items/" + id, "admin", undefined, "DELETE")).status).toBe(403);
+    expect((await call("/accounts/items/" + id, "super", undefined, "DELETE")).status).toBe(200);
+    expect((await change("restore")).status).toBe(404);
   });
   it("restricts wallet funding details to super admins and prevents caching", async () => {
     const path = "/admin/wallet-funding";

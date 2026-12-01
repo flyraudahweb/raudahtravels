@@ -83,7 +83,9 @@
     "exceljs": "^4.4.0",
     "file-saver": "^2.0.5",
     "html2canvas": "^1.4.1",
+    "jszip": "3.10.1",
     "leaflet": "^1.9.4",
+    "pdfjs-dist": "6.5.438",
     "qrcode.react": "^4.2.0",
     "react-image-crop": "^11.0.10",
     "use-debounce": "^10.1.1"

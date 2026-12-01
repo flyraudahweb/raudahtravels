@@ -1,3 +1,4 @@
+import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
 import { useState } from "react";
 import { useListPayments, getListPaymentsQueryKey, useVerifyPayment } from "@workspace/api-client-react";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
@@ -933,6 +934,7 @@ export default function AdminPayments() {
 
                       {/* Actions */}
                       <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                        {payment.booking?.id && <DocumentLibraryRecordButton scope={{ bookingKind: "package", bookingId: payment.booking.id, paymentId: payment.id }} />}
                         {/* Print receipt */}
                         <button
                           onClick={() => handlePrint(payment)}

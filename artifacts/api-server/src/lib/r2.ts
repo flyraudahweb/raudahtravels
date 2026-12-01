@@ -62,6 +62,7 @@ export async function uploadToR2(
   buffer: Buffer,
   contentType: string,
   metadata?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<string> {
   await r2Client.send(
     new PutObjectCommand({
@@ -71,6 +72,7 @@ export async function uploadToR2(
       ContentType: contentType,
       Metadata: metadata,
     }),
+    signal ? { abortSignal: signal } : undefined,
   );
   return key;
 }

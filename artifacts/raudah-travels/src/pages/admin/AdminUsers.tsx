@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
 import { useToast } from "@/hooks/use-toast";
 import {
   Users, Search, ShieldCheck, ShieldBan, Ban, UserCog,
@@ -275,6 +276,7 @@ export default function AdminUsers() {
                         {new Date(u.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
                       </td>
                       <td className="px-4 py-3">
+                        {(u.role === "user" || u.role === "agent") && <DocumentLibraryRecordButton scope={{ customerId: u.id }} />}
                         {u.role !== "super_admin" && (
                           <div className="flex items-center gap-1.5">
                             {u.accountStatus === "active" ? (
@@ -334,6 +336,7 @@ export default function AdminUsers() {
                   </div>
                   <div className="flex items-center justify-between">
                     <span className={`text-[10px] px-2 py-0.5 rounded-full font-black border ${rcfg.pill}`}>{rcfg.label}</span>
+                    {(u.role === "user" || u.role === "agent") && <DocumentLibraryRecordButton scope={{ customerId: u.id }} />}
                     {u.role !== "super_admin" && u.accountStatus === "active" ? (
                       <div className="flex gap-1.5">
                         <button onClick={() => setConfirmDialog({ user: u, newStatus: "suspended" })}

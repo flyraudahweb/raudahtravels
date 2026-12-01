@@ -1,3 +1,4 @@
+import { DocumentLibraryPanel } from "./AdminDocumentLibrary";
 import { useRef, useState, type FormEvent } from "react";
 import { useUser } from "@clerk/react";
 import { useQuery } from "@tanstack/react-query";
@@ -141,6 +142,7 @@ function ReservationDetail({ id, userId, onChange }: { id: string; userId?: stri
   const documentTitle = isHotel ? "Hotel voucher" : "Flight itinerary";
   const policyOffer = { ...booking.offer, accommodation: { ...booking.offer.accommodation, rooms: [{ rates: booking.offer.rates }] } };
   return <div className="space-y-4">
+    <div className="print:hidden"><DocumentLibraryPanel scope={{ bookingKind: "ota", bookingId: id }} /></div>
     <section className={card}>
       <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-bold">{tripTitle(booking)}</h2><p className="mt-1 break-all text-xs text-slate-600">{booking.reference} · {suppliers[booking.supplier as keyof typeof suppliers] || booking.supplier}{booking.mode === "test" ? " · Sandbox" : ""}</p></div><BookingStatus booking={booking} /></div>
       <dl className="grid gap-3 sm:grid-cols-2"><DetailField name={isHotel ? "Hotel confirmation" : "Airline or supplier locator"} value={booking.locator || "Pending"} /><DetailField name="Travel dates" value={tripDates(booking) || "Unavailable"} />

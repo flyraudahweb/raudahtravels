@@ -54,7 +54,7 @@ async function requireAdminOnly(req: Request, res: Response, next: NextFunction)
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
   const profile = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, clerkUserId) });
-  if (!profile || !["admin", "super_admin"].includes(profile.role)) {
+  if (!profile || profile.accountStatus !== "active" || !["admin", "super_admin"].includes(profile.role)) {
     return res.status(403).json({ error: "Admin access required for backup operations" });
   }
   (req as any)._backupUser = profile;
@@ -189,6 +189,11 @@ router.post("/admin/backup/export", async (req, res) => {
 
 router.post(
   "/admin/backup/import",
+  (req, res, next) => {
+    if ((req as any)._backupUser.role !== "super_admin")
+      return res.status(403).json({ error: "Only Super Admins can restore a backup" });
+    return next();
+  },
   upload.single("file"),
   async (req, res) => {
     const user = (req as any)._backupUser;
@@ -215,6 +220,14 @@ router.post(
       return res.status(400).json({
         error: `Invalid backup: this file is for app '${backup.meta.app}', expected '${APP_ID}'`,
       });
+    }
+    const allowedTables = new Set(EXPORTABLE_TABLES.map(table => table.key));
+    if (typeof backup.data !== "object" || Array.isArray(backup.data) || Object.entries(backup.data).some(([table, rows]) =>
+      !allowedTables.has(table) || !Array.isArray(rows) || rows.some(row =>
+        !row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).some(column => !/^[a-z_][a-z0-9_]*$/.test(column)),
+      ),
+    )) {
+      return res.status(400).json({ error: "Backup contains unsupported tables or fields" });
     }
 
     /* ── Verify checksum ── */

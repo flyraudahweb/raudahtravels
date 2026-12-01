@@ -30,6 +30,7 @@ import AdminPassports from "./AdminPassports";
 import AdminBackup from "./AdminBackup";
 import AdminUsers from "./AdminUsers";
 import AdminOta from "./AdminOta";
+import AdminDocumentLibrary, { useDocumentLibraryAccess } from "./AdminDocumentLibrary";
 import AdminOtaFollowups from "./AdminOtaFollowups";
 import AdminOtaReservations from "./AdminOtaReservations";
 import AdminOtaApi from "./AdminOtaApi";
@@ -292,11 +293,14 @@ export default function AdminConsole() {
   });
   const ehajjAccess = useEhajjAccess(user?.id, profile?.role === "admin" || isStaffOnly);
   const showEhajj = profile?.role === "super_admin" || (ehajjAccess.isSuccess && ehajjAccess.data.allowed);
+  const documentAccess = useDocumentLibraryAccess();
+  const showDocuments = profile?.role === "super_admin" || !!documentAccess.data?.departments.length;
 
   const NAV_GROUPS: NavGroupDef[] = useMemo(() => {
-    const groups = showEhajj
-      ? [...ALL_NAV_GROUPS, { label: "Pilgrim integrations", items: [{ href: "/admin/ehajj", label: "EHajj", icon: BookOpen }] }]
-      : ALL_NAV_GROUPS;
+    const groups = ALL_NAV_GROUPS.map(group => showDocuments && group.label === "Operations"
+      ? { ...group, items: [...group.items, { href: "/admin/document-library", label: "Document Library", icon: BookOpen }] }
+      : group);
+    if (showEhajj) groups.push({ label: "Pilgrim integrations", items: [{ href: "/admin/ehajj", label: "EHajj", icon: BookOpen }] });
     const followups = { href: "/admin/ota-follow-ups", label: "Checkout Follow-up", icon: Inbox, permKey: "ota_followups" };
     const reservations = { href: "/admin/ota-reservations", label: "Reservations Desk", icon: BookOpen, permKey: "ota_reservations" };
     if (profile?.role === "super_admin") return [...groups, { label: "Travel Distribution", items: [{ href: "/admin/ota", label: "Online Travel Agency", icon: Building2 }, reservations, followups, {href:"/admin/ota-api",label:"OTA API & Mobile",icon:Code2}] }];
@@ -310,7 +314,7 @@ export default function AdminConsole() {
         items: (group.items as any[]).filter((item: any) => !item.permKey || allowed.has(item.permKey)),
       }))
       .filter(group => group.items.length > 0);
-  }, [isStaffOnly, profile?.role, myPerms?.permissions, myPerms?.specialties, showEhajj]);
+  }, [isStaffOnly, profile?.role, myPerms?.permissions, myPerms?.specialties, showEhajj, showDocuments]);
 
   const [collapsed, setCollapsed] = useState(getInitialCollapsed);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -489,6 +493,7 @@ export default function AdminConsole() {
           <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
             <Switch>
               <Route path="/admin/ota" component={AdminOta} />
+              <Route path="/admin/document-library" component={AdminDocumentLibrary} />
               <Route path="/admin/ota-follow-ups" component={AdminOtaFollowups} />
               <Route path="/admin/ota-reservations" component={AdminOtaReservations} />
               <Route path="/admin/ota-api" component={AdminOtaApi} />

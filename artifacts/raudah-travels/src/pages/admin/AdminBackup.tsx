@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { useGetProfile } from "@workspace/api-client-react";
 import {
   Download, Upload, History, Shield, CheckCircle2, XCircle,
   AlertTriangle, Loader2, Database, FileJson, Trash2, RefreshCw,
@@ -728,6 +729,8 @@ function HistorySection() {
 /* ── Main Page ─────────────────────────────────────────────────────────────── */
 
 export default function AdminBackup() {
+  const { data: profile } = useGetProfile();
+  const canRestore = profile?.role === "super_admin";
   const { data: tableData, isLoading: tablesLoading, isError: tablesError, refetch: refetchTables } = useQuery({
     queryKey: ["backup-tables"],
     queryFn: fetchTableDefs,
@@ -744,7 +747,7 @@ export default function AdminBackup() {
         <div>
           <h1 className="text-2xl font-black text-[#0F172A]">Backup & Restore</h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Export signed backups for safekeeping or import them to migrate and recover data.
+            {canRestore ? "Export backups for safekeeping or restore data from an existing backup." : "Export backups for safekeeping."}
           </p>
         </div>
         <div className="hidden md:flex items-center gap-2 px-3 py-2 bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl">
@@ -793,7 +796,7 @@ export default function AdminBackup() {
         ) : (
           <ExportSection tables={tables} />
         )}
-        <ImportSection />
+        {canRestore && <ImportSection />}
       </div>
 
       <HistorySection />

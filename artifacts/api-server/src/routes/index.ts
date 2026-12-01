@@ -5,6 +5,7 @@ import { siteSettingsTable, contactMessagesTable, bankAccountsTable, bookingForm
 import { eq, and, desc, inArray } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import healthRouter from "./health";
+import documentLibraryRouter from "./documentLibrary";
 import authRouter from "./auth";
 import packagesRouter from "./packages";
 import bookingsRouter from "./bookings";
@@ -169,6 +170,7 @@ router.use(supportRouter);
 router.use(aiRouter);
 router.use(agentsRouter);
 router.use(documentsRouter);
+router.use(documentLibraryRouter);
 router.use(dashboardRouter);
 router.use(uploadRouter);
 router.use(whatsappRouter);
