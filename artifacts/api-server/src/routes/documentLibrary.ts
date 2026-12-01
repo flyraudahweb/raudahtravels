@@ -443,8 +443,22 @@ router.get(
       query.staff && sql`i.uploaded_by=${query.staff}`,
       ...scope,
     ].filter(Boolean);
-    const items =
-      await db.execute(sql`SELECT i.*, d.name AS department_name, v.mime,v.size_bytes,
+    const withinFolder =
+      query.view === "folder" &&
+      parent &&
+      !scope.length &&
+      (search || query.type || query.staff || query.after || query.before);
+    if (withinFolder) filters.push(sql`i.id IN (SELECT id FROM descendants)`);
+    const items = await db.execute(sql`${
+      withinFolder
+        ? sql`WITH RECURSIVE descendants AS (
+        SELECT id FROM document_library_items WHERE department_id=${department} AND parent_id=${parent} AND deleted_at IS NULL
+        UNION ALL SELECT child.id FROM document_library_items child JOIN descendants d ON child.parent_id=d.id
+          WHERE child.department_id=${department} AND child.deleted_at IS NULL
+      )`
+        : sql``
+    }
+      SELECT i.*, d.name AS department_name, v.mime,v.size_bytes,
       customer.full_name AS customer_name, uploader.full_name AS uploader_name,
       fav.profile_id IS NOT NULL AS starred, s.download AS shared_download
     FROM document_library_items i INNER JOIN document_departments d ON d.id=i.department_id
@@ -509,6 +523,54 @@ router.get(
     FROM document_library_items i JOIN profiles p ON p.id=i.uploaded_by
     WHERE i.department_id=${department} ORDER BY name,p.id`);
     res.json({ staff: rows });
+  }),
+);
+
+router.get(
+  prefix + "/:department/folders/:id/info",
+  endpoint(async (req, res, actor) => {
+    const department = key.parse(req.params.department);
+    const id = key.parse(req.params.id);
+    const offset = z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(100000)
+      .default(0)
+      .parse(req.query.offset);
+    const pageSize = 25;
+    const info = await db.transaction(async (tx) => {
+      await requireGrant(tx, actor, department, "view", true);
+      const folder = await itemAt(tx, id, department);
+      if (folder.kind !== "folder" || folder.deleted_at) throw missing();
+      const totals = await tx.execute<{
+        files: number;
+        folders: number;
+        bytes: string;
+      }>(sql`
+        WITH RECURSIVE contents AS (
+          SELECT id,kind,version FROM document_library_items
+          WHERE department_id=${department} AND parent_id=${id} AND deleted_at IS NULL
+          UNION ALL SELECT child.id,child.kind,child.version
+          FROM document_library_items child JOIN contents parent ON parent.id=child.parent_id
+          WHERE child.department_id=${department} AND child.deleted_at IS NULL
+        ) SELECT count(*) FILTER (WHERE c.kind='file')::int AS files,
+          count(*) FILTER (WHERE c.kind='folder')::int AS folders,
+          coalesce(sum(v.size_bytes),0)::text AS bytes
+        FROM contents c LEFT JOIN document_library_versions v ON v.item_id=c.id AND v.version=c.version`);
+      const children =
+        await tx.execute(sql`SELECT i.id,i.name,i.kind,v.size_bytes
+        FROM document_library_items i LEFT JOIN document_library_versions v ON v.item_id=i.id AND v.version=i.version
+        WHERE i.department_id=${department} AND i.parent_id=${id} AND i.deleted_at IS NULL
+        ORDER BY i.kind DESC,lower(i.name),i.id LIMIT ${pageSize + 1} OFFSET ${offset}`);
+      return {
+        name: folder.name,
+        ...totals.rows[0],
+        items: children.rows.slice(0, pageSize),
+        hasMore: children.rows.length > pageSize,
+      };
+    });
+    res.json(info);
   }),
 );
 

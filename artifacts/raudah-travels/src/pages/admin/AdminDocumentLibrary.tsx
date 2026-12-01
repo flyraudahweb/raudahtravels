@@ -1,22 +1,38 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useUser } from "@clerk/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "wouter";
 import {
   ArrowLeft,
   FileText,
-  Folder,
   FolderOpen,
   Grid2X2,
+  Info,
+  List,
+  Plus,
   Search,
   UploadCloud,
 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 
 const DocumentPdfPreview = lazy(() => import("./DocumentPdfPreview"));
 const base = "/api/admin/document-library";
@@ -80,6 +96,19 @@ type Listing = {
   breadcrumbs: { id: string; name: string }[];
   hasMore: boolean;
 };
+type FolderSummary = {
+  name: string;
+  files: number;
+  folders: number;
+  bytes: string;
+  items: {
+    id: string;
+    name: string;
+    kind: "file" | "folder";
+    size_bytes: number | null;
+  }[];
+  hasMore: boolean;
+};
 type Version = {
   version: number;
   size_bytes: number;
@@ -124,11 +153,211 @@ const write = <T,>(path: string, body: unknown, method = "POST") =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-const formatBytes = (n: string | number) =>
-  Number(n) >= 1048576
-    ? (Number(n) / 1048576).toFixed(1) + " MB"
-    : Math.ceil(Number(n) / 1024) + " KB";
+function formatBytes(value: string | number) {
+  const bytes = Number(value);
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const unit =
+    bytes > 0
+      ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
+      : 0;
+  return (
+    new Intl.NumberFormat("en-NG", { maximumFractionDigits: 1 }).format(
+      bytes / 1024 ** unit,
+    ) +
+    " " +
+    units[unit]
+  );
+}
 const stamp = (value: string) => new Date(value).toLocaleString("en-NG");
+
+function FolderArtwork({ className = "size-10" }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-block shrink-0 ${className}`}
+    >
+      <span className="absolute left-[9%] top-[14%] h-[30%] w-[43%] rounded-t-[25%] bg-gradient-to-b from-amber-300 to-amber-500" />
+      <span className="absolute inset-x-[9%] top-[26%] bottom-[13%] rounded-[16%] bg-gradient-to-b from-amber-400 to-orange-600" />
+      <span className="absolute left-[17%] top-[27%] h-[24%] w-[61%] -rotate-3 rounded-[18%] bg-amber-50" />
+      <span className="absolute inset-x-[7%] top-[37%] bottom-[12%] -skew-x-6 rounded-[17%] border border-amber-500/40 bg-gradient-to-b from-amber-200 via-amber-300 to-amber-500 shadow-sm" />
+      <span className="absolute left-[19%] top-[47%] h-px w-[60%] bg-amber-50/80" />
+    </span>
+  );
+}
+
+const folderPageSize = 25;
+
+function FolderInfo({
+  folder,
+  department,
+  close,
+  openFolder,
+  manage,
+}: {
+  folder: Pick<Item, "id" | "name">;
+  department: Department;
+  close: () => void;
+  openFolder: (id: string) => void;
+  manage: () => void;
+}) {
+  const { user } = useUser();
+  const [offset, setOffset] = useState(0);
+  const details = useQuery({
+    queryKey: [
+      "document-library",
+      user?.id,
+      department.id,
+      "folder-info",
+      folder.id,
+      offset,
+    ],
+    gcTime: 0,
+    queryFn: ({ signal }) =>
+      api<FolderSummary>(
+        `/${department.id}/folders/${folder.id}/info?offset=${offset}`,
+        { signal },
+      ),
+  });
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto rounded-2xl">
+        <DialogHeader>
+          <div className="flex items-center gap-3 pr-6">
+            <FolderArtwork className="size-14" />
+            <div className="min-w-0">
+              <DialogTitle className="break-words text-lg">
+                {details.data?.name ?? folder.name}
+              </DialogTitle>
+              <DialogDescription>
+                {department.name} · Folder information
+              </DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+        {details.isPending && (
+          <p role="status" className="text-sm text-slate-600">
+            Loading folder information…
+          </p>
+        )}
+        {details.isError && (
+          <p role="alert" className="text-sm text-rose-900">
+            {details.error.message}
+          </p>
+        )}
+        {details.data && (
+          <>
+            <dl className="grid grid-cols-3 gap-2">
+              {[
+                ["Files", details.data.files],
+                ["Subfolders", details.data.folders],
+                ["Total size", formatBytes(details.data.bytes)],
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  className="min-w-0 rounded-xl border border-indigo-100 bg-indigo-50/65 p-2.5 sm:p-3"
+                >
+                  <dt className="text-xs text-slate-600">{label}</dt>
+                  <dd className="mt-1 break-words text-lg font-bold tabular-nums text-indigo-950">
+                    {value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="text-xs text-slate-600">
+              Counts include nested folders. Size uses the current version of
+              each file.
+            </p>
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Folder contents
+              </h3>
+              {details.data.items.length ? (
+                <ul className="max-h-56 divide-y overflow-auto rounded-xl border border-slate-200">
+                  {details.data.items.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex min-w-0 items-center gap-2 px-3 py-2 text-sm"
+                    >
+                      {item.kind === "folder" ? (
+                        <FolderArtwork className="size-7" />
+                      ) : (
+                        <FileText
+                          size={17}
+                          className="shrink-0 text-indigo-600"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {item.kind === "folder" ? (
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 break-words text-left font-medium text-indigo-900 hover:underline"
+                          onClick={() => openFolder(item.id)}
+                        >
+                          {item.name}
+                        </button>
+                      ) : (
+                        <span className="min-w-0 flex-1 break-words font-medium text-slate-900">
+                          {item.name}
+                        </span>
+                      )}
+                      {item.size_bytes !== null && (
+                        <span className="shrink-0 text-xs tabular-nums text-slate-600">
+                          {formatBytes(item.size_bytes)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="rounded-xl border border-dashed p-4 text-sm text-slate-600">
+                  {offset ? "No items on this page." : "This folder is empty."}
+                </p>
+              )}
+              {(offset > 0 || details.data.hasMore) && (
+                <div className="flex justify-between gap-2">
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={!offset}
+                    onClick={() => setOffset(offset - folderPageSize)}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={!details.data.hasMore}
+                    onClick={() => setOffset(offset + folderPageSize)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={primary + " inline-flex w-fit items-center gap-2"}
+                onClick={() => openFolder(folder.id)}
+              >
+                <FolderOpen size={16} aria-hidden="true" /> Open folder
+              </button>
+              <button type="button" className={button} onClick={manage}>
+                Folder actions
+              </button>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function useDocumentLibraryAccess() {
   const { user, isSignedIn } = useUser();
@@ -232,39 +461,43 @@ function DocumentLibrary({ scope }: { scope: Scope }) {
   return (
     <div className="space-y-4">
       {!scoped && (
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <FolderOpen className="text-indigo-700" />
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#171942] via-[#242866] to-[#3c408e] px-5 py-6 text-white shadow-md sm:px-8 sm:py-8">
+          <div className="flex items-center gap-4">
+            <span className="grid size-16 shrink-0 place-items-center rounded-2xl border border-white/20 bg-white/10">
+              <FolderArtwork className="size-12" />
+            </span>
             <div>
-              <h1 className="text-2xl font-bold text-slate-950">
+              <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
                 Document Library
               </h1>
-              <p className="text-sm text-slate-600">
+              <p className="mt-1 text-sm text-indigo-100">
                 Travel records by department
               </p>
             </div>
           </div>
           {access.data.superAdmin && (
             <button
-              className={button}
+              className={
+                button + " inline-flex items-center gap-2 border-white/30"
+              }
               onClick={() => {
                 setError("");
                 setCreating(true);
               }}
             >
-              New department
+              <Plus size={16} aria-hidden="true" /> New department
             </button>
           )}
         </header>
       )}
       <div
         className={
-          scoped ? "space-y-3" : "grid gap-4 lg:grid-cols-[12rem_minmax(0,1fr)]"
+          scoped ? "space-y-3" : "grid gap-4 lg:grid-cols-[13rem_minmax(0,1fr)]"
         }
       >
         <nav
           aria-label="Document departments"
-          className="flex flex-wrap gap-2 self-start rounded-xl border bg-white p-2 lg:flex-col"
+          className="flex flex-wrap gap-2 self-start rounded-2xl border border-slate-200 bg-slate-50/90 p-2 lg:flex-col lg:p-3"
         >
           {departments.map((row) => (
             <button
@@ -272,9 +505,9 @@ function DocumentLibrary({ scope }: { scope: Scope }) {
               type="button"
               aria-pressed={department?.id === row.id}
               onClick={() => setDepartmentId(row.id)}
-              className="rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-950"
+              className="flex items-center gap-2 rounded-xl border border-transparent px-2 py-1.5 text-left text-sm font-semibold text-slate-700 hover:bg-white aria-pressed:border-indigo-200 aria-pressed:bg-white aria-pressed:text-indigo-950 aria-pressed:shadow-sm"
             >
-              {row.name}
+              <FolderArtwork className="size-7" /> {row.name}
             </button>
           ))}
         </nav>
@@ -345,6 +578,9 @@ function Workspace({
   const [grid, setGrid] = useState(false),
     [selected, setSelected] = useState<string[]>([]),
     [detail, setDetail] = useState<Item>();
+  const [folderInfo, setFolderInfo] = useState<Item>();
+  const operationInProgress = useRef(false);
+  const detailPanel = useRef<HTMLElement>(null);
   const [dialog, setDialog] = useState<
     "folder" | "rename" | "move" | "metadata" | "share"
   >();
@@ -422,9 +658,13 @@ function Workspace({
     },
     [preview],
   );
+  useEffect(() => {
+    if (detail) detailPanel.current?.scrollIntoView?.({ block: "nearest" });
+  }, [detail]);
   function reset() {
     setSelected([]);
     setDetail(undefined);
+    setFolderInfo(undefined);
     setOffset(0);
   }
   function openFolder(id: string) {
@@ -434,6 +674,8 @@ function Workspace({
     setFilters({ q: "", type: "", after: "", before: "", staff: "" });
   }
   async function run(action: () => Promise<void>) {
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
     setBusy(true);
     setError("");
     setMessage("");
@@ -442,6 +684,7 @@ function Workspace({
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
+      operationInProgress.current = false;
       setBusy(false);
     }
   }
@@ -568,10 +811,13 @@ function Workspace({
   return (
     <section
       aria-label={department.name + " documents"}
-      className="min-w-0 space-y-4 rounded-xl border bg-white p-3 sm:p-5"
+      className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-5"
     >
       <div className="flex flex-wrap justify-between gap-2">
-        <div className="flex flex-wrap gap-1" aria-label="Library views">
+        <div
+          className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1"
+          aria-label="Library views"
+        >
           {(Object.keys(views) as (keyof typeof views)[])
             .filter(
               (value) =>
@@ -588,7 +834,7 @@ function Workspace({
                   reset();
                   setView(value);
                 }}
-                className="rounded-lg px-2.5 py-1.5 text-sm text-slate-700 aria-pressed:bg-indigo-50 aria-pressed:font-semibold aria-pressed:text-indigo-900"
+                className="rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:text-indigo-950 aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-indigo-900 aria-pressed:shadow-sm"
               >
                 {views[value]}
               </button>
@@ -706,7 +952,11 @@ function Workspace({
               aria-label={grid ? "List view" : "Grid view"}
               onClick={() => setGrid(!grid)}
             >
-              <Grid2X2 size={17} />
+              {grid ? (
+                <List size={17} aria-hidden="true" />
+              ) : (
+                <Grid2X2 size={17} aria-hidden="true" />
+              )}
             </button>
           </div>
           {view === "folder" && (
@@ -793,89 +1043,114 @@ function Workspace({
               </p>
             )}
             {list.isSuccess && !rows.length && (
-              <p className="rounded-xl border border-dashed p-8 text-center text-sm text-slate-600">
+              <div className="grid justify-items-center gap-2 rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/30 p-8 text-center text-sm text-slate-600">
+                <FolderArtwork className="size-14" />
                 {canUpload
                   ? "No documents here. Choose files or drop them in this area."
                   : "No matching documents."}
-              </p>
+              </div>
             )}
             <ul
               className={
                 grid
-                  ? "grid gap-2 sm:grid-cols-2"
-                  : "divide-y rounded-lg border empty:hidden"
+                  ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+                  : "divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 empty:hidden"
               }
             >
               {rows.map((item) => (
-                <li
-                  key={item.id}
-                  className={
-                    (grid ? "rounded-lg border " : "") +
-                    "flex min-w-0 items-center gap-2 p-3"
-                  }
-                >
-                  <input
-                    type="checkbox"
-                    aria-label={"Select " + item.name}
-                    checked={selected.includes(item.id)}
-                    disabled={
-                      !selected.includes(item.id) && selected.length >= 50
-                    }
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked
-                          ? [...selected, item.id]
-                          : selected.filter((id) => id !== item.id),
-                      )
-                    }
-                  />
-                  <button
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    onClick={() => {
-                      if (item.kind === "folder" && view !== "trash")
-                        openFolder(item.id);
-                      else {
-                        setSelected([]);
-                        setDetail(item);
-                      }
-                    }}
+                <ContextMenu key={item.id}>
+                  <ContextMenuTrigger
+                    asChild
+                    disabled={item.kind !== "folder" || view === "trash"}
                   >
-                    {item.kind === "folder" ? (
-                      <Folder size={19} className="shrink-0 text-amber-600" />
-                    ) : (
-                      <FileText
-                        size={19}
-                        className="shrink-0 text-indigo-700"
-                      />
-                    )}
-                    <span className="min-w-0 break-words text-sm font-semibold">
-                      {item.name}
-                      {item.starred && <span aria-label="Starred"> ★</span>}
-                      <span className="block text-xs font-normal text-slate-600">
-                        {[
-                          item.category,
-                          item.reference,
-                          item.customer_name,
-                          item.size_bytes && formatBytes(item.size_bytes),
-                          view === "shared" && item.department_name,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    </span>
-                  </button>
-                  {item.kind === "folder" && view !== "trash" && (
-                    <button
-                      className={button}
-                      onClick={() => {
-                        setSelected([]);
-                        setDetail(item);
-                      }}
+                    <li
+                      className={
+                        (grid
+                          ? "rounded-xl border border-slate-200 shadow-sm "
+                          : "") +
+                        "flex min-w-0 items-center gap-2 bg-white p-2.5 transition-colors hover:bg-indigo-50/40 data-[state=open]:bg-indigo-50 sm:p-3"
+                      }
                     >
-                      Details
-                    </button>
+                      <input
+                        type="checkbox"
+                        aria-label={"Select " + item.name}
+                        checked={selected.includes(item.id)}
+                        disabled={
+                          !selected.includes(item.id) && selected.length >= 50
+                        }
+                        onChange={(e) =>
+                          setSelected(
+                            e.target.checked
+                              ? [...selected, item.id]
+                              : selected.filter((id) => id !== item.id),
+                          )
+                        }
+                      />
+                      <button
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        onClick={() => {
+                          if (item.kind === "folder" && view !== "trash")
+                            openFolder(item.id);
+                          else {
+                            setSelected([]);
+                            setDetail(item);
+                          }
+                        }}
+                      >
+                        {item.kind === "folder" ? (
+                          <FolderArtwork
+                            className={grid ? "size-12" : "size-10"}
+                          />
+                        ) : (
+                          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
+                            <FileText size={19} aria-hidden="true" />
+                          </span>
+                        )}
+                        <span className="min-w-0 break-words text-sm font-semibold">
+                          {item.name}
+                          {item.starred && <span aria-label="Starred"> ★</span>}
+                          <span className="block text-xs font-normal text-slate-600">
+                            {[
+                              item.category,
+                              item.reference,
+                              item.customer_name,
+                              item.size_bytes && formatBytes(item.size_bytes),
+                              view === "shared" && item.department_name,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                      </button>
+                      {item.kind === "folder" && view !== "trash" && (
+                        <button
+                          type="button"
+                          className="grid size-9 shrink-0 place-items-center rounded-lg text-indigo-700 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-indigo-600"
+                          aria-label={"Folder information for " + item.name}
+                          title="Folder information"
+                          onClick={() => setFolderInfo(item)}
+                        >
+                          <Info size={18} aria-hidden="true" />
+                        </button>
+                      )}
+                    </li>
+                  </ContextMenuTrigger>
+                  {item.kind === "folder" && view !== "trash" && (
+                    <ContextMenuContent className="min-w-44 rounded-xl border-slate-200 p-1.5 shadow-xl">
+                      <ContextMenuItem onSelect={() => openFolder(item.id)}>
+                        <FolderOpen
+                          size={16}
+                          className="mr-2 text-indigo-700"
+                        />{" "}
+                        Open folder
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => setFolderInfo(item)}>
+                        <Info size={16} className="mr-2 text-indigo-700" />{" "}
+                        Folder information
+                      </ContextMenuItem>
+                    </ContextMenuContent>
                   )}
-                </li>
+                </ContextMenu>
               ))}
             </ul>
           </div>
@@ -944,8 +1219,25 @@ function Workspace({
           </button>
         </div>
       )}
+      {folderInfo && (
+        <FolderInfo
+          key={folderInfo.id}
+          folder={folderInfo}
+          department={department}
+          close={() => setFolderInfo(undefined)}
+          openFolder={openFolder}
+          manage={() => {
+            setSelected([]);
+            setDetail(folderInfo);
+            setFolderInfo(undefined);
+          }}
+        />
+      )}
       {detail && (
-        <aside className="space-y-3 rounded-xl border bg-slate-50 p-4">
+        <aside
+          ref={detailPanel}
+          className="space-y-3 rounded-2xl border border-indigo-100 bg-slate-50 p-4"
+        >
           <div className="flex items-start justify-between gap-2">
             <h2 className="min-w-0 break-words font-bold">{detail.name}</h2>
             <button className={button} onClick={() => setDetail(undefined)}>

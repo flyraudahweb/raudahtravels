@@ -3243,6 +3243,27 @@ describe("OTA authorization and payments", () => {
     const uploaded = await call("/accounts/files", "super", form);
     expect(uploaded.status).toBe(201);
     const { id } = await uploaded.json();
+    const nestedForm = new FormData();
+    nestedForm.set("file", new Blob(["Nested file"], { type: "text/plain" }), "nested.txt");
+    nestedForm.set("data", JSON.stringify({ parent: childId }));
+    const nestedUpload = await call("/accounts/files", "super", nestedForm);
+    expect(nestedUpload.status).toBe(201);
+    const { id: nestedId } = await nestedUpload.json();
+    const folderInfo = "/accounts/folders/" + parent + "/info";
+    const summary = await call(folderInfo, "document-staff");
+    expect(summary.status).toBe(200);
+    expect(summary.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await summary.json()).toMatchObject({
+      name: "Receipts", files: 2, bytes: "26",
+      items: expect.arrayContaining([{ id: childId, name: "November", kind: "folder", size_bytes: null }, { id, name: "receipt.txt", kind: "file", size_bytes: 15 }]),
+    });
+    expect((await call("/visa/folders/" + parent + "/info", "admin")).status).toBe(404);
+    expect((await call(folderInfo, "user")).status).toBe(403);
+    const filtered = await call("/accounts/items?parent=" + childId + "&q=.txt", "super");
+    expect(filtered.status).toBe(200);
+    expect((await filtered.json()).items.map((item: { id: string }) => item.id)).toEqual([nestedId]);
+    expect((await call("/accounts/operations", "super", { ids: [nestedId], change: { action: "delete" } })).status).toBe(200);
+    expect(await (await call(folderInfo, "super")).json()).toMatchObject({ files: 1, bytes: "15" });
     expect((await (await call("/accounts/items?customerId=user&q=Test%20User", "super")).json()).items[0].id).toBe(id);
     expect((await call("/visa/files/" + id + "/content?preview=1", "admin")).status).toBe(404);
     const change = (action: string, extra = {}) => call("/accounts/operations", "super", { ids: [id], change: { action, ...extra } });
@@ -3257,6 +3278,7 @@ describe("OTA authorization and payments", () => {
     expect(preview.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await (await call("/visa/files/" + id + "/content", "admin")).text()).toBe("Private receipt");
     expect((await call("/accounts/files/" + id + "/versions", "super", form)).status).toBe(201);
+    expect(await (await call(folderInfo, "super")).json()).toMatchObject({ files: 1, bytes: "15" });
     expect((await call("/visa/files/" + id + "/content?preview=1", "admin")).status).toBe(404);
     expect((await change("delete")).status).toBe(200);
     expect((await call("/accounts/files/" + id + "/content", "super")).status).toBe(404);
