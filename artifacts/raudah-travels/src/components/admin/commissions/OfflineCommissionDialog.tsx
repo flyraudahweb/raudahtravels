@@ -31,6 +31,12 @@ interface OfflineCommissionDialogProps {
   onSuccess: () => void;
 }
 
+function localTodayStr(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function OfflineCommissionDialog({
   open,
   onClose,
@@ -44,9 +50,7 @@ export function OfflineCommissionDialog({
   const [packageOrService, setPackageOrService] = useState("");
   const [bookingAmount, setBookingAmount] = useState("");
   const [commissionAmount, setCommissionAmount] = useState("");
-  const [earnedAt, setEarnedAt] = useState(() =>
-    new Date().toISOString().slice(0, 10),
-  );
+  const [earnedAt, setEarnedAt] = useState(() => localTodayStr());
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -58,7 +62,7 @@ export function OfflineCommissionDialog({
       setPackageOrService("");
       setBookingAmount("");
       setCommissionAmount("");
-      setEarnedAt(new Date().toISOString().slice(0, 10));
+      setEarnedAt(localTodayStr());
       setNotes("");
     }
   }, [open]);

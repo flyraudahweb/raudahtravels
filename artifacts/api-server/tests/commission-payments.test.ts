@@ -889,4 +889,129 @@ describe("Agent Commission Payment Management System", () => {
     });
     expect(blockedStmt.status).toBe(403);
   });
+
+  it("hardens evidenceUrl, authorizedBy, idempotency mismatches, inverted date ranges, and concurrent sync", async () => {
+    // Seed 2 offline commissions for Agent A
+    const off1 = await api("/admin/commission-payments/records/offline", {
+      method: "POST",
+      user: "clerk-super",
+      body: {
+        agentId: agentAId,
+        bookingReference: "OFF-SEC-1",
+        customerName: "Sec Client 1",
+        bookingAmount: 100000,
+        commissionAmount: 10000,
+      },
+    });
+    const off2 = await api("/admin/commission-payments/records/offline", {
+      method: "POST",
+      user: "clerk-super",
+      body: {
+        agentId: agentAId,
+        bookingReference: "OFF-SEC-2",
+        customerName: "Sec Client 2",
+        bookingAmount: 100000,
+        commissionAmount: 10000,
+      },
+    });
+
+    // Reject external URL and cross-folder passport URL in evidenceUrl
+    for (const badUrl of [
+      "https://evil.example/receipt.png",
+      "/api/files/passports/other-pilgrim.jpg",
+      "/api/files/receipts/../passports/secret.jpg",
+    ]) {
+      const res = await api("/admin/commission-payments/payments", {
+        method: "POST",
+        user: "clerk-accounts",
+        body: {
+          agentId: agentAId,
+          allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
+          paymentMethod: "cash",
+          evidenceUrl: badUrl,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // Reject non-staff user as authorizedBy
+    const badAuth = await api("/admin/commission-payments/payments", {
+      method: "POST",
+      user: "clerk-accounts",
+      body: {
+        agentId: agentAId,
+        allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
+        paymentMethod: "cash",
+        authorizedBy: regularUserId,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(badAuth.status).toBe(400);
+
+    // Valid receipt evidence URL + valid staff authorizer succeeds
+    const sharedKey = randomUUID();
+    const okPay = await api("/admin/commission-payments/payments", {
+      method: "POST",
+      user: "clerk-accounts",
+      body: {
+        agentId: agentAId,
+        allocations: [{ commissionRecordId: off1.json.record.id, amount: 5000 }],
+        paymentMethod: "cash",
+        evidenceUrl: "/api/files/receipts/sample-receipt-1.pdf",
+        authorizedBy: financeMgrId,
+        idempotencyKey: sharedKey,
+      },
+    });
+    expect(okPay.status).toBe(201);
+    expect(okPay.json.payment.authorizedByName).toBe("Fatima Finance");
+
+    // Reusing same idempotencyKey for same agent & same amount, but DIFFERENT record -> 409 conflict
+    const conflictKey = await api("/admin/commission-payments/payments", {
+      method: "POST",
+      user: "clerk-accounts",
+      body: {
+        agentId: agentAId,
+        allocations: [{ commissionRecordId: off2.json.record.id, amount: 5000 }],
+        paymentMethod: "cash",
+        idempotencyKey: sharedKey,
+      },
+    });
+    expect(conflictKey.status).toBe(409);
+    expect(conflictKey.json.code).toBe("IDEMPOTENCY_CONFLICT");
+
+    // Reject inverted date ranges on reports & statements
+    const badReport = await api(
+      "/admin/commission-payments/reports?dateFrom=2026-12-31&dateTo=2026-01-01",
+      { user: "clerk-super" },
+    );
+    expect(badReport.status).toBe(400);
+
+    const badStmt = await api(
+      `/admin/commission-payments/agents/${agentAId}/statement?dateFrom=2026-12-31&dateTo=2026-01-01`,
+      { user: "clerk-super" },
+    );
+    expect(badStmt.status).toBe(400);
+
+    // Concurrent online sync calls coalesce without duplicate rows or errors
+    await registrationService.createBooking({
+      packageId,
+      agentId: agentAId,
+      firstName: "Concurrent",
+      lastName: "SyncTest",
+      paymentMethod: "cash",
+      amountPaid: 450000,
+      markVerified: true,
+      registeredByStaffId: superAdminId,
+    });
+    const [r1, r2, r3] = await Promise.all([
+      api("/admin/commission-payments/dashboard", { user: "clerk-super" }),
+      api("/admin/commission-payments/records", { user: "clerk-super" }),
+      api("/admin/commission-payments/agents", { user: "clerk-super" }),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(200);
+    expect(r2.json.records.filter((r: any) => r.bookingType === "online")).toHaveLength(1);
+  });
 });

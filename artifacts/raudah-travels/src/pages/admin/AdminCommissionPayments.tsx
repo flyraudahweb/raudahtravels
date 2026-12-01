@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDebounce } from "use-debounce";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -116,6 +117,10 @@ export default function AdminCommissionPayments() {
 
   // Audit filter
   const [auditAction, setAuditAction] = useState("all");
+  const [auditAgent, setAuditAgent] = useState("all");
+
+  const [debouncedSearch] = useDebounce(search, 250);
+  const [debouncedPaySearch] = useDebounce(paySearch, 250);
 
   // Multi-select records for batch payment
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
@@ -173,7 +178,7 @@ export default function AdminCommissionPayments() {
     queryKey: [
       "commission-payments",
       "records",
-      search,
+      debouncedSearch,
       filterAgent,
       filterStatus,
       filterBookingType,
@@ -191,7 +196,7 @@ export default function AdminCommissionPayments() {
         page: String(recordsPage),
         limit: String(PAGE_SIZE),
       });
-      if (search.trim()) p.set("search", search.trim());
+      if (debouncedSearch.trim()) p.set("search", debouncedSearch.trim());
       if (filterAgent !== "all") p.set("agentId", filterAgent);
       if (filterStatus !== "all") p.set("status", filterStatus);
       if (filterBookingType !== "all") p.set("bookingType", filterBookingType);
@@ -215,7 +220,7 @@ export default function AdminCommissionPayments() {
     queryKey: [
       "commission-payments",
       "payments",
-      paySearch,
+      debouncedPaySearch,
       payStatus,
       payMethod,
       payAgent,
@@ -230,7 +235,7 @@ export default function AdminCommissionPayments() {
         page: String(paymentsPage),
         limit: String(PAGE_SIZE),
       });
-      if (paySearch.trim()) p.set("search", paySearch.trim());
+      if (debouncedPaySearch.trim()) p.set("search", debouncedPaySearch.trim());
       if (payStatus !== "all") p.set("status", payStatus);
       if (payMethod !== "all") p.set("paymentMethod", payMethod);
       if (payAgent !== "all") p.set("agentId", payAgent);
@@ -245,11 +250,12 @@ export default function AdminCommissionPayments() {
     logs: CommissionAuditLogItem[];
     total: number;
   }>({
-    queryKey: ["commission-payments", "audit", auditAction],
+    queryKey: ["commission-payments", "audit", auditAction, auditAgent],
     enabled: !!accessQuery.data?.access.canView && activeTab === "audit",
     queryFn: () => {
       const p = new URLSearchParams({ limit: "100" });
       if (auditAction !== "all") p.set("action", auditAction);
+      if (auditAgent !== "all") p.set("agentId", auditAgent);
       return commissionApi(`/api/admin/commission-payments/audit-logs?${p}`);
     },
   });
@@ -1592,22 +1598,38 @@ export default function AdminCommissionPayments() {
                 reversal, reconciliation, and configuration update.
               </p>
             </div>
-            <Select value={auditAction} onValueChange={setAuditAction}>
-              <SelectTrigger className="w-48 h-9 text-xs font-bold">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Events</SelectItem>
-                <SelectItem value="offline_created">Offline Registered</SelectItem>
-                <SelectItem value="payment_initiated">Payment Initiated</SelectItem>
-                <SelectItem value="payment_completed">Payment Completed</SelectItem>
-                <SelectItem value="payment_approved">Payment Approved</SelectItem>
-                <SelectItem value="payment_cancelled">Payment Cancelled</SelectItem>
-                <SelectItem value="payment_reversed">Payment Reversed</SelectItem>
-                <SelectItem value="payment_reconciled">Payment Reconciled</SelectItem>
-                <SelectItem value="settings_updated">Settings Updated</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={auditAgent} onValueChange={setAuditAgent}>
+                <SelectTrigger className="w-44 h-9 text-xs font-bold">
+                  <SelectValue placeholder="All Agents" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Agents</SelectItem>
+                  {agents.map((a) => (
+                    <SelectItem key={a.agentId} value={a.agentId}>
+                      {a.businessName}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={auditAction} onValueChange={setAuditAction}>
+                <SelectTrigger className="w-48 h-9 text-xs font-bold">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Events</SelectItem>
+                  <SelectItem value="offline_created">Offline Registered</SelectItem>
+                  <SelectItem value="offline_cancelled">Offline Cancelled</SelectItem>
+                  <SelectItem value="payment_initiated">Payment Initiated</SelectItem>
+                  <SelectItem value="payment_completed">Payment Completed</SelectItem>
+                  <SelectItem value="payment_approved">Payment Approved</SelectItem>
+                  <SelectItem value="payment_cancelled">Payment Cancelled</SelectItem>
+                  <SelectItem value="payment_reversed">Payment Reversed</SelectItem>
+                  <SelectItem value="payment_reconciled">Payment Reconciled</SelectItem>
+                  <SelectItem value="settings_updated">Settings Updated</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">

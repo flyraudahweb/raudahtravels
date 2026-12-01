@@ -84,7 +84,9 @@ async function canReadLinkedFile(
     UNION ALL
     SELECT 1 FROM commission_payments cp
       INNER JOIN agents a ON a.id = cp.agent_id
-      WHERE a.user_id = ${profileId} AND a.status = 'active' AND cp.evidence_url = ${url}
+      WHERE a.user_id = ${profileId} AND a.status = 'active'
+        AND ${url} LIKE '/api/files/receipts/%'
+        AND cp.evidence_url = ${url}
     ${ownerId ? sql`
     UNION ALL
     SELECT 1 FROM bookings b WHERE b.id IN (${ownedBookings})

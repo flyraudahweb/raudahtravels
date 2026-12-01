@@ -223,7 +223,16 @@ export function CommissionReportsTab({
         )}
       </div>
 
-      {reportQuery.isLoading || !report ? (
+      {reportQuery.error ? (
+        <div className="bg-white rounded-2xl border border-red-200 p-8 text-center space-y-1">
+          <p className="font-bold text-red-700 text-sm">
+            Could not load financial report
+          </p>
+          <p className="text-xs text-[#64748B]">
+            {(reportQuery.error as Error).message}
+          </p>
+        </div>
+      ) : reportQuery.isLoading || !report ? (
         <div className="space-y-4">
           <Skeleton className="h-64 rounded-2xl" />
           <Skeleton className="h-48 rounded-2xl" />

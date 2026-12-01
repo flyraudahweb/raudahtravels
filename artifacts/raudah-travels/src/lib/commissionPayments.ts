@@ -224,6 +224,7 @@ export interface AgentCommissionStatement {
   summary: {
     totalCommissionEarned: number;
     totalCommissionPaid: number;
+    periodDisbursedAmount?: number;
     pendingVerificationAmount: number;
     outstandingBalance: number;
     onlineCommissionEarned: number;

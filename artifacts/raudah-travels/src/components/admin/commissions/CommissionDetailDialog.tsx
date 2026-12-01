@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
@@ -64,6 +64,11 @@ export function CommissionDetailDialog({
   const [showCancelOffline, setShowCancelOffline] = useState(false);
   const [cancelOfflineReason, setCancelOfflineReason] = useState("");
   const [cancellingOffline, setCancellingOffline] = useState(false);
+
+  useEffect(() => {
+    setShowCancelOffline(false);
+    setCancelOfflineReason("");
+  }, [recordId]);
 
   const { data, isLoading } = useQuery<DetailResponse>({
     queryKey: ["commission-payments", "record-detail", recordId],
