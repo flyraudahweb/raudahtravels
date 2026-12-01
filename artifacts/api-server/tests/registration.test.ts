@@ -382,4 +382,39 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect(mocks.delete).toHaveBeenCalledOnce();
     expect(mocks.delete.mock.calls[0][0].input.Key).toBe("passports/ai/telegram/orphan.image");
   });
+  it("allows starting unlimited new registrations while an earlier submission is pending review", async () => {
+    const first = await submission();
+    expect(first.status).toBe("pending_review");
+    await turn("/start");
+    const activeSessions = (await dbModule.pool.query("SELECT * FROM ai_registration_sessions WHERE status = 'collecting'")).rows;
+    expect(activeSessions).toHaveLength(1);
+    expect(activeSessions[0].id).not.toBe(first.session_id);
+    mocks.extract.mockResolvedValue({ ok: true, provider: "gemini", fallbackTriggered: false, data: {
+      isAcceptableQuality: true, rejectionReason: "", firstName: "Second", lastName: "Pilgrim", documentNumber: "C12345678",
+      nationality: "NIGERIAN", dateOfBirth: "1992-01-01", sex: "M", dateOfIssue: "2025-01-01", dateOfExpiry: "2030-01-01",
+    } });
+    await turn("Second Pilgrim"); await turn("08098765432"); await turn(packageId); await turn("", "image"); await turn("confirm");
+    const rows = (await dbModule.pool.query("SELECT status, snapshot FROM ai_registration_submissions ORDER BY created_at")).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows[0].status).toBe("pending_review");
+    expect(rows[1].status).toBe("pending_review");
+    expect(rows[1].snapshot.fullName).toBe("Second Pilgrim");
+  });
+  it("answers company and package questions like a live agent without losing registration progress", async () => {
+    await dbModule.pool.query(
+      "INSERT INTO site_settings (key, value) VALUES ('contact_info', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [JSON.stringify({ address: "Raudah Building, Zungeru Road, Kano", phone: "08034803504", email: "info@flyraudah.com.ng" })],
+    );
+    await turn("What packages do you have and how much?");
+    expect(mocks.send.mock.calls.at(-1)?.[1]?.text).toContain("Test Umrah");
+    await turn("Where is your office located?");
+    expect(mocks.send.mock.calls.at(-1)?.[1]?.text).toContain("Raudah Building, Zungeru Road, Kano");
+    // User can still register seamlessly right after asking questions
+    await turn("Ibrahim Musa");
+    await turn("How do payments work?");
+    expect(mocks.send.mock.calls.at(-1)?.[1]?.text).toMatch(/Paystack/i);
+    const sessionRow = (await dbModule.pool.query("SELECT current_step, collected_data FROM ai_registration_sessions WHERE status = 'collecting'")).rows[0];
+    expect(sessionRow.collected_data).toMatchObject({ fullName: "Ibrahim Musa" });
+    expect(sessionRow.current_step).toBe("awaiting_contact");
+  });
 });

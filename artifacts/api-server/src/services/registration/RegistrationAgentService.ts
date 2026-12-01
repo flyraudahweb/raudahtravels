@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "crypto";
 import { isR2Configured, uploadToR2 } from "../../lib/r2";
 import { extractPassport } from "../passport/PassportExtractionService";
 import { detectDuplicate } from "./DuplicateDetectionService";
+import { answerCompanyQuestion, isCompanyQuestion } from "./CompanyAssistantService";
 import type { NormalizedInboundMessage } from "../channels/ChannelAdapter";
 import {
   getOrCreateSession,
@@ -38,6 +39,16 @@ export interface AgentTurnResult {
  */
 export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTurnResult> {
   let session = await getOrCreateSession(msg.channel, msg.channelUserId);
+
+  const preCmd = msg.text?.trim() ?? "";
+  const wantsNewFromSubmitted =
+    session.status === "pending_review" &&
+    (/^\/?(start|new|new registration|register another(?:\s+pilgrim)?)$/i.test(preCmd) ||
+      /^\/bulk(?:\s|$)/i.test(preCmd) ||
+      ((msg.type === "image" || msg.type === "document") && Boolean(msg.mediaBase64)));
+  if (wantsNewFromSubmitted) {
+    session = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+  }
 
   let resumed = false;
   const firstTurn = !session.lastMessageAt;
@@ -94,13 +105,14 @@ const HELP_GUIDE_TEXT = [
   "4. Review the summary and tap 'Yes, submit'.",
   "",
   "Quick commands:",
-  "• /start — Start a new registration",
+  "• /new or /start — Start a new pilgrim registration (register as many as you need)",
   "• /bulk 3 — Register a group (2–20 pilgrims)",
+  "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
   "• /status — See what details you've entered so far",
-  "• /cancel — Cancel and start over",
+  "• /cancel — Cancel current draft and start over",
   "• /help — Show this guide anytime",
   "",
-  "Need to fix a detail? Send 'name: ...' or 'phone: ...' anytime.",
+  "Tip: You can ask questions about Raudah Travels anytime, or send 'name: ...' / 'phone: ...' to edit details.",
 ].join("\n");
 
   if (resumed) return { session, deduped: false, reply: await buildReply(session) };
@@ -113,11 +125,15 @@ const HELP_GUIDE_TEXT = [
         text: HELP_GUIDE_TEXT,
         buttons:
           session.status === "pending_review"
-            ? undefined
+            ? [
+                { id: "/new", label: "Register another pilgrim" },
+                { id: "/bulk", label: "Register a group (2–20)" },
+                { id: "/ask", label: "Ask about FlyRaudah" },
+              ]
             : [
                 { id: "/status", label: "Check my progress" },
                 { id: "/bulk", label: "Register a group" },
-                { id: "/cancel", label: "Cancel & restart" },
+                { id: "/ask", label: "Ask about FlyRaudah" },
               ],
       },
     };
@@ -142,7 +158,23 @@ const HELP_GUIDE_TEXT = [
       },
     };
   }
-  if (session.status === "pending_review") return { session, deduped: false, reply: await buildReply(session) };
+  if (session.status === "pending_review") {
+    if ((msg.type === "text" || msg.type === "button") && isCompanyQuestion(trimmedCmd, session.currentStep, session.status)) {
+      const answer = await answerCompanyQuestion(trimmedCmd);
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: answer,
+          buttons: [
+            { id: "/new", label: "Register another pilgrim" },
+            { id: "/bulk", label: "Register a group (2–20)" },
+          ],
+        },
+      };
+    }
+    return { session, deduped: false, reply: await buildReply(session) };
+  }
   if (/^\/bulk(?:\s|$)/i.test(trimmedCmd)) {
     const match = trimmedCmd.match(/^\/bulk\s+(\d+)$/i);
     const count = Number(match?.[1]);
@@ -165,7 +197,9 @@ const HELP_GUIDE_TEXT = [
     return { session, deduped: false, reply: { text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.` } };
   }
   if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(trimmedCmd)) return { session, deduped: false, reply: await buildReply(session, true) };
-  if (/^\/start$/i.test(trimmedCmd)) return { session, deduped: false, reply: await buildReply(session, true) };
+  if (/^\/?(start|new|new registration|register another(?:\s+pilgrim)?)$/i.test(trimmedCmd)) {
+    return { session, deduped: false, reply: await buildReply(session, true) };
+  }
   if (/^\/?cancel$/i.test(trimmedCmd)) {
     session = await transitionStatus(session.id, "cancelled", "user");
     return {
@@ -182,6 +216,38 @@ const HELP_GUIDE_TEXT = [
   if ((msg.type === "image" || msg.type === "document") && msg.mediaBase64) {
     current = await handlePassportImage(current, msg.mediaBase64, msg.mediaMimeType, msg.channelMessageId);
   } else if ((msg.type === "text" || msg.type === "button") && msg.text) {
+    const isExactPackageChoice =
+      current.currentStep === "awaiting_package" &&
+      (await availablePackages()).some(
+        (pkg) => pkg.id === trimmedCmd || pkg.name.toLowerCase() === trimmedCmd.toLowerCase(),
+      );
+    if (!isExactPackageChoice && isCompanyQuestion(trimmedCmd, current.currentStep, current.status)) {
+      const answer = await answerCompanyQuestion(trimmedCmd);
+      const data = (current.collectedData as Record<string, any>) || {};
+      const hasStarted = Boolean(data.fullName || data.phone || current.passportImageR2Key || data.bulkId);
+      if (hasStarted) {
+        const nextPrompt = await buildReply(current);
+        return {
+          session: current,
+          deduped: false,
+          reply: {
+            text: nextPrompt?.text ? `${answer}\n\n—\nTo continue your registration:\n${nextPrompt.text}` : answer,
+            buttons: nextPrompt?.buttons,
+          },
+        };
+      }
+      return {
+        session: current,
+        deduped: false,
+        reply: {
+          text: answer,
+          buttons: [
+            { id: "/start", label: "Start pilgrim registration" },
+            { id: "/bulk", label: "Register a group (2–20)" },
+          ],
+        },
+      };
+    }
     current = await handleTextAnswer(current, msg.text);
   }
 
@@ -203,7 +269,16 @@ const HELP_GUIDE_TEXT = [
 async function buildReply(session: AiRegistrationSession, showWelcomeGuide = false): Promise<AgentTurnResult["reply"]> {
   if (session.status === "pending_review") {
     const data = session.collectedData as Record<string, any>;
-    return { text: data.bulkId ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review. We'll send each outcome here.` : "Submitted! Your registration is now with our staff for quick review. We'll message you here once it's approved." };
+    return {
+      text: data.bulkId
+        ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review. We'll send each outcome here.\n\nWant to register another pilgrim or ask a question? Tap below anytime.`
+        : "Submitted! Your registration is now with our staff for quick review. We'll message you here once it's approved.\n\nNeed to register another pilgrim or ask about FlyRaudah? Tap a button below or send a new passport photo anytime.",
+      buttons: [
+        { id: "/new", label: "Register another pilgrim" },
+        { id: "/bulk", label: "Register a group (2–20)" },
+        { id: "/ask", label: "Ask about FlyRaudah" },
+      ],
+    };
   }
   const data = (session.collectedData as Record<string, any>) || {};
   const bulkTag = data.bulkId ? ` (Pilgrim ${data.bulkIndex} of ${data.bulkSize})` : "";
@@ -220,6 +295,7 @@ async function buildReply(session: AiRegistrationSession, showWelcomeGuide = fal
           ].join("\n"),
           buttons: [
             { id: "/bulk", label: "Register a group (2–20)" },
+            { id: "/ask", label: "Ask about FlyRaudah" },
             { id: "/help", label: "How it works / Help" },
           ],
         };
