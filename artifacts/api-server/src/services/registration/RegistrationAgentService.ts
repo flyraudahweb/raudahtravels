@@ -232,10 +232,20 @@ async function buildReply(session: AiRegistrationSession, showWelcomeGuide = fal
     case "awaiting_package": {
       const maxPackages = session.channel === "whatsapp" ? 2 : 5;
       const options = (await availablePackages()).slice(0, maxPackages);
+      const formatPrice = (p: string | number | null | undefined) => {
+        const n = Number(p || 0);
+        return Number.isFinite(n) && n > 0 ? `₦${n.toLocaleString("en-NG")}` : "Price on request";
+      };
+      const priceList = options.map((p, idx) => `${idx + 1}. ${p.name} — ${formatPrice(p.price)}`).join("\n");
       return {
-        text: `Step 3 of 4${bulkTag} — Tap a package below, type a package name, or let our staff assign one:`,
+        text: `Step 3 of 4${bulkTag} — Choose a package below (or let our staff assign one):\n\n${priceList}`,
         buttons: [
-          ...options.map((p) => ({ id: p.id, label: p.name.slice(0, 32) })),
+          ...options.map((p) => ({
+            id: p.id,
+            label: session.channel === "whatsapp"
+              ? p.name.slice(0, 20)
+              : `${p.name.slice(0, 24)} (${formatPrice(p.price)})`,
+          })),
           { id: "staff", label: "Let staff choose package" },
         ],
       };

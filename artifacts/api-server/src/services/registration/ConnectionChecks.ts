@@ -15,9 +15,10 @@ async function readJson<T>(url: string, schema: z.ZodType<T>, headers: Record<st
 export async function checkRegistrationConnections(): Promise<ConnectionCheck[]> {
   const config = await getRegistrationConfig();
   const legacy = await db.query.siteSettingsTable.findMany({ where: inArray(siteSettingsTable.key, ["gemini_api_key", "mistral_api_key"]) });
-  const keys = Object.fromEntries(legacy.map(row => [row.key, String(row.value || "")]));
-  const geminiKey = config.geminiKey || keys.gemini_api_key;
-  const mistralKey = config.mistralKey || keys.mistral_api_key;
+  const cleanKey = (v: unknown) => String(v || "").replace(/^"+|"+$/g, "").trim();
+  const keys = Object.fromEntries(legacy.map(row => [row.key, cleanKey(row.value)]));
+  const geminiKey = cleanKey(config.geminiKey) || keys.gemini_api_key;
+  const mistralKey = cleanKey(config.mistralKey) || keys.mistral_api_key;
   const jobs: Array<{ integration: string; configured: boolean; run: () => Promise<string> }> = [
     { integration: "WhatsApp", configured: Boolean(config.whatsappAccessToken && config.whatsappPhoneNumberId), run: async () => {
       const data = await readJson(`https://graph.facebook.com/${config.whatsappApiVersion}/${config.whatsappPhoneNumberId}?fields=id`, z.object({ id: z.string() }), { Authorization: `Bearer ${config.whatsappAccessToken}` });

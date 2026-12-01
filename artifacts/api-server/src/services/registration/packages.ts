@@ -10,7 +10,7 @@ export async function availablePackages() {
     if (!Array.isArray(value) || value.some((id) => typeof id !== "string")) throw new Error("Invalid package allowlist");
     allowlist = value;
   }
-  const rows = await db.select({ id: packagesTable.id, name: packagesTable.name }).from(packagesTable)
+  const rows = await db.select({ id: packagesTable.id, name: packagesTable.name, price: packagesTable.price }).from(packagesTable)
     .where(and(eq(packagesTable.status, "active"), eq(packagesTable.isActive, true), sql`${packagesTable.currentBookings} < ${packagesTable.capacity}`))
     .orderBy(packagesTable.departureDate).limit(100);
   return allowlist === null ? rows : rows.filter((p) => allowlist.includes(p.id));

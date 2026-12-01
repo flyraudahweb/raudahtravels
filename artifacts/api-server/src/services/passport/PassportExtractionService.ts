@@ -53,6 +53,12 @@ export interface PassportExtractionOutcome {
   error?: { status: number; message: string };
 }
 
+function cleanSettingKey(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/^"+|"+$/g, "").trim();
+  return cleaned || null;
+}
+
 async function getAiConfig(): Promise<{
   provider: PassportExtractionProvider;
   geminiKey: string | null;
@@ -64,9 +70,9 @@ async function getAiConfig(): Promise<{
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value as string]));
   const registration = await getRegistrationConfig();
   return {
-    provider: (map.ai_provider as PassportExtractionProvider) || "gemini",
-    geminiKey: registration.geminiKey || map.gemini_api_key || null,
-    mistralKey: registration.mistralKey || map.mistral_api_key || null,
+    provider: (cleanSettingKey(map.ai_provider) as PassportExtractionProvider) || "gemini",
+    geminiKey: cleanSettingKey(registration.geminiKey) || cleanSettingKey(map.gemini_api_key),
+    mistralKey: cleanSettingKey(registration.mistralKey) || cleanSettingKey(map.mistral_api_key),
   };
 }
 
@@ -112,7 +118,11 @@ async function extractWithMistral(
     ],
   });
   const raw = result.choices?.[0]?.message?.content ?? "";
-  const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+  const text = typeof raw === "string"
+    ? raw
+    : Array.isArray(raw)
+      ? raw.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("")
+      : JSON.stringify(raw);
   const cleaned = text.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
   return parseExtraction(JSON.parse(cleaned));
 }
@@ -260,12 +270,25 @@ async function extractWithFallback(
   };
 }
 
-const field = z.string().trim().max(200).default("");
+const field = z.preprocess((v) => (v == null ? "" : String(v)), z.string().trim().max(200)).default("");
+const normalizedSex = z.preprocess((v) => {
+  const s = String(v ?? "").trim().toUpperCase();
+  if (s === "M" || s === "MALE") return "M";
+  if (s === "F" || s === "FEMALE") return "F";
+  return "";
+}, z.enum(["M", "F", ""])).default("");
+const optionalBBox = z.preprocess((v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const nums = ["ymin", "xmin", "ymax", "xmax"].map((k) => Number(o[k]));
+  if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 1)) return undefined;
+  return { ymin: nums[0], xmin: nums[1], ymax: nums[2], xmax: nums[3] };
+}, z.object({ ymin: z.number().min(0).max(1), xmin: z.number().min(0).max(1), ymax: z.number().min(0).max(1), xmax: z.number().min(0).max(1) }).optional());
 const extractionSchema = z.object({
   isAcceptableQuality: z.boolean(), rejectionReason: field,
   firstName: field, lastName: field, documentNumber: field, nationality: field,
-  dateOfBirth: field, sex: z.enum(["M", "F", ""]).default(""), dateOfIssue: field, dateOfExpiry: field,
-  faceBoundingBox: z.object({ ymin: z.number().min(0).max(1), xmin: z.number().min(0).max(1), ymax: z.number().min(0).max(1), xmax: z.number().min(0).max(1) }).optional(),
+  dateOfBirth: field, sex: normalizedSex, dateOfIssue: field, dateOfExpiry: field,
+  faceBoundingBox: optionalBBox,
 });
 export function parseExtraction(value: unknown): PassportExtractionResult {
   const data = extractionSchema.parse(value);

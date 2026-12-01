@@ -27,7 +27,7 @@ export interface OutboundReply {
   template?: { name: string; language: string; parameters: string[] };
   text: string;
   /** Rendered as quick-reply buttons where the platform supports them */
-  buttons?: Array<{ id: string; label: string }>;
+  buttons?: Array<{ id: string; label: string; url?: string }>;
 }
 
 export interface ChannelAdapter {

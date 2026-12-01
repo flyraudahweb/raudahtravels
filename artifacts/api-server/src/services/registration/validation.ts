@@ -21,6 +21,7 @@ export const reviewFieldsSchema = z.object({
 export const approveSchema = reviewFieldsSchema.extend({
   packageDateId: z.string().trim().max(100).optional(),
   agentId: z.string().trim().max(100).optional(),
+  profilePhotoUrl: z.string().trim().regex(/^\/api\/files\/photos\/[\w.-]+$/).max(300).optional(),
   duplicateOverrideReason: z.string().trim().min(5).max(1000).optional(),
 });
 export const rejectSchema = z.object({ reason: z.string().trim().min(3).max(1000) }).strict();

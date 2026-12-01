@@ -10,7 +10,9 @@ import {
   agentsTable,
   agentWalletsTable,
   walletTransactionsTable,
+  aiRegistrationSessionsTable,
 } from "@workspace/db";
+import { enqueueReply } from "../services/channels/ChannelQueue";
 import { createNotification } from "../utils/notify.js";
 import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc, inArray, isNotNull, isNull } from "drizzle-orm";
@@ -1169,6 +1171,29 @@ function notifyOnlinePayment(
   reference: string,
 ) {
   if (!result.changed || !result.booking) return;
+  if (result.booking.aiSessionId) {
+    const aiSessionId = result.booking.aiSessionId;
+    const bookingRef = result.booking.reference || result.booking.id.slice(0, 8);
+    const paidAmt = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
+    const remaining = Math.max(0, Number(result.booking.totalPrice) - Number(result.booking.amountPaid));
+    void db.query.aiRegistrationSessionsTable
+      .findFirst({ where: eq(aiRegistrationSessionsTable.id, aiSessionId) })
+      .then((session) => {
+        if (!session) return;
+        return enqueueReply(
+          session.channel,
+          session.channelUserId,
+          {
+            text: remaining <= 0
+              ? `Payment confirmed! We received ${paidAmt} via Paystack for booking ${bookingRef} (Ref: ${reference}). Your booking is now fully confirmed!`
+              : `Payment received! ${paidAmt} recorded via Paystack for booking ${bookingRef} (Ref: ${reference}). Remaining balance: ₦${remaining.toLocaleString("en-NG")}.`,
+          },
+          `paystack_paid:${reference}`,
+          session.id,
+        );
+      })
+      .catch(() => {});
+  }
   void sendBookingReceipt(
     result.booking.id,
     Number(result.payment.amount),
@@ -1261,6 +1286,70 @@ router.post("/payments/paystack/webhook", async (req, res) => {
     );
     return res.status(503).json({ error: "Payment processing unavailable" });
   }
+});
+
+// ── Public Paystack return page for Telegram / WhatsApp channel checkouts ────
+router.get("/payments/paystack/channel-return", async (req, res) => {
+  const ref = String(req.query.reference || req.query.trxref || "").trim();
+  let confirmed = false;
+  let bookingRef = "";
+  let paidDisplay = "";
+  if (isPaystackReference(ref)) {
+    try {
+      const payment = await registeredOnlinePayment(ref);
+      if (payment) {
+        if (payment.status === "verified") {
+          confirmed = true;
+          paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
+        } else {
+          const { secretKey } = await getPaystackKeys();
+          const verificationKey = packageVerificationKey(payment, secretKey);
+          const mode = paymentMode(verificationKey);
+          const gateway = await canonicalOnlinePayment(payment.reference!, verificationKey);
+          const result = await settleOnlinePayment(payment, gateway, mode);
+          notifyOnlinePayment(result, payment.reference!);
+          confirmed = result.payment.status === "verified";
+          bookingRef = result.booking?.reference || "";
+          paidDisplay = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
+        }
+      }
+    } catch {
+      // Webhook will still settle asynchronously if verification timed out
+    }
+  }
+  const safeRef = ref.replace(/[<>&"']/g, "");
+  const safeBookingRef = bookingRef.replace(/[<>&"']/g, "");
+  const title = confirmed ? "Payment Confirmed" : "Payment Received";
+  const subtitle = confirmed
+    ? `Your payment${paidDisplay ? ` of ${paidDisplay}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been confirmed! A receipt has been sent to your chat.`
+    : "Thank you! We are confirming your payment with Paystack and will send your receipt directly in your chat shortly.";
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.status(200).send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${title} — Raudah Travels</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0F172A;padding:24px;}
+    .card{max-width:420px;width:100%;background:#fff;border:1px solid #E2E8F0;border-radius:20px;padding:32px 24px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,.06);}
+    .icon{width:56px;height:56px;border-radius:16px;margin:0 auto 16px;display:flex;align-items:center;justify-content:center;background:${confirmed ? "#ECFDF5" : "#EFF6FF"};color:${confirmed ? "#059669" : "#2D3199"};font-size:28px;font-weight:700;}
+    h1{margin:0 0 8px;font-size:22px;font-weight:800;}
+    p{margin:0 0 20px;font-size:14px;line-height:1.55;color:#475569;}
+    .ref{font-size:12px;color:#64748B;background:#F1F5F9;border-radius:10px;padding:8px 12px;margin-bottom:20px;word-break:break-all;}
+    .btn{display:inline-block;background:#2D3199;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:12px;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">${confirmed ? "✓" : "⏳"}</div>
+    <h1>${title}</h1>
+    <p>${subtitle}</p>
+    ${safeRef ? `<div class="ref">Reference: ${safeRef}</div>` : ""}
+    <a class="btn" href="https://t.me/flyraudah_reg_bot">Return to Telegram</a>
+  </div>
+</body>
+</html>`);
 });
 
 // ── Admin: Record top-up payment for a booking ────────────────────────────────

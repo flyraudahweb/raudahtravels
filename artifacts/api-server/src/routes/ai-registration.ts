@@ -15,6 +15,7 @@ import { createBooking, RegistrationError } from "../services/registration/Regis
 import { detectDuplicate } from "../services/registration/DuplicateDetectionService";
 import { extractPassport } from "../services/passport/PassportExtractionService";
 import { getFromR2 } from "../lib/r2";
+import { createChannelPaystackCheckout } from "../services/payments/channelPaystack";
 
 
 const router = Router();
@@ -296,7 +297,11 @@ router.post("/admin/ai-registrations/:id/retry-extraction", requireAiRegistratio
       if (!submission.passportImageR2Key) throw new RegistrationError("No passport image on file", 400);
       const file = await getFromR2(submission.passportImageR2Key);
       const bytes = await file.body!.transformToByteArray();
-      const outcome = await extractPassport(Buffer.from(bytes).toString("base64"), file.contentType, { forceProvider: "mistral" });
+      let outcome = await extractPassport(Buffer.from(bytes).toString("base64"), file.contentType, { forceProvider: "mistral" });
+      if (!outcome.ok) {
+        const geminiOutcome = await extractPassport(Buffer.from(bytes).toString("base64"), file.contentType, { forceProvider: "gemini" });
+        if (geminiOutcome.ok) outcome = geminiOutcome;
+      }
       if (!outcome.ok || !outcome.data || !outcome.data.isAcceptableQuality) throw new RegistrationError("Re-extraction failed; complete the fields manually or request a new photo", 422);
       const fields = extractionFields(outcome.data as unknown as Record<string, unknown>);
       const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ extractionProvider: outcome.provider,
@@ -325,7 +330,7 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({ where: eq(aiRegistrationSubmissionsTable.id, req.params.id) });
       if (!submission) throw new RegistrationError("Submission not found", 404);
       if (submission.status !== "pending_review") throw new RegistrationError(`Submission is already ${submission.status}`, 409);
-      const { duplicateOverrideReason, packageDateId, agentId, ...patch } = parsed.data;
+      const { duplicateOverrideReason, packageDateId, agentId, profilePhotoUrl, ...patch } = parsed.data;
       const merged = { ...(submission.snapshot as Record<string, unknown>), ...(submission.reviewData as Record<string, unknown> ?? {}), ...patch };
       const fields = reviewFieldsSchema.parse(Object.fromEntries(Object.entries(merged).filter(([key]) => key in reviewFieldsSchema.shape)));
       if (!fields.packageId || !fields.fullName || !fields.phone || !fields.passportNumber || !fields.dateOfBirth || !fields.passportExpiry) {
@@ -342,7 +347,8 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         registeredByStaffId: (req as any).staffProfile.id, reviewedById: (req as any).staffProfile.id,
         source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai", aiSessionId: session.id,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches,
-        passportCopyUrl: submission.passportImageR2Key ? `/api/admin/ai-registrations/${submission.id}/passport-image` : undefined });
+        passportCopyUrl: submission.passportImageR2Key ? `/api/admin/ai-registrations/${submission.id}/passport-image` : undefined,
+        profilePhotoUrl });
       const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: fields,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: (req as any).staffProfile.id,
         reviewedAt: new Date(), duplicateOverrideReason: duplicateOverrideReason ?? null, bookingId: booking.id, updatedAt: new Date() })
@@ -352,9 +358,33 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         event: "submission_approved", actor: `staff:${(req as any).staffProfile.id}`, metadata: { bookingId: booking.id, duplicateOverrideReason } });
       await db.insert(userActivityTable).values({ id: randomUUID(), userId: (req as any).staffProfile.id, eventType: "ai_registration_approved", bookingId: booking.id });
       await enqueueOutcome(session, submission.id, "approved", booking.reference);
-      return { submission: updated, booking };
+      return { submission: updated, booking, session };
     });
-    return res.json(result);
+    let paymentCheckout: { checkoutUrl: string; reference: string; amountNgn: number } | null = null;
+    try {
+      paymentCheckout = await createChannelPaystackCheckout(result.booking);
+      if (paymentCheckout) {
+        const formattedAmt = `₦${paymentCheckout.amountNgn.toLocaleString("en-NG")}`;
+        const payText = result.session.channel === "telegram"
+          ? `Ready to complete payment for booking ${result.booking.reference} (${formattedAmt})?\n\nTap the button below to open Paystack checkout. Your confirmation receipt will arrive right here in Telegram automatically.`
+          : `Ready to complete payment for booking ${result.booking.reference} (${formattedAmt})?\n\nPay securely via Paystack:\n${paymentCheckout.checkoutUrl}\n\nYour confirmation receipt will arrive here automatically once paid.`;
+        await enqueueReply(
+          result.session.channel,
+          result.session.channelUserId,
+          {
+            text: payText,
+            buttons: result.session.channel === "telegram"
+              ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} with Paystack`, url: paymentCheckout.checkoutUrl }]
+              : undefined,
+          },
+          `paystack_link:${result.booking.id}`,
+          result.session.id,
+        );
+      }
+    } catch {
+      // Never block approval if Paystack initialization is temporarily unavailable
+    }
+    return res.json({ submission: result.submission, booking: result.booking, paymentCheckout });
   } catch (err) { return reviewError(req, res, err); }
 });
 
