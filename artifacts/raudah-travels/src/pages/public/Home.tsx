@@ -211,7 +211,7 @@ export default function Home() {
           id="featured-packages"
           tabIndex={-1}
           aria-label="Featured Hajj and Umrah packages"
-          className="scroll-mt-28 bg-white py-16 outline-none md:py-24"
+          className="scroll-mt-28 bg-white py-12 outline-none md:py-16"
         >
           <div className="mx-auto max-w-7xl px-4 md:px-8">
             <div className="mb-7 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -302,23 +302,23 @@ export default function Home() {
         {/* ── INTERACTIVE ROUTE & FLIGHT EXPLORER (Trip.com style) ── */}
         <section
           id="flight-routes"
-          className="py-12 md:py-16 bg-[#F8FAFC] border-b border-slate-200/80"
+          className="py-6 md:py-8 bg-[#F8FAFC] border-y border-slate-200/80"
         >
-          <div className="container mx-auto px-4 md:px-6">
-            <div className="text-center mb-10 md:mb-12 max-w-3xl mx-auto">
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#1C1F66]/10 text-[#1C1F66] text-xs font-bold uppercase tracking-wider mb-3">
-                <Plane className="w-3.5 h-3.5 text-[#FF4E00]" /> A world of
+          <div className="mx-auto max-w-7xl px-4 md:px-8">
+            <div className="text-center max-w-xl mx-auto">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1C1F66]/10 text-[#1C1F66] text-[11px] font-bold uppercase tracking-wider mb-2">
+                <Plane className="w-3 h-3 text-[#FF4E00]" /> A world of
                 possibilities
               </span>
-              <h2 className="text-3xl md:text-4xl lg:text-5xl font-black text-[#0F172A] tracking-tight">
+              <h2 className="text-xl md:text-2xl font-bold text-[#0F172A] tracking-tight">
                 From your home city to your next chapter.
               </h2>
-              <div className="flex items-center justify-center gap-3 my-4">
-                <div className="h-px w-12 bg-[#2D3199]/20" />
-                <div className="h-1 w-8 rounded-full bg-[#2D3199]" />
-                <div className="h-px w-12 bg-[#2D3199]/20" />
+              <div className="flex items-center justify-center gap-2 my-2.5">
+                <div className="h-px w-10 bg-[#2D3199]/20" />
+                <div className="h-0.5 w-6 rounded-full bg-[#2D3199]" />
+                <div className="h-px w-10 bg-[#2D3199]/20" />
               </div>
-              <p className="text-[#64748B] text-base md:text-lg leading-relaxed">
+              <p className="text-[#64748B] text-xs md:text-sm leading-relaxed">
                 Search flights from Nigeria and beyond, explore available
                 hotels, and keep your travel plans together in your Raudah
                 account.

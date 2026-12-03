@@ -12,7 +12,7 @@ export default function AppSection() {
   return (
     <section
       aria-labelledby="raudah-app-heading"
-      className="bg-white py-16 md:py-24"
+      className="bg-white py-12 md:py-16"
     >
       <div className="mx-auto grid max-w-7xl gap-6 px-4 md:px-8 lg:grid-cols-2">
         <div className="relative isolate min-h-[430px] overflow-hidden rounded-2xl bg-[#1C1F66] p-7 pb-96 text-white sm:p-10 sm:pb-64">
