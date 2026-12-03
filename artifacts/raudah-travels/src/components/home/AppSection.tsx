@@ -12,43 +12,43 @@ export default function AppSection() {
   return (
     <section
       aria-labelledby="raudah-app-heading"
-      className="bg-white py-12 md:py-16"
+      className="bg-white py-10 md:py-12"
     >
-      <div className="mx-auto grid max-w-7xl gap-6 px-4 md:px-8 lg:grid-cols-2">
-        <div className="relative isolate min-h-[430px] overflow-hidden rounded-2xl bg-[#1C1F66] p-7 pb-96 text-white sm:p-10 sm:pb-64">
-          <div className="relative z-10 max-w-sm">
-            <span className="mb-5 inline-flex items-center gap-2 text-sm font-medium text-white/80">
-              <Smartphone size={18} aria-hidden="true" />
+      <div className="mx-auto grid max-w-7xl gap-4 px-4 md:px-8 lg:grid-cols-2">
+        <div className="relative isolate overflow-hidden rounded-2xl bg-[#1C1F66] p-6 pb-56 text-white sm:p-7 sm:pb-7">
+          <div className="relative z-10 sm:max-w-[54%]">
+            <span className="mb-3 inline-flex items-center gap-2 text-xs font-medium text-white/80">
+              <Smartphone size={16} aria-hidden="true" />
               Raudah on the go
             </span>
             <h2
               id="raudah-app-heading"
-              className="text-3xl font-bold leading-tight text-white sm:text-4xl"
+              className="text-2xl font-bold leading-tight text-white sm:text-3xl"
             >
               Your journey, always within reach.
             </h2>
-            <p className="mt-4 text-base leading-relaxed text-white/80">
+            <p className="mt-2.5 text-sm leading-relaxed text-white/80">
               Search flights, explore hotels and discover Hajj &amp; Umrah
               packages in one simple place.
             </p>
-            <p className="mt-7 inline-flex rounded-lg bg-white/15 px-4 py-2 text-sm font-semibold text-white">
+            <p className="mt-5 inline-flex rounded-lg bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white sm:text-sm">
               Raudah App coming soon
             </p>
           </div>
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -bottom-20 right-7 w-[210px] rotate-[8deg] rounded-[32px] border-[7px] border-slate-900 bg-slate-50 p-3 sm:right-12 sm:w-[235px]"
+            className="pointer-events-none absolute -bottom-12 right-5 w-[180px] rotate-[8deg] rounded-[28px] border-[6px] border-slate-900 bg-slate-50 p-2.5 sm:top-5 sm:bottom-auto sm:right-6 sm:w-[200px]"
           >
-            <div className="mx-auto mb-4 h-4 w-20 rounded-full bg-slate-900" />
-            <p className="mb-3 text-lg font-bold text-[#2D3199]">
+            <div className="mx-auto mb-2.5 h-3 w-16 rounded-full bg-slate-900" />
+            <p className="mb-2 text-base font-bold text-[#2D3199]">
               raudah<span className="text-[#FF4E00]">.</span>
             </p>
             <img
               src={aircraft}
               alt=""
-              className="h-24 w-full rounded-xl object-cover"
+              className="h-20 w-full rounded-lg object-cover"
             />
-            <p className="mb-3 mt-4 text-base font-bold text-slate-900">
+            <p className="mb-2 mt-2.5 text-sm font-bold text-slate-900">
               Where to next?
             </p>
             {(
@@ -61,16 +61,16 @@ export default function AppSection() {
               return (
                 <div
                   key={String(label)}
-                  className="mb-2 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-xs font-semibold text-slate-700"
+                  className="mb-1.5 flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
                 >
-                  <PreviewIcon size={16} className="text-[#2D3199]" />
+                  <PreviewIcon size={14} className="text-[#2D3199]" />
                   {String(label)}
                 </div>
               );
             })}
           </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-3.5 sm:grid-cols-2">
           {[
             {
               title: "Fly your way",
@@ -97,20 +97,26 @@ export default function AppSection() {
             <Link
               key={item.href}
               href={item.href}
-              className={`group rounded-2xl bg-[#F8FAFC] p-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${index === 0 ? "sm:col-span-2" : ""}`}
+              className={`group flex flex-col justify-between rounded-2xl bg-[#F8FAFC] p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${index === 0 ? "sm:col-span-2" : ""}`}
             >
-              <item.icon
-                size={28}
-                className="mb-6 text-[#2D3199]"
-                aria-hidden="true"
-              />
-              <h3 className="text-xl font-bold text-slate-900">{item.title}</h3>
-              <p className="mt-3 text-sm leading-relaxed text-slate-600">
-                {item.text}
-              </p>
-              <p className="mt-5 flex items-center gap-2 text-sm font-semibold text-[#2D3199]">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <item.icon
+                    size={20}
+                    className="shrink-0 text-[#2D3199]"
+                    aria-hidden="true"
+                  />
+                  <h3 className="text-lg font-bold text-slate-900">
+                    {item.title}
+                  </h3>
+                </div>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  {item.text}
+                </p>
+              </div>
+              <p className="mt-3 flex items-center gap-1.5 text-sm font-semibold text-[#2D3199]">
                 {item.cta}
-                <ArrowRight size={16} aria-hidden="true" />
+                <ArrowRight size={15} aria-hidden="true" />
               </p>
             </Link>
           ))}
