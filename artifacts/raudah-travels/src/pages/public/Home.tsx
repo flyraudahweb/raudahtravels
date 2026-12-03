@@ -13,13 +13,8 @@ import {
   MessageCircle,
   ArrowRight,
   Plane,
-  Building2,
-  BookOpen,
-  ShieldCheck,
-  FileCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import consultancyImg from "@/assets/images/consultancy.png";
 import heroAircraftImg from "@/assets/images/hero-aircraft.jpg";
 import PackageCard from "@/components/packages/PackageCard";
 import AppSection from "@/components/home/AppSection";
@@ -332,88 +327,6 @@ export default function Home() {
           </div>
         </section>
         <AppSection />
-
-        {/* ── WHY CHOOSE US ── */}
-        <section className="py-16 md:py-24 bg-white overflow-hidden">
-          <div className="container mx-auto px-4 md:px-6">
-            <div className="text-center mb-16">
-              <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">
-                Our Promise
-              </p>
-              <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-4">
-                Why Choose Raudah Travels?
-              </h2>
-              <div className="flex items-center justify-center gap-3">
-                <div className="h-px w-12 bg-[#2D3199]/20" />
-                <div className="h-1 w-8 rounded-full bg-[#2D3199]" />
-                <div className="h-px w-12 bg-[#2D3199]/20" />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
-              <div className="space-y-6">
-                {[
-                  {
-                    title: "Premium Accommodations",
-                    desc: "Carefully selected hotels within walking distance of the Haramain in Mecca and Medina.",
-                    color: "#EEF0FF",
-                    icon: Building2,
-                  },
-                  {
-                    title: "Expert Scholars On-Trip",
-                    desc: "Accompanied by knowledgeable scholars who guide you through every ritual and supplication.",
-                    color: "#FFF4F1",
-                    icon: BookOpen,
-                  },
-                  {
-                    title: "Transparent, Fair Pricing",
-                    desc: "No hidden fees. Clear payment plans and flexible deposit options for every budget.",
-                    color: "#F0FDF4",
-                    icon: ShieldCheck,
-                  },
-                  {
-                    title: "End-to-End Visa Support",
-                    desc: "We handle all Nigerian Consulate and Saudi Embassy documentation from start to finish.",
-                    color: "#EFF6FF",
-                    icon: FileCheck,
-                  },
-                ].map((val, i) => (
-                  <div
-                    key={i}
-                    className="flex gap-4 p-5 rounded-xl bg-[#F8FAFC]"
-                  >
-                    <div
-                      className="w-12 h-12 rounded-xl flex items-center justify-center text-2xl shrink-0"
-                      style={{ background: val.color }}
-                    >
-                      <val.icon
-                        className="h-6 w-6 text-[#2D3199]"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    <div>
-                      <h4 className="text-base font-bold text-[#0F172A] mb-1">
-                        {val.title}
-                      </h4>
-                      <p className="text-[#64748B] text-sm leading-relaxed">
-                        {val.desc}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="relative">
-                <div className="aspect-[4/5] rounded-3xl overflow-hidden border border-[#EEF0FF] relative z-10">
-                  <img
-                    src={consultancyImg}
-                    alt="Raudah Travel Consultancy"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="absolute -bottom-8 -left-8 w-64 h-64 bg-[#2D3199]/10 rounded-full blur-3xl -z-10" />
-              </div>
-            </div>
-          </div>
-        </section>
 
         {/* ── TESTIMONIALS ── */}
         <section
