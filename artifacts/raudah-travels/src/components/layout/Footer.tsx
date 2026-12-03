@@ -70,6 +70,9 @@ export function Footer() {
   const emailAddr = ci.email  || DEF_CONTACT.email;
   const address = ci.address  || DEF_CONTACT.address;
 
+  const primaryPhoneHref = phone.split(",")[0].replace(/[^\d+]/g, "") || phone.replace(/\s/g, "");
+  const primaryWhatsappHref = whatsapp.split(",")[0].replace(/\D/g, "") || whatsapp.replace(/\D/g, "");
+
   const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] || "#" }));
 
   return (
@@ -89,184 +92,182 @@ export function Footer() {
       <div className="relative h-1 w-full"
         style={{ background: "linear-gradient(90deg, transparent 0%, #FF3B00 30%, #FF6B00 70%, transparent 100%)" }} />
 
-      {/* Main content */}
-      <div className="relative container mx-auto px-4 md:px-8 pt-16 pb-10">
+      {/* Main content (aligned to booking card / navbar max-w-7xl container) */}
+      <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8 pt-12 pb-8">
 
-        {/* Top row */}
-        <div className="flex flex-col lg:flex-row gap-12 lg:gap-16 pb-14 border-b border-white/8">
+        {/* Top row — 5 balanced columns */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.05fr_1.45fr_0.75fr_0.75fr_1.05fr] gap-8 pb-10 border-b border-white/8 items-start">
 
           {/* Brand column */}
-          <div className="lg:w-80 shrink-0">
-            <Link href="/" className="inline-flex items-center mb-6 group">
+          <div>
+            <Link href="/" className="inline-flex items-center mb-4 group">
               <img
                 src="/logo.png"
                 alt="Raudah Travels & Tours"
-                className="h-12 w-auto object-contain"
+                className="h-11 w-auto object-contain"
                 style={{ filter: "brightness(0) invert(1)" }}
               />
             </Link>
 
-            <p className="text-white/55 text-sm leading-relaxed mb-6 max-w-xs">
+            <p className="text-white/55 text-xs sm:text-sm leading-relaxed max-w-xs">
               Nigeria's most trusted Hajj &amp; Umrah operator. NAHCON licensed, serving pilgrims
               nationwide with premium, spiritually enriching journeys since 2009.
             </p>
+          </div>
 
-            {/* Dynamic contact details */}
-            <div className="space-y-3">
-              <a href={`tel:${phone.replace(/\s/g, "")}`}
-                className="flex items-center gap-3 text-white/55 hover:text-white text-sm font-medium transition-colors group">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
-                  <Phone className="w-3.5 h-3.5 text-[#FF3B00]" />
+          {/* Dedicated Contact Numbers & Offices column */}
+          <div className="min-w-0">
+            <h3 className="text-white font-black text-sm uppercase tracking-widest mb-4 flex items-center gap-2">
+              <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
+              Contact &amp; Offices
+            </h3>
+            <div className="space-y-2.5 text-xs text-white/60 leading-snug">
+              <a href={`tel:${primaryPhoneHref}`}
+                className="flex items-start gap-2.5 hover:text-white transition-colors group">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
+                  <Phone className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                {phone}
+                <span className="pt-0.5 font-medium break-words">{phone}</span>
               </a>
-              <a href={`https://wa.me/${whatsapp}`} target="_blank" rel="noopener noreferrer"
-                className="flex items-center gap-3 text-white/55 hover:text-white text-sm font-medium transition-colors group">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#25D366]/20 transition-colors">
-                  <SiWhatsapp className="w-3.5 h-3.5 text-[#25D366]" />
+              <a href={`https://wa.me/${primaryWhatsappHref}`} target="_blank" rel="noopener noreferrer"
+                className="flex items-start gap-2.5 hover:text-white transition-colors group">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#25D366]/20 transition-colors">
+                  <SiWhatsapp className="w-3 h-3 text-[#25D366]" />
                 </span>
-                WhatsApp: +{whatsapp}
+                <span className="pt-0.5 font-medium break-words">WhatsApp: +{whatsapp}</span>
               </a>
               <a href={`mailto:${emailAddr}`}
-                className="flex items-center gap-3 text-white/55 hover:text-white text-sm font-medium transition-colors group">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
-                  <Mail className="w-3.5 h-3.5 text-[#FF3B00]" />
+                className="flex items-start gap-2.5 hover:text-white transition-colors group">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
+                  <Mail className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                {emailAddr}
+                <span className="pt-0.5 font-medium break-all">{emailAddr}</span>
               </a>
-              <div className="flex items-start gap-3 text-white/55 text-sm">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#FF3B00]" />
+              <div className="flex items-start gap-2.5 pt-0.5">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
+                  <MapPin className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                <div>
-                  <p className="text-white font-bold mb-0.5">Head Office</p>
+                <div className="min-w-0">
+                  <p className="text-white font-bold">Head Office</p>
                   <p>{address}</p>
                 </div>
               </div>
-
-              {/* Abuja Office */}
-              <div className="flex items-start gap-3 text-white/55 text-sm">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#FF3B00]" />
+              <div className="flex items-start gap-2.5">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
+                  <MapPin className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                <div>
-                  <p className="text-white font-bold mb-0.5">Abuja Office</p>
+                <div className="min-w-0">
+                  <p className="text-white font-bold">Abuja Office</p>
                   <p>City scape/Shariff plaza block A no 208A first floor, Alexandria crescent wuse 2, Abuja</p>
-                  <p className="text-xs mt-1">Tel: 08039789940 | WhatsApp: +2348035378973</p>
+                  <p className="text-[11px] text-white/50 mt-0.5">Tel: 08039789940 | WhatsApp: +2348035378973</p>
                 </div>
               </div>
-
-              {/* Niger Republic Office */}
-              <div className="flex items-start gap-3 text-white/55 text-sm">
-                <span className="w-8 h-8 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#FF3B00]" />
+              <div className="flex items-start gap-2.5">
+                <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 mt-0.5">
+                  <MapPin className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                <div>
-                  <p className="text-white font-bold mb-0.5">Niger Republic Office</p>
+                <div className="min-w-0">
+                  <p className="text-white font-bold">Niger Republic Office</p>
                   <p>Adresse: Any koira Niamey-Niger</p>
-                  <p className="text-xs mt-1">E-mail: Raudahniger@gmail.com</p>
-                  <p className="text-xs mt-0.5">Tel: +227 90-59-28-28 | 80-31-11-42 | 98-39-79-79</p>
+                  <p className="text-[11px] text-white/50 mt-0.5">E-mail: Raudahniger@gmail.com</p>
+                  <p className="text-[11px] text-white/50">Tel: +227 90-59-28-28 | 80-31-11-42 | 98-39-79-79</p>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Links + Newsletter */}
-          <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-10">
+          {/* Quick Links */}
+          <div>
+            <h3 className="text-white font-black text-sm uppercase tracking-widest mb-4 flex items-center gap-2">
+              <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
+              Packages
+            </h3>
+            <ul className="space-y-2.5">
+              {QUICK_LINKS.map((link) => (
+                <li key={link.href}>
+                  <Link href={link.href}
+                    className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
+                    <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
+                      <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
+                    </span>
+                    {link.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
 
-            {/* Quick Links */}
-            <div>
-              <h3 className="text-white font-black text-sm uppercase tracking-widest mb-5 flex items-center gap-2">
-                <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
-                Packages
-              </h3>
-              <ul className="space-y-2.5">
-                {QUICK_LINKS.map((link) => (
-                  <li key={link.href}>
-                    <Link href={link.href}
-                      className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
-                      <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
-                        <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
-                      </span>
-                      {link.label}
-                    </Link>
-                  </li>
+          {/* Support */}
+          <div>
+            <h3 className="text-white font-black text-sm uppercase tracking-widest mb-4 flex items-center gap-2">
+              <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
+              Support
+            </h3>
+            <ul className="space-y-2.5">
+              {SUPPORT_LINKS.map((link) => (
+                <li key={link.href}>
+                  <Link href={link.href}
+                    className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
+                    <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
+                      <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
+                    </span>
+                    {link.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Newsletter + Social */}
+          <div className="sm:col-span-2 lg:col-span-1">
+            <h3 className="text-white font-black text-sm uppercase tracking-widest mb-4 flex items-center gap-2">
+              <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
+              Stay Updated
+            </h3>
+            <p className="text-white/45 text-xs leading-relaxed mb-3.5">
+              Get early access to new packages, Hajj dates, and exclusive agent offers.
+            </p>
+            {subscribed ? (
+              <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-sm font-semibold">
+                <span className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-xs">✓</span>
+                You're subscribed!
+              </div>
+            ) : (
+              <form onSubmit={(e) => { e.preventDefault(); if (email) setSubscribed(true); }}
+                className="flex flex-col gap-2">
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="your@email.com"
+                  className="w-full px-4 py-2.5 rounded-xl bg-white/6 border border-white/10 text-white text-sm placeholder:text-white/25 focus:outline-none focus:border-[#FF3B00]/50 focus:bg-white/8 transition-all"
+                />
+                <button type="submit"
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#FF3B00] hover:bg-[#D63200] text-white text-sm font-bold rounded-xl transition-colors">
+                  Subscribe <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+
+            {/* Dynamic social icons */}
+            <div className="mt-5">
+              <p className="text-white/30 text-[10px] uppercase tracking-widest font-bold mb-2.5">Follow Us</p>
+              <div className="flex items-center gap-2">
+                {socials.map(({ icon: Icon, label, href, color }) => (
+                  <a key={label} href={href} aria-label={label}
+                    target={href !== "#" ? "_blank" : undefined}
+                    rel={href !== "#" ? "noopener noreferrer" : undefined}
+                    className={`w-9 h-9 rounded-xl bg-white/6 border border-white/8 flex items-center justify-center text-white/50 hover:text-white ${color} hover:border-transparent transition-all duration-200 hover:scale-110`}>
+                    <Icon className="w-3.5 h-3.5" />
+                  </a>
                 ))}
-              </ul>
-            </div>
-
-            {/* Support */}
-            <div>
-              <h3 className="text-white font-black text-sm uppercase tracking-widest mb-5 flex items-center gap-2">
-                <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
-                Support
-              </h3>
-              <ul className="space-y-2.5">
-                {SUPPORT_LINKS.map((link) => (
-                  <li key={link.href}>
-                    <Link href={link.href}
-                      className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
-                      <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
-                        <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
-                      </span>
-                      {link.label}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Newsletter + Social */}
-            <div>
-              <h3 className="text-white font-black text-sm uppercase tracking-widest mb-5 flex items-center gap-2">
-                <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
-                Stay Updated
-              </h3>
-              <p className="text-white/45 text-xs leading-relaxed mb-4">
-                Get early access to new packages, Hajj dates, and exclusive agent offers.
-              </p>
-              {subscribed ? (
-                <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-sm font-semibold">
-                  <span className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-xs">✓</span>
-                  You're subscribed!
-                </div>
-              ) : (
-                <form onSubmit={(e) => { e.preventDefault(); if (email) setSubscribed(true); }}
-                  className="flex flex-col gap-2">
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="your@email.com"
-                    className="w-full px-4 py-2.5 rounded-xl bg-white/6 border border-white/10 text-white text-sm placeholder:text-white/25 focus:outline-none focus:border-[#FF3B00]/50 focus:bg-white/8 transition-all"
-                  />
-                  <button type="submit"
-                    className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#FF3B00] hover:bg-[#D63200] text-white text-sm font-bold rounded-xl transition-colors">
-                    Subscribe <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </form>
-              )}
-
-              {/* Dynamic social icons */}
-              <div className="mt-6">
-                <p className="text-white/30 text-[10px] uppercase tracking-widest font-bold mb-3">Follow Us</p>
-                <div className="flex items-center gap-2">
-                  {socials.map(({ icon: Icon, label, href, color }) => (
-                    <a key={label} href={href} aria-label={label}
-                      target={href !== "#" ? "_blank" : undefined}
-                      rel={href !== "#" ? "noopener noreferrer" : undefined}
-                      className={`w-9 h-9 rounded-xl bg-white/6 border border-white/8 flex items-center justify-center text-white/50 hover:text-white ${color} hover:border-transparent transition-all duration-200 hover:scale-110`}>
-                      <Icon className="w-3.5 h-3.5" />
-                    </a>
-                  ))}
-                </div>
               </div>
             </div>
           </div>
         </div>
 
         {/* Dynamic trust badges */}
-        <div className="flex flex-wrap items-center gap-3 py-8 border-b border-white/8">
+        <div className="flex flex-wrap items-center gap-3 py-6 border-b border-white/8">
           {badges.map((badge, i) => (
             <span key={i}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/8 text-white/45 text-xs font-semibold">
@@ -277,7 +278,7 @@ export function Footer() {
         </div>
 
         {/* Bottom bar */}
-        <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-7">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-6">
           <p className="text-white/30 text-xs">
             © {new Date().getFullYear()} Raudah Travels &amp; Tours Ltd. All rights reserved.
           </p>

@@ -328,10 +328,10 @@ export default function Home() {
 
         {/* ── TESTIMONIALS ── */}
         <section
-          className="relative py-28 overflow-hidden"
+          className="relative py-20 md:py-24 overflow-hidden"
           style={{ background: "#1C1F66" }}
         >
-          <div className="relative container mx-auto px-4 md:px-6">
+          <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8">
             {/* Header */}
             <div className="text-center mb-16 max-w-2xl mx-auto">
               <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-white/15 bg-white/8 text-white/70 text-xs font-bold uppercase tracking-widest mb-5">
