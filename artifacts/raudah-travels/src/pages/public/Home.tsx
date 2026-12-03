@@ -120,7 +120,7 @@ export default function Home() {
         <div>
           <section
             aria-labelledby="home-hero-heading"
-            className="relative isolate bg-[#1C1F66] bg-gradient-to-br from-[#1C1F66] via-[#2D3199] to-[#1C1F66] pb-24 pt-28 text-white md:pb-36 md:pt-32"
+            className="relative isolate bg-[#1C1F66] bg-gradient-to-br from-[#1C1F66] via-[#2D3199] to-[#1C1F66] pb-24 pt-24 text-white md:pb-36 md:pt-32"
           >
             {showDesktopImagery && (slideshowEnabled || aircraftEnabled) && (
               <div

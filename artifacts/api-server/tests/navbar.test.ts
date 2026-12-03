@@ -51,9 +51,23 @@ describe("Public Navbar layout and default styling", () => {
     expect(header.className).toContain("border-[#DCE3F0]");
     expect(header.className).not.toContain("bg-transparent");
 
-    // Desktop top info bar removed
+    // Desktop & mobile top info bars removed
     expect(header.textContent).not.toContain("38°C");
     expect(header.textContent).not.toContain("Makkah");
+    expect(header.textContent).not.toContain("08036264607");
+    expect(header.textContent).not.toContain("08034803504");
+  });
+
+  it("shows both phone numbers inside the mobile sidebar drawer when opened", async () => {
+    await act(async () => root.render(h(Navbar)));
+    const menuBtn = container.querySelector('[data-testid="button-mobile-menu"]') as HTMLButtonElement;
+    expect(menuBtn).not.toBeNull();
+    await act(async () => menuBtn.click());
+
+    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelector('a[href="tel:08036264607"]')?.textContent).toContain("08036264607");
+    expect(dialog.querySelector('a[href="tel:08034803504"]')?.textContent).toContain("08034803504");
   });
 
   it("aligns the main nav row using the same max-w-7xl px-4 md:px-8 container as the booking card", async () => {

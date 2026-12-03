@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { Link, useRoute } from "wouter";
 import { useUser, UserButton } from "@clerk/react";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useGetProfile, getGetProfileQueryKey } from "@workspace/api-client-react";
 import { Menu, Globe, Thermometer, MapPin, ChevronRight, Phone } from "lucide-react";
-import { MobileContactBar } from "./MobileContactBar";
 
 const NAV_LINKS = [
   { href: "/", label: "Home", exact: true },
@@ -50,8 +49,6 @@ export function Navbar() {
 
   return (
     <header className="fixed top-0 left-0 right-0 z-50 w-full bg-white/95 backdrop-blur-xl shadow-[0_1px_32px_rgba(45,49,153,0.08)] border-b border-[#DCE3F0]">
-      <MobileContactBar />
-
       {/* ── Main nav row (aligned with homepage hero & booking card max-w-7xl container) ── */}
       <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between px-4 md:px-8">
         {/* Logo */}
@@ -123,9 +120,11 @@ export function Navbar() {
             </SheetTrigger>
             <SheetContent
               side="left"
+              aria-describedby={undefined}
               className="w-72 p-0 border-0"
               style={{ background: "linear-gradient(180deg, #12145C 0%, #1C1F66 100%)" }}
             >
+              <SheetTitle className="sr-only">Navigation menu</SheetTitle>
               <MobileDrawer
                 navLinks={NAV_LINKS}
                 isLoaded={isLoaded}
@@ -155,9 +154,9 @@ function MobileDrawer({
   onClose: () => void;
 }) {
   return (
-    <div className="flex flex-col h-full px-6 pt-8 pb-10">
+    <div className="flex flex-col h-full overflow-y-auto px-6 pt-6 pb-8">
       {/* Logo */}
-      <div className="flex items-center gap-3 mb-10">
+      <div className="flex items-center gap-3 mb-6">
         <img
           src="/logo.png"
           alt="Raudah Travels & Tours"
@@ -211,7 +210,8 @@ function MobileDrawer({
       )}
 
       {/* Contact phone strip */}
-      <div className="mt-6 px-4 py-3 rounded-2xl bg-white/5 border border-white/8 flex flex-col gap-2 text-xs text-white/70">
+      <div className="mt-6 px-4 py-3 rounded-2xl bg-white/8 border border-white/10 flex flex-col gap-2 text-xs text-white/85">
+        <span className="text-[10px] font-bold uppercase tracking-widest text-white/50">Call Us</span>
         <a href="tel:08036264607" className="flex items-center gap-2 hover:text-white transition-colors">
           <Phone className="w-3.5 h-3.5 text-[#FF3B00] shrink-0" />
           <span>08036264607</span>
