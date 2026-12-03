@@ -2,14 +2,12 @@ import { useState, useEffect } from "react";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { Link } from "wouter";
-import { Button } from "@/components/ui/button";
 import {
   useListPackages,
   getListPackagesQueryKey,
 } from "@workspace/api-client-react";
 import {
   Star,
-  Phone,
   MessageCircle,
   ArrowRight,
   Plane,
@@ -456,41 +454,6 @@ export default function Home() {
                   </div>
                 </div>
               ))}
-            </div>
-          </div>
-        </section>
-
-        {/* ── CTA BANNER ── */}
-        <section className="py-20" style={{ background: "#2D3199" }}>
-          <div className="container mx-auto px-4 md:px-6 text-center max-w-3xl">
-            <h2 className="text-3xl md:text-4xl font-black text-white mb-4">
-              Begin Your Sacred Journey Today
-            </h2>
-            <p className="text-white/75 text-lg mb-10 leading-relaxed">
-              Spaces are limited for each season. Reserve your package now and
-              let our team handle every detail — from visa to hotel to ziyarah.
-            </p>
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <Button
-                size="lg"
-                asChild
-                className="bg-[#FF3B00] hover:bg-[#D63200] text-white font-bold text-lg px-8 py-6 w-full sm:w-auto rounded-lg transition-colors"
-              >
-                <Link href="/packages">Book a Package</Link>
-              </Button>
-              <Button
-                size="lg"
-                variant="outline"
-                asChild
-                className="border-white/30 text-white bg-transparent hover:bg-white/10 hover:text-white font-semibold text-lg px-8 py-6 w-full sm:w-auto rounded-full"
-              >
-                <a
-                  href="tel:+2348012345678"
-                  className="flex items-center gap-2"
-                >
-                  <Phone className="w-5 h-5" /> Call Us Now
-                </a>
-              </Button>
             </div>
           </div>
         </section>

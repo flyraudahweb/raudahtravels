@@ -325,6 +325,7 @@ it("uses the simpler homepage copy and preserves desktop imagery controls", asyn
   expect(container.querySelector('a[href="/app"]')).toBeNull();
   expect(container.textContent).toContain("Raudah App coming soon");
   expect(container.textContent).not.toContain("Why Choose Raudah Travels?");
+  expect(container.textContent).not.toContain("Begin Your Sacred Journey Today");
   expect(
     container.querySelectorAll('[data-testid="home-hero-images"] img'),
   ).toHaveLength(5);
