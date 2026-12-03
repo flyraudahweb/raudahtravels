@@ -119,10 +119,10 @@ export default function Contact() {
         <div className="absolute inset-0 pointer-events-none"
           style={{ background: "linear-gradient(135deg, rgba(13,15,78,0.90) 0%, rgba(45,49,153,0.65) 100%)" }} />
 
-        <Navbar transparent />
+        <Navbar />
 
         <div className="relative z-10 flex-1 flex items-center justify-center">
-          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-2xl md:px-8 md:pt-20">
+          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-2xl md:px-8 md:pt-24">
             <span className="inline-flex items-center gap-2 py-1.5 px-4 rounded-full bg-white/10 backdrop-blur border border-white/20 text-white/90 text-xs font-semibold mb-6">
               <span className="w-2 h-2 rounded-full bg-[#FF3B00] inline-block" />
               We're Here to Help
