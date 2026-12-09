@@ -166,6 +166,7 @@ import {
   getTravelportHotelRates,
   readTravelportHotelQuote,
   searchTravelportHotels,
+  verifyTravelportHotelBookingOffer,
   verifyTravelportHotelQuote,
 } from "../services/ota/travelportHotels";
 
@@ -1513,6 +1514,16 @@ router.post(
             409,
             undefined,
             "flight_fare_changed",
+          );
+      } else if (travelport && row.kind === "hotel") {
+        const fresh = await verifyTravelportHotelBookingOffer(c, row);
+        if (
+          !sameSupplierAmount(fresh.amount, row.supplierAmount) ||
+          fresh.currency !== row.supplierCurrency
+        )
+          throw new OtaError(
+            "Supplier pricing has changed. Please start a new search before paying.",
+            409,
           );
       } else if (nuitee) {
         await verifyNuiteePrebook(c, row);

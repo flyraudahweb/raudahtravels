@@ -209,7 +209,12 @@ export function customerBooking(row: OtaBooking) {
       : row.supplier === "nuitee"
         ? { offer: publicNuiteeOffer(row.offer), providerOfferId: null }
         : row.supplier === "travelport"
-          ? { offer: publicTravelportOffer(row.offer), providerOfferId: null }
+          ? {
+              offer: (({ travelportHotel: _hidden, ...rest }) => rest)(
+                publicTravelportOffer(row.offer) as Record<string, unknown>,
+              ),
+              providerOfferId: null,
+            }
           : {}),
     contact,
     travellers,

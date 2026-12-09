@@ -692,6 +692,68 @@ export async function createTravelportHotelQuote(
   return buildQuoteOutput(config, checkout, token);
 }
 
+// Re-prices a saved checkout just before payment so a stale or changed hotel
+// rate is never charged. Returns the fresh supplier total.
+export async function verifyTravelportHotelBookingOffer(
+  config: OtaConfig,
+  row: { mode: string; offer: unknown; providerOfferId: string },
+) {
+  const mode: TravelportMode = row.mode === "live" ? "live" : "test";
+  const tp = (row.offer as any)?.travelportHotel || {};
+  const catalogOfferingId = clean(
+    tp.catalogOfferingId || row.providerOfferId,
+    240,
+  );
+  if (!catalogOfferingId)
+    throw new OtaError(
+      "This hotel offer is no longer available. Search again before paying.",
+      409,
+    );
+  let payload: any;
+  try {
+    payload = await travelportRequest(
+      config,
+      mode,
+      "/hotel/rules/offershospitality/buildfromcatalogoffering",
+      {
+        method: "POST",
+        versionHeaders: "both",
+        timeout: 25_000,
+        body: {
+          OfferQueryBuildFromCatalogOffering: {
+            "@type": "OfferQueryBuildFromCatalogOffering",
+            BuildFromCatalogOfferingHospitality: {
+              "@type": "BuildFromCatalogOfferingHospitality",
+              CatalogOfferingIdentifier: {
+                value: catalogOfferingId,
+                authority: clean(tp.catalogAuthority, 32) || "TVPT",
+              },
+            },
+          },
+        },
+      },
+    );
+  } catch (error) {
+    if (error instanceof OtaError && error.status >= 500)
+      throw new OtaError(
+        "This hotel offer is no longer available. Search again before paying.",
+        409,
+      );
+    throw error;
+  }
+  const priceDetail = payload?.OfferHospitalityResponse?.Offer?.Price;
+  const cost = money(
+    priceDetail?.TotalPrice ?? priceDetail?.Base,
+    priceDetail?.CurrencyCode?.value,
+  );
+  if (!cost)
+    throw new OtaError(
+      "This hotel offer is no longer available. Search again before paying.",
+      409,
+    );
+  return cost;
+}
+
 export async function readTravelportHotelQuote(
   config: OtaConfig,
   quoteToken: string,
