@@ -22,6 +22,9 @@ type SupplierSettings = {
   nuiteeLiveTokenSet: boolean;
   travelportFlightsEnabled: boolean;
   travelportSalesEnabled: boolean;
+  travelportHotelsEnabled?: boolean;
+  travelportHotelSalesEnabled?: boolean;
+  travelportHotelMarkupPercent?: number;
   travelportMode: "test" | "live";
   travelportMarkupPercent: number;
   travelportContentSources: ("GDS" | "NDC")[];
@@ -480,6 +483,7 @@ export default function FlightSupplierSettings({
                     travelportMode: event.target
                       .value as SupplierSettings["travelportMode"],
                     travelportSalesEnabled: false,
+                    travelportHotelSalesEnabled: false,
                   });
                 }}
               >

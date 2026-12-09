@@ -43,6 +43,8 @@ import {
   nuiteeHotelCheckoutReady,
   nuiteeFlightCheckoutReady,
   travelportFlightCheckoutReady,
+  travelportHotelSearchReady,
+  travelportHotelCheckoutReady,
 } from "../services/ota/config";
 import {
   duffelRequest,
@@ -155,6 +157,17 @@ import {
   prepareTravelportCheckout,
   verifyTravelportOffer,
 } from "../services/ota/travelport";
+import {
+  TRAVELPORT_HOTEL_QUOTE_PREFIX,
+  TRAVELPORT_HOTEL_RATE_PREFIX,
+  TRAVELPORT_HOTEL_SEARCH_PREFIX,
+  checkTravelportHotelsConnection,
+  createTravelportHotelQuote,
+  getTravelportHotelRates,
+  readTravelportHotelQuote,
+  searchTravelportHotels,
+  verifyTravelportHotelQuote,
+} from "../services/ota/travelportHotels";
 
 // The existing mobile v1 contract exposes one supplier environment. Keep
 // mixed-mode hotel inventory on the web until the mobile contract models it.
@@ -533,11 +546,14 @@ router.get(
       flightsEnabled: flightSearchReady(c),
       multiCityFlightSearchEnabled: multiCityFlightSearchReady(c),
       hotelsEnabled:
-        c.hotelsEnabled || (webHotelChannel(req) && nuiteeHotelSearchReady(c)),
+        c.hotelsEnabled ||
+        (webHotelChannel(req) &&
+          (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c))),
       ...(webHotelChannel(req)
         ? {
             nuiteeCheckoutEnabled: nuiteeHotelCheckoutReady(c),
             nuiteeMode: c.nuiteeMode,
+            travelportHotelCheckoutEnabled: travelportHotelCheckoutReady(c),
           }
         : {}),
       salesEnabled: c.salesEnabled,
@@ -693,8 +709,38 @@ router.post(
         "Choose 1–99 nights, a check-in within 330 days, and at least one adult per room",
       );
     const c = await getOtaConfig();
-    if (webHotelChannel(req) && nuiteeHotelSearchReady(c)) {
-      res.json({ results: await searchNuiteeHotels(c, input) });
+    if (
+      webHotelChannel(req) &&
+      (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c))
+    ) {
+      const tasks: Promise<any[]>[] = [];
+      if (nuiteeHotelSearchReady(c)) tasks.push(searchNuiteeHotels(c, input));
+      if (travelportHotelSearchReady(c))
+        tasks.push(searchTravelportHotels(c, input));
+      const settled = await Promise.allSettled(tasks);
+      const fulfilled = settled.filter(
+        (item): item is PromiseFulfilledResult<any[]> =>
+          item.status === "fulfilled",
+      );
+      if (!fulfilled.length) {
+        const firstError = settled.find(
+          (item): item is PromiseRejectedResult => item.status === "rejected",
+        )?.reason;
+        throw firstError instanceof OtaError
+          ? firstError
+          : new OtaError(
+              "Hotel availability could not be checked right now. Please try again.",
+              502,
+            );
+      }
+      const results = fulfilled
+        .flatMap((item) => item.value)
+        .sort(
+          (a, b) =>
+            (a?.pricing?.totalKobo ?? Number.MAX_SAFE_INTEGER) -
+            (b?.pricing?.totalKobo ?? Number.MAX_SAFE_INTEGER),
+        );
+      res.json({ results });
       return;
     }
     if (!c.hotelsEnabled)
@@ -746,6 +792,13 @@ router.post(
       res.json({ result: await getNuiteeRates(c, resultId) });
       return;
     }
+    if (
+      webHotelChannel(req) &&
+      resultId.startsWith(TRAVELPORT_HOTEL_SEARCH_PREFIX)
+    ) {
+      res.json({ result: await getTravelportHotelRates(c, resultId) });
+      return;
+    }
     if (!c.hotelsEnabled)
       throw new OtaError("Hotel search is not enabled", 503);
     const result = await duffelRequest(
@@ -775,6 +828,13 @@ router.post(
       res.json(await createNuiteeQuote(c, input.rateId, userId));
       return;
     }
+    if (
+      webHotelChannel(req) &&
+      input.rateId.startsWith(TRAVELPORT_HOTEL_RATE_PREFIX)
+    ) {
+      res.json(await createTravelportHotelQuote(c, input.rateId, userId));
+      return;
+    }
     if (!c.hotelsEnabled)
       throw new OtaError("Hotel search is not enabled", 503);
     const quote = await duffelRequest(c, "/stays/quotes", "POST", {
@@ -796,6 +856,18 @@ router.get(
     const quoteId = String(req.params.id);
     if (webHotelChannel(req) && quoteId.startsWith("nqt_")) {
       const { quote, pricing } = await readNuiteeQuote(c, quoteId, userId);
+      res.json({ quote, pricing });
+      return;
+    }
+    if (
+      webHotelChannel(req) &&
+      quoteId.startsWith(TRAVELPORT_HOTEL_QUOTE_PREFIX)
+    ) {
+      const { quote, pricing } = await readTravelportHotelQuote(
+        c,
+        quoteId,
+        userId,
+      );
       res.json({ quote, pricing });
       return;
     }
@@ -849,6 +921,10 @@ router.post(
     const travelport =
       input.kind === "flight" &&
       input.offerId.startsWith(TRAVELPORT_FLIGHT_PREFIX);
+    const travelportHotel =
+      input.kind === "hotel" &&
+      webHotelChannel(req) &&
+      input.offerId.startsWith(TRAVELPORT_HOTEL_QUOTE_PREFIX);
     if (input.refreshFlightFare && (!nFlight || !webHotelChannel(req)))
       throw new OtaError("This fare cannot be refreshed here.", 409);
     if (input.editBookingId && !nuitee && !nFlight)
@@ -858,14 +934,16 @@ router.post(
         ? !nuiteeFlightCheckoutReady(c)
         : travelport
           ? !travelportFlightCheckoutReady(c)
-          : nuitee
-            ? !nuiteeHotelCheckoutReady(c)
-            : domestic
-              ? !bilalFlightCheckoutReady(c)
-              : !c.salesEnabled ||
-                !(input.kind === "flight"
-                  ? c.flightsEnabled && c.primaryFlightsEnabled
-                  : c.hotelsEnabled)
+          : travelportHotel
+            ? !travelportHotelCheckoutReady(c)
+            : nuitee
+              ? !nuiteeHotelCheckoutReady(c)
+              : domestic
+                ? !bilalFlightCheckoutReady(c)
+                : !c.salesEnabled ||
+                  !(input.kind === "flight"
+                    ? c.flightsEnabled && c.primaryFlightsEnabled
+                    : c.hotelsEnabled)
     )
       throw new OtaError(
         "Online booking is not enabled. Please contact support.",
@@ -873,7 +951,7 @@ router.post(
       );
     const mode = nFlight
       ? c.nuiteeFlightMode
-      : travelport
+      : travelport || travelportHotel
         ? c.travelportMode
         : nuitee
           ? c.nuiteeMode
@@ -883,7 +961,7 @@ router.post(
     const supplier =
       nFlight || nuitee
         ? "nuitee"
-        : travelport
+        : travelport || travelportHotel
           ? "travelport"
           : domestic
             ? "bilalsadasub"
@@ -904,15 +982,20 @@ router.post(
     const travelportCheckout = travelport
       ? await prepareTravelportCheckout(c, input.offerId)
       : null;
+    const travelportHotelCheckout = travelportHotel
+      ? await verifyTravelportHotelQuote(c, input.offerId, userId)
+      : null;
     let offerId =
       nFlightQuote?.selection.offerId ??
       travelportCheckout?.sourceOfferId ??
+      travelportHotelCheckout?.providerOfferId ??
       nuiteeCheckout?.checkout.prebookId ??
       domesticCheckout?.quote.fare.supplierId ??
       id(input.offerId, input.kind === "flight" ? "off" : "quo");
     const offer =
       nFlightQuote?.offer ??
       travelportCheckout?.offer ??
+      travelportHotelCheckout?.quote ??
       nuiteeCheckout?.quote ??
       domesticCheckout?.offer ??
       (await duffelRequest(
@@ -997,11 +1080,12 @@ router.post(
       travellers = z.array(guestSchema).parse(input.travellers);
       if (travellers.length !== offer.guests?.length)
         throw new OtaError("Provide details for every guest in the quote");
-      if (!nuitee) assertHotelQuote(offer);
+      if (!nuitee && !travelportHotel) assertHotelQuote(offer);
     }
     const pricing =
       nFlightQuote?.pricing ??
       travelportCheckout?.pricing ??
+      travelportHotelCheckout?.pricing ??
       nuiteeCheckout?.pricing ??
       domesticCheckout?.pricing ??
       price(c, input.kind, offer.total_amount, offer.total_currency);
@@ -1373,16 +1457,19 @@ router.post(
     const nuitee = row.supplier === "nuitee";
     const nFlight = nuitee && row.kind === "flight";
     const travelport = row.supplier === "travelport";
+    const travelportHotel = travelport && row.kind === "hotel";
     if (
       nFlight
         ? !nuiteeFlightCheckoutReady(c) || c.nuiteeFlightMode !== row.mode
-        : travelport
-          ? !travelportFlightCheckoutReady(c) || c.travelportMode !== row.mode
-          : nuitee
-            ? !nuiteeHotelCheckoutReady(c) || c.nuiteeMode !== row.mode
-            : domestic
-              ? !bilalFlightCheckoutReady(c) || bilalMode(c) !== row.mode
-              : !c.salesEnabled || c.mode !== row.mode
+        : travelportHotel
+          ? !travelportHotelCheckoutReady(c) || c.travelportMode !== row.mode
+          : travelport
+            ? !travelportFlightCheckoutReady(c) || c.travelportMode !== row.mode
+            : nuitee
+              ? !nuiteeHotelCheckoutReady(c) || c.nuiteeMode !== row.mode
+              : domestic
+                ? !bilalFlightCheckoutReady(c) || bilalMode(c) !== row.mode
+                : !c.salesEnabled || c.mode !== row.mode
     )
       throw new OtaError("Online payments are unavailable", 503);
     if (row.supplier === "duffel") requireLiveWebhook(c);
@@ -1395,6 +1482,7 @@ router.post(
       throw new OtaError("This offer has expired. Search again for current prices.", 409, undefined, "checkout_expired");
     if (
       !nuitee &&
+      !travelportHotel &&
       !(row.kind === "flight" ? c.flightsEnabled : c.hotelsEnabled)
     )
       throw new OtaError("This booking channel is currently unavailable", 503);
@@ -1404,7 +1492,7 @@ router.post(
     try {
       if (nFlight) {
         await verifyNuiteeFlightPrebook(c, row);
-      } else if (travelport) {
+      } else if (travelport && row.kind === "flight") {
         const offerToken = (
           row.offer as { _travelport?: { offerToken?: string } } | null
         )?._travelport?.offerToken;
@@ -2030,6 +2118,20 @@ router.post(
       .object({ mode: z.enum(["test", "live"]).optional() })
       .parse(req.body ?? {});
     const result = await checkTravelportConnection(
+      await getOtaConfig(),
+      parsed.mode,
+    );
+    res.json(result);
+  }),
+);
+router.post(
+  "/ota/admin/suppliers/travelport/hotels/check",
+  endpoint(async (req, res) => {
+    await identity(req, true);
+    const parsed = z
+      .object({ mode: z.enum(["test", "live"]).optional() })
+      .parse(req.body ?? {});
+    const result = await checkTravelportHotelsConnection(
       await getOtaConfig(),
       parsed.mode,
     );

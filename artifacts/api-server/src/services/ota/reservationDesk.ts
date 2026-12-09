@@ -6,6 +6,10 @@ import { OtaError, validateRefundPayment } from "./provider";
 import { getOtaConfig } from "./config";
 import { NUITEE_API, nuiteeRequest } from "./nuitee";
 import { cancelTravelportFlight, lookupTravelportFlight } from "./travelport";
+import {
+  cancelTravelportHotelBooking,
+  lookupTravelportHotelBooking,
+} from "./travelportHotels";
 import { providerTransactionId } from "../payments/paystackProof";
 
 export const deskQuery = z.object({
@@ -126,16 +130,23 @@ export async function deskCancellationQuote(row: OtaBooking) {
 }
 
 export async function deskTravelportStatus(row: OtaBooking) {
-  if (row.supplier !== "travelport" || row.kind !== "flight" || !row.providerBookingId)
+  if (row.supplier !== "travelport" || !row.providerBookingId)
     throw new OtaError("Travelport reservation status lookup is unavailable for this reservation.", 409);
-  const result = await lookupTravelportFlight(await getOtaConfig(), row);
+  const config = await getOtaConfig();
+  const result =
+    row.kind === "hotel"
+      ? await lookupTravelportHotelBooking(config, row)
+      : await lookupTravelportFlight(config, row);
   if (!result)
     throw new OtaError("Travelport did not return a reservation record.", 502);
   return result;
 }
 
 export async function deskCancelTravelportBooking(row: OtaBooking) {
-  if (row.supplier !== "travelport" || row.kind !== "flight" || row.status !== "confirmed" || !row.providerBookingId)
+  if (row.supplier !== "travelport" || row.status !== "confirmed" || !row.providerBookingId)
     throw new OtaError("Supplier cancellation is unavailable for this reservation.", 409);
-  return cancelTravelportFlight(await getOtaConfig(), row);
+  const config = await getOtaConfig();
+  return row.kind === "hotel"
+    ? cancelTravelportHotelBooking(config, row)
+    : cancelTravelportFlight(config, row);
 }

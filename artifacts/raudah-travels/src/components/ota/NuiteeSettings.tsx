@@ -108,6 +108,38 @@ export default function NuiteeSettings({
           );
         })}
       </div>
+      <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3 text-sm text-slate-700 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <strong className="text-[#1C1F66]">Hotels-only control:</strong>{" "}
+          N Hotels and N Flights are completely independent.{" "}
+          <span>
+            N Flights is currently{" "}
+            <strong
+              className={
+                settings.nuiteeFlightsEnabled
+                  ? "text-emerald-700"
+                  : "text-slate-600"
+              }
+            >
+              {settings.nuiteeFlightsEnabled ? "ON" : "OFF"}
+            </strong>
+            .
+          </span>
+        </div>
+        <button
+          type="button"
+          className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#2D3199] hover:border-indigo-400"
+          onClick={() =>
+            update({
+              nuiteeHotelsEnabled: true,
+              nuiteeFlightsEnabled: false,
+              nuiteeFlightSalesEnabled: false,
+            })
+          }
+        >
+          Use N for Hotels Only (Keep N Flights Off)
+        </button>
+      </div>
       <div className="flex flex-wrap items-center gap-5 text-sm font-semibold">
         <label className="flex items-center gap-2">
           <input

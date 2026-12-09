@@ -18,6 +18,11 @@ import {
   lookupTravelportFlight,
   publicTravelportOffer,
 } from "./travelport";
+import {
+  bookTravelportHotel,
+  lookupTravelportHotelBooking,
+  type TravelportHotelBookingResult,
+} from "./travelportHotels";
 import { refreshDomesticQuote } from "./flightSuppliers";
 import {
   domesticFareIncrease,
@@ -343,7 +348,15 @@ export async function fulfill(reference: string, expectedBookingId?: string) {
       return await saveNuiteeBooking(row, result, true);
     }
     if (row.supplier === "travelport") {
-      const result = await bookTravelportFlight(savedConfig, row);
+      const result =
+        row.kind === "hotel"
+          ? await bookTravelportHotel(
+              savedConfig,
+              row,
+              row.travellers as any,
+              row.contact as any,
+            )
+          : await bookTravelportFlight(savedConfig, row);
       return await saveTravelportBooking(row, result, true);
     }
     const contact = row.contact as any;
@@ -769,7 +782,8 @@ async function saveTravelportBooking(
   row: OtaBooking,
   result:
     | Awaited<ReturnType<typeof bookTravelportFlight>>
-    | NonNullable<Awaited<ReturnType<typeof lookupTravelportFlight>>>,
+    | NonNullable<Awaited<ReturnType<typeof lookupTravelportFlight>>>
+    | TravelportHotelBookingResult,
   completingPayment = false,
 ) {
   if (row.status === "cancelled" && result.status !== "cancelled") return row;
@@ -805,9 +819,11 @@ async function saveTravelportBooking(
       .map((d) => d.unique_identifier)
       .filter(Boolean),
   );
-  const newDocuments = (result.documents || []).some(
-    (d) => d.unique_identifier && !previousDocuments.has(d.unique_identifier),
-  );
+  const newDocuments = (
+    "documents" in result && Array.isArray(result.documents)
+      ? result.documents
+      : []
+  ).some((d) => d.unique_identifier && !previousDocuments.has(d.unique_identifier));
   if (
     !completingPayment &&
     !stateChanged &&
@@ -894,7 +910,10 @@ export async function refreshBooking(row: OtaBooking) {
   if (row.supplier === "travelport") {
     if (!row.paidAt || row.status === "refunded") return row;
     const config = await getOtaConfig();
-    const result = await lookupTravelportFlight(config, row);
+    const result =
+      row.kind === "hotel"
+        ? await lookupTravelportHotelBooking(config, row)
+        : await lookupTravelportFlight(config, row);
     return result ? saveTravelportBooking(row, result) : row;
   }
   if (row.supplier === "bilalsadasub") {

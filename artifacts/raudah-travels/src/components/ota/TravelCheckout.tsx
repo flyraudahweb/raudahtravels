@@ -132,13 +132,19 @@ export default function TravelCheckout({
   const domestic = kind === "flight" && offerId.startsWith("bilal_");
   const nuitee = kind === "hotel" && offerId.startsWith("nqt_");
   const nFlight = kind === "flight" && offerId.startsWith("nfa_");
+  const tpFlight = kind === "flight" && offerId.startsWith("tp_");
+  const tpHotel = kind === "hotel" && offerId.startsWith("tpq_");
   const salesEnabled = nFlight
     ? config?.nuiteeFlightCheckoutEnabled
-    : nuitee
-      ? config?.nuiteeCheckoutEnabled
-      : domestic
-        ? config?.bilalCheckoutEnabled
-        : config?.salesEnabled;
+    : tpFlight
+      ? config?.travelportFlightCheckoutEnabled
+      : tpHotel
+        ? config?.travelportHotelCheckoutEnabled
+        : nuitee
+          ? config?.nuiteeCheckoutEnabled
+          : domestic
+            ? config?.bilalCheckoutEnabled
+            : config?.salesEnabled;
   const lastTravelDate = (offer?.slices || [])
     .flatMap((slice: any) =>
       (slice.segments || []).map((segment: any) =>

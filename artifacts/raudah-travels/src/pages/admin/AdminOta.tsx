@@ -15,6 +15,7 @@ import ExchangeRates from "@/components/ota/ExchangeRates";
 import DuffelSettings from "@/components/ota/DuffelSettings";
 import FlightSupplierSettings from "@/components/ota/FlightSupplierSettings";
 import NuiteeSettings from "@/components/ota/NuiteeSettings";
+import TravelportHotelSettings from "@/components/ota/TravelportHotelSettings";
 import PricingPreview from "@/components/ota/PricingPreview";
 import TravelUpdates from "@/components/ota/TravelUpdates";
 import OtaOperationsSummary from "@/components/ota/OtaOperationsSummary";
@@ -32,6 +33,8 @@ const diagnosticLabels: Record<string, string> = {
   nuiteeCheckout: "N hotel checkout",
   travelportFlights: "Travelport flight search",
   travelportCheckout: "Travelport checkout",
+  travelportHotels: "Travelport hotel search",
+  travelportHotelCheckout: "Travelport hotel checkout",
 };
 
 export default function AdminOta() {
@@ -286,6 +289,7 @@ export default function AdminOta() {
                 ["ota-distribution", "Distribution"],
                 ["ota-flight-suppliers", "Flight suppliers"],
                 ["ota-nuitee", "N hotels"],
+                ["ota-travelport-hotels", "Travelport hotels"],
                 ["ota-duffel", "Api Provider & webhooks"],
                 ["ota-pricing", "Pricing"],
                 ["ota-support", "Support"],
@@ -379,6 +383,10 @@ export default function AdminOta() {
               update={(patch) => updateSettings({ ...settings, ...patch })}
             />
             <NuiteeSettings
+              settings={settings}
+              update={(patch) => updateSettings({ ...settings, ...patch })}
+            />
+            <TravelportHotelSettings
               settings={settings}
               update={(patch) => updateSettings({ ...settings, ...patch })}
             />

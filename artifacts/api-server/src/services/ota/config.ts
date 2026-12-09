@@ -65,6 +65,9 @@ export const configSchema = z
     nuiteeMarkupPercent: z.number().min(0).max(50).default(0),
     travelportFlightsEnabled: z.boolean().default(false),
     travelportSalesEnabled: z.boolean().default(false),
+    travelportHotelsEnabled: z.boolean().default(false),
+    travelportHotelSalesEnabled: z.boolean().default(false),
+    travelportHotelMarkupPercent: z.number().min(0).max(50).default(10),
     travelportMode: z.enum(["test", "live"]).default("test"),
     travelportMarkupPercent: z.number().min(0).max(50).default(10),
     travelportContentSources: z
@@ -233,6 +236,16 @@ export function travelportFlightCheckoutReady(c: OtaConfig): boolean {
     c.travelportSalesEnabled &&
     travelportFlightSearchReady(c)
   );
+}
+export function travelportHotelSearchReady(c: OtaConfig): boolean {
+  return (
+    c.travelportHotelsEnabled &&
+    !!travelportCredentialsForMode(c) &&
+    /^[a-f0-9]{64}$/i.test(process.env.SETTINGS_ENCRYPTION_KEY || "")
+  );
+}
+export function travelportHotelCheckoutReady(c: OtaConfig): boolean {
+  return c.travelportHotelSalesEnabled && travelportHotelSearchReady(c);
 }
 function crypt(value: string, decrypt = false) {
   if (decrypt) {
@@ -506,6 +519,24 @@ export async function saveOtaConfig(patch: unknown, actor: string) {
     )
       throw new OtaError(
         "Travelport flight sales require flight search, a support email and HTTPS APP_URL.",
+        400,
+      );
+    const { paystackKey } = await import("./booking");
+    await paystackKey(next.travelportMode, "travelport");
+  }
+  if (next.travelportHotelsEnabled && !travelportHotelSearchReady(next))
+    throw new OtaError(
+      "Travelport hotel search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
+      400,
+    );
+  if (next.travelportHotelSalesEnabled) {
+    if (
+      !travelportHotelCheckoutReady(next) ||
+      !next.supportEmail ||
+      !otaAppOrigin()
+    )
+      throw new OtaError(
+        "Travelport hotel sales require hotel search, a support email and HTTPS APP_URL.",
         400,
       );
     const { paystackKey } = await import("./booking");

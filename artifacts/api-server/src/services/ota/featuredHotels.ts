@@ -1,5 +1,10 @@
-import { nuiteeHotelSearchReady, type OtaConfig } from "./config";
+import {
+  nuiteeHotelSearchReady,
+  travelportHotelSearchReady,
+  type OtaConfig,
+} from "./config";
 import { searchNuiteeHotels } from "./nuitee";
+import { searchTravelportHotels } from "./travelportHotels";
 
 const cities = [
   { city: 0, latitude: 21.4225, longitude: 39.8262 },
@@ -11,35 +16,63 @@ type Availability = {
   destinations: { city: number; count: number | null }[];
 };
 let cache:
-  | { checkIn: string; expiresAt: number; result: Promise<Availability> }
+  | {
+      key: string;
+      checkIn: string;
+      expiresAt: number;
+      result: Promise<Availability>;
+    }
   | undefined;
 
 export function featuredHotelAvailability(config: OtaConfig) {
-  if (config.nuiteeMode !== "live" || !nuiteeHotelSearchReady(config))
-    return null;
+  const useNuitee =
+    config.nuiteeMode === "live" && nuiteeHotelSearchReady(config);
+  const useTravelport = travelportHotelSearchReady(config);
+  if (!useNuitee && !useTravelport) return null;
   const date = (days: number) =>
     new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
   const checkIn = date(14);
   const checkOut = date(16);
-  if (cache?.checkIn === checkIn && cache.expiresAt > Date.now())
+  const cacheKey = `${useNuitee ? "n" : ""}${useTravelport ? `tp:${config.travelportMode}` : ""}`;
+  if (
+    cache?.key === cacheKey &&
+    cache?.checkIn === checkIn &&
+    cache.expiresAt > Date.now()
+  )
     return cache.result;
 
   const pending = {
+    key: cacheKey,
     checkIn,
     expiresAt: Date.now() + 15 * 60000,
     result: Promise.allSettled(
       cities.map(async ({ city, latitude, longitude }) => {
-        const results = await searchNuiteeHotels(config, {
+        const searchInput = {
           latitude,
           longitude,
           checkIn,
           checkOut,
           rooms: 1,
           adults: 1,
-          childAges: [],
+          childAges: [] as number[],
           guestNationality: "NG",
-        });
-        return { city, count: results.length };
+        };
+        const settled = await Promise.allSettled([
+          ...(useNuitee ? [searchNuiteeHotels(config, searchInput)] : []),
+          ...(useTravelport
+            ? [searchTravelportHotels(config, searchInput)]
+            : []),
+        ]);
+        const fulfilled = settled.filter(
+          (item): item is PromiseFulfilledResult<any[]> =>
+            item.status === "fulfilled",
+        );
+        if (!fulfilled.length) throw new Error("unavailable");
+        const count = fulfilled.reduce(
+          (sum, item) => sum + item.value.length,
+          0,
+        );
+        return { city, count };
       }),
     ).then((results) => {
       if (results.some((result) => result.status === "rejected"))

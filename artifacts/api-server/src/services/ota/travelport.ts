@@ -185,7 +185,7 @@ function extractTravelportErrors(payload: any): string[] {
   return messages;
 }
 
-async function travelportRequest(
+export async function travelportRequest(
   config: OtaConfig,
   mode: TravelportMode,
   path: string,
