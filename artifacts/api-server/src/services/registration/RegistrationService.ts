@@ -6,6 +6,7 @@ import {
 } from "@workspace/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
+import { getSpecialRequestAddons, resolveSelectedSpecialRequests } from "../specialRequests";
 
 const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 
@@ -30,6 +31,7 @@ export interface CreateBookingInput {
   partner?: string; underCover?: string;
   phone?: string; email?: string; country?: string; city?: string; address?: string;
   departureCity?: string; roomPreference?: string; specialRequests?: string;
+  specialRequestAddonIds?: string[];
   emergencyContactName?: string; emergencyContactPhone?: string; emergencyContactRelationship?: string;
   meningitisVaccineDate?: string; fathersName?: string; mothersName?: string;
   mahramName?: string; mahramRelationship?: string; mahramPassport?: string;
@@ -162,6 +164,14 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       }
     }
 
+    const specialRequestCatalog = await getSpecialRequestAddons(tx);
+    const resolvedSpecialRequests = resolveSelectedSpecialRequests(
+      specialRequestCatalog,
+      input.specialRequestAddonIds,
+    );
+    const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
+    price = Math.round((price + specialRequestTotal) * 100) / 100;
+
     let userId = input.userId;
     if (!userId) {
       const walkinUuid = randomUUID();
@@ -226,6 +236,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       departureCity: nullify(input.departureCity) as string | undefined,
       roomPreference: nullify(input.roomPreference) as string | undefined,
       specialRequests: nullify(input.specialRequests) as string | undefined,
+      specialRequestAddons: resolvedSpecialRequests.addons,
+      specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
       emergencyContactName: nullify(input.emergencyContactName) as string | undefined,
       emergencyContactPhone: nullify(input.emergencyContactPhone) as string | undefined,
       emergencyContactRelationship: nullify(input.emergencyContactRelationship) as string | undefined,

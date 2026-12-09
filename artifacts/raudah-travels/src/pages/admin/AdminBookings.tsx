@@ -9,10 +9,55 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   BookOpen, CalendarDays, Users, Edit2, CheckCircle2, Clock, XCircle,
   Award, Search, ChevronDown, ChevronUp, CreditCard, SlidersHorizontal,
-  ChevronLeft, ChevronRight, Plus,
+  ChevronLeft, ChevronRight, Plus, BedDouble, Car, Sparkles,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
+import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
+
+function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  if (cat === "accommodation") {
+    return {
+      icon: BedDouble,
+      pill: "bg-violet-50 text-violet-700 border-violet-200",
+      iconWrap: "bg-violet-100 text-violet-700",
+    };
+  }
+  if (cat === "transport") {
+    return {
+      icon: Car,
+      pill: "bg-amber-50 text-amber-700 border-amber-200",
+      iconWrap: "bg-amber-100 text-amber-700",
+    };
+  }
+  return {
+    icon: Sparkles,
+    pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    iconWrap: "bg-indigo-100 text-indigo-700",
+  };
+}
+
+function getBookingSpecialRequestTotal(booking: any, addons: SpecialRequestAddonSnapshot[]): number {
+  const rawTotal = Number(booking?.specialRequestTotal);
+  if (Number.isFinite(rawTotal) && rawTotal > 0) return rawTotal;
+  const perPilgrim = addons.reduce((sum, a) => sum + a.price, 0);
+  return perPilgrim * Math.max(1, Number(booking?.pilgrimCount) || 1);
+}
+
+function SpecialRequestBadge({ addon, showPrice = false }: { addon: SpecialRequestAddonSnapshot; showPrice?: boolean }) {
+  const { icon: Icon, pill } = getSpecialAddonVisual(addon);
+  return (
+    <span
+      title={`${addon.name} (+₦${addon.price.toLocaleString()})`}
+      className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold border ${pill}`}
+    >
+      <Icon className="w-3 h-3 shrink-0" />
+      <span>{addon.name}</span>
+      {showPrice && addon.price > 0 && <span className="opacity-80">· +₦{addon.price.toLocaleString()}</span>}
+    </span>
+  );
+}
 
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; border: string; dot: string; icon: typeof CheckCircle2 }> = {
   pending:   { label: "Pending",   bg: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",   dot: "bg-amber-400",   icon: Clock },
@@ -56,6 +101,7 @@ export default function AdminBookings() {
   const qc = useQueryClient();
 
   const [statusFilter, setStatusFilter] = useState("all");
+  const [specialReqFilter, setSpecialReqFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("newest");
   const [showFilters, setShowFilters] = useState(false);
@@ -92,15 +138,41 @@ export default function AdminBookings() {
     }, {} as Record<string, number>);
   }, [allBookings, serverStatusCounts]);
 
+  const specialRequestStats = useMemo(() => {
+    let withAny = 0;
+    const byId = new Map<string, { id: string; name: string; count: number }>();
+    for (const b of allBookings) {
+      const addons = parseBookingSpecialRequests((b as any).specialRequestAddons);
+      if (addons.length > 0) {
+        withAny++;
+        for (const a of addons) {
+          const key = a.id || a.name;
+          const prev = byId.get(key);
+          if (prev) prev.count += 1;
+          else byId.set(key, { id: key, name: a.name, count: 1 });
+        }
+      }
+    }
+    return { withAny, options: Array.from(byId.values()) };
+  }, [allBookings]);
+
   const filtered = useMemo(() => {
     let list = allBookings;
     if (statusFilter !== "all") list = list.filter(b => b.status === statusFilter);
+    if (specialReqFilter !== "all") {
+      list = list.filter(b => {
+        const addons = parseBookingSpecialRequests((b as any).specialRequestAddons);
+        if (specialReqFilter === "any") return addons.length > 0;
+        return addons.some(a => (a.id || a.name) === specialReqFilter);
+      });
+    }
     if (search.trim()) {
       const q = search.toLowerCase();
       list = list.filter(b =>
         b.user?.fullName?.toLowerCase().includes(q) ||
         b.package?.name?.toLowerCase().includes(q) ||
-        b.id.toLowerCase().includes(q)
+        b.id.toLowerCase().includes(q) ||
+        parseBookingSpecialRequests((b as any).specialRequestAddons).some(a => a.name.toLowerCase().includes(q))
       );
     }
     switch (sortKey) {
@@ -110,10 +182,10 @@ export default function AdminBookings() {
       case "name_az": return [...list].sort((a, b) => (a.user?.fullName ?? "").localeCompare(b.user?.fullName ?? ""));
       default: return [...list].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
     }
-  }, [allBookings, statusFilter, search, sortKey]);
+  }, [allBookings, statusFilter, specialReqFilter, search, sortKey]);
 
   // Reset to page 1 whenever filters change
-  useEffect(() => { setCurrentPage(1); }, [statusFilter, search, sortKey]);
+  useEffect(() => { setCurrentPage(1); }, [statusFilter, specialReqFilter, search, sortKey]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paginatedBookings = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -211,7 +283,7 @@ export default function AdminBookings() {
         </div>
         <div className="flex items-center gap-2 text-sm text-[#64748B]">
           <span className="font-bold text-[#0F172A]">{allBookings.length}</span> total
-          {statusFilter !== "all" && <> · <span className="font-bold text-[#2D3199]">{filtered.length}</span> shown</>}
+          {(statusFilter !== "all" || specialReqFilter !== "all") && <> · <span className="font-bold text-[#2D3199]">{filtered.length}</span> shown</>}
         </div>
       </div>
 
@@ -259,31 +331,78 @@ export default function AdminBookings() {
           <option value="name_az">Pilgrim: A → Z</option>
         </select>
 
+        {/* Quick Special Requests toggle */}
+        <button
+          onClick={() => setSpecialReqFilter(v => (v === "any" ? "all" : "any"))}
+          className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-sm font-bold transition-all whitespace-nowrap ${
+            specialReqFilter !== "all"
+              ? "bg-violet-600 text-white border-violet-600 shadow-sm"
+              : "bg-white text-[#64748B] border-[#DCE3F0] hover:border-violet-400 hover:text-violet-700"
+          }`}
+          data-testid="button-filter-special-requests"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Special Requests
+          {specialRequestStats.withAny > 0 && (
+            <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
+              specialReqFilter !== "all" ? "bg-white/20 text-white" : "bg-violet-50 text-violet-700"
+            }`}>
+              {specialRequestStats.withAny}
+            </span>
+          )}
+        </button>
+
         {/* Status filter toggle */}
         <button onClick={() => setShowFilters(v => !v)}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-bold transition-all ${showFilters ? "bg-[#2D3199] text-white border-[#2D3199]" : "bg-white text-[#64748B] border-[#DCE3F0] hover:border-[#2D3199] hover:text-[#2D3199]"}`}>
           <SlidersHorizontal className="w-4 h-4" />
           Filters
-          {statusFilter !== "all" && <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B00]" />}
+          {(statusFilter !== "all" || specialReqFilter !== "all") && <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B00]" />}
         </button>
       </div>
 
       {/* Filter chips */}
       {showFilters && (
-        <div className="flex items-center gap-2 flex-wrap bg-white rounded-2xl border border-[#DCE3F0] p-3">
-          <span className="text-xs font-bold text-[#94A3B8] uppercase tracking-wider mr-1">Status</span>
-          {["all", "pending", "confirmed", "cancelled", "completed"].map(s => (
-            <button key={s} onClick={() => setStatusFilter(s)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all capitalize whitespace-nowrap ${statusFilter === s ? "bg-[#2D3199] text-white shadow-sm" : "bg-[#F1F5F9] text-[#64748B] hover:text-[#2D3199] hover:bg-[#EEF0FF]"}`}>
-              {s}{s !== "all" && counts[s] !== undefined ? ` (${counts[s]})` : ""}
+        <div className="space-y-2.5 bg-white rounded-2xl border border-[#DCE3F0] p-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-bold text-[#94A3B8] uppercase tracking-wider mr-1">Status</span>
+            {["all", "pending", "confirmed", "cancelled", "completed"].map(s => (
+              <button key={s} onClick={() => setStatusFilter(s)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all capitalize whitespace-nowrap ${statusFilter === s ? "bg-[#2D3199] text-white shadow-sm" : "bg-[#F1F5F9] text-[#64748B] hover:text-[#2D3199] hover:bg-[#EEF0FF]"}`}>
+                {s}{s !== "all" && counts[s] !== undefined ? ` (${counts[s]})` : ""}
+              </button>
+            ))}
+            {(statusFilter !== "all" || specialReqFilter !== "all" || search) && (
+              <button onClick={() => { setStatusFilter("all"); setSpecialReqFilter("all"); setSearch(""); }}
+                className="ml-auto text-xs text-red-500 font-bold hover:text-red-600">
+                Clear all
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap border-t border-[#F1F5F9] pt-2.5">
+            <span className="text-xs font-bold text-[#94A3B8] uppercase tracking-wider mr-1">Special Requests</span>
+            <button
+              onClick={() => setSpecialReqFilter("all")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${specialReqFilter === "all" ? "bg-[#2D3199] text-white shadow-sm" : "bg-[#F1F5F9] text-[#64748B] hover:text-[#2D3199] hover:bg-[#EEF0FF]"}`}
+            >
+              All Bookings
             </button>
-          ))}
-          {(statusFilter !== "all" || search) && (
-            <button onClick={() => { setStatusFilter("all"); setSearch(""); }}
-              className="ml-auto text-xs text-red-500 font-bold hover:text-red-600">
-              Clear all
+            <button
+              onClick={() => setSpecialReqFilter("any")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${specialReqFilter === "any" ? "bg-violet-600 text-white shadow-sm" : "bg-violet-50 text-violet-700 hover:bg-violet-100"}`}
+            >
+              Any Special Request ({specialRequestStats.withAny})
             </button>
-          )}
+            {specialRequestStats.options.map(opt => (
+              <button
+                key={opt.id}
+                onClick={() => setSpecialReqFilter(opt.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${specialReqFilter === opt.id ? "bg-[#2D3199] text-white shadow-sm" : "bg-[#F1F5F9] text-[#64748B] hover:text-[#2D3199] hover:bg-[#EEF0FF]"}`}
+              >
+                {opt.name} ({opt.count})
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -299,8 +418,8 @@ export default function AdminBookings() {
           <p className="text-[#94A3B8] text-sm">
             {allBookings.length === 0 ? "Bookings will appear here once pilgrims register." : "Try adjusting your search or filter."}
           </p>
-          {(search || statusFilter !== "all") && (
-            <button onClick={() => { setSearch(""); setStatusFilter("all"); }}
+          {(search || statusFilter !== "all" || specialReqFilter !== "all") && (
+            <button onClick={() => { setSearch(""); setStatusFilter("all"); setSpecialReqFilter("all"); }}
               className="mt-4 text-[#2D3199] text-sm font-bold hover:underline">
               Clear filters
             </button>
@@ -312,6 +431,8 @@ export default function AdminBookings() {
             {paginatedBookings.map(b => {
               const expanded = expandedId === b.id;
               const balance = b.totalPrice - b.amountPaid;
+              const specialAddons = parseBookingSpecialRequests((b as any).specialRequestAddons);
+              const specialReqTotal = specialAddons.length > 0 ? getBookingSpecialRequestTotal(b, specialAddons) : 0;
               return (
                 <div key={b.id} className="bg-white rounded-2xl border border-[#DCE3F0] hover:shadow-[0_4px_20px_rgba(45,49,153,0.08)] transition-all"
                   data-testid={`card-booking-${b.id}`}>
@@ -339,6 +460,13 @@ export default function AdminBookings() {
                           {b.pilgrimCount} pilgrim{b.pilgrimCount !== 1 ? "s" : ""}
                         </span>
                       </div>
+                      {specialAddons.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                          {specialAddons.map((addon, idx) => (
+                            <SpecialRequestBadge key={`${addon.id}-${idx}`} addon={addon} />
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Amount + actions */}
@@ -397,6 +525,47 @@ export default function AdminBookings() {
                           </div>
                         )}
                       </div>
+                      {specialAddons.length > 0 && (
+                        <div className="bg-white rounded-xl p-3.5 border border-[#E8EDF5] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1.5">
+                              <Sparkles className="w-3 h-3 text-violet-600" />
+                              Special Request Add-ons
+                            </p>
+                            <span className="text-xs font-black text-[#2D3199] bg-[#EEF0FF] px-2 py-0.5 rounded-full">
+                              +₦{specialReqTotal.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="space-y-1.5">
+                            {specialAddons.map((addon, idx) => {
+                              const { icon: Icon, iconWrap } = getSpecialAddonVisual(addon);
+                              const count = Math.max(1, b.pilgrimCount || 1);
+                              return (
+                                <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-3 text-xs">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${iconWrap}`}>
+                                      <Icon className="w-3 h-3" />
+                                    </span>
+                                    <span className="font-semibold text-[#0F172A] truncate">{addon.name}</span>
+                                    {count > 1 && (
+                                      <span className="text-[10px] text-[#94A3B8] shrink-0">
+                                        (₦{addon.price.toLocaleString()} × {count})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="font-bold text-[#0F172A] shrink-0">
+                                    +₦{(addon.price * count).toLocaleString()}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="border-t border-[#F1F5F9] pt-2 flex items-center justify-between text-xs">
+                            <span className="font-bold text-[#64748B]">Special Requests Total</span>
+                            <span className="font-black text-[#2D3199]">+₦{specialReqTotal.toLocaleString()}</span>
+                          </div>
+                        </div>
+                      )}
                       {b.notes && (
                         <div className="bg-white rounded-xl p-3 border border-[#E8EDF5]">
                           <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">Admin Notes</p>

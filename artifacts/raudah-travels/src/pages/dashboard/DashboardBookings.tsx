@@ -1,8 +1,39 @@
 import { useState, useMemo } from "react";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
-import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight } from "lucide-react";
+import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight, BedDouble, Car, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
+
+function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  if (cat === "accommodation") {
+    return {
+      icon: BedDouble,
+      pill: "bg-violet-50 text-violet-700 border-violet-200",
+      iconWrap: "bg-violet-100 text-violet-700",
+    };
+  }
+  if (cat === "transport") {
+    return {
+      icon: Car,
+      pill: "bg-amber-50 text-amber-700 border-amber-200",
+      iconWrap: "bg-amber-100 text-amber-700",
+    };
+  }
+  return {
+    icon: Sparkles,
+    pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    iconWrap: "bg-indigo-100 text-indigo-700",
+  };
+}
+
+function getBookingSpecialRequestTotal(booking: any, addons: SpecialRequestAddonSnapshot[]): number {
+  const raw = Number(booking?.specialRequestTotal);
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  const perPilgrim = addons.reduce((sum, a) => sum + a.price, 0);
+  return perPilgrim * Math.max(1, Number(booking?.pilgrimCount) || 1);
+}
 
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; border: string; dot: string; icon: typeof CheckCircle2 }> = {
   pending:   { label: "Pending",   bg: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",   dot: "bg-amber-400",   icon: Clock },
@@ -136,6 +167,9 @@ export default function DashboardBookings() {
           {bookings.map(booking => {
             const balance = booking.totalPrice - booking.amountPaid;
             const pct = booking.totalPrice > 0 ? Math.round((booking.amountPaid / booking.totalPrice) * 100) : 0;
+            const specialAddons = parseBookingSpecialRequests((booking as any).specialRequestAddons);
+            const specialReqTotal = specialAddons.length > 0 ? getBookingSpecialRequestTotal(booking, specialAddons) : 0;
+            const pilgrimCount = Math.max(1, booking.pilgrimCount || 1);
             return (
               <div key={booking.id} className="bg-white rounded-2xl border border-[#DCE3F0] hover:shadow-md hover:border-[#2D3199]/20 transition-all"
                 data-testid={`card-booking-${booking.id}`}>
@@ -160,6 +194,22 @@ export default function DashboardBookings() {
                           {booking.pilgrimCount} pilgrim{booking.pilgrimCount !== 1 ? "s" : ""}
                         </div>
                       </div>
+                      {specialAddons.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
+                          {specialAddons.map((addon, idx) => {
+                            const { icon: AddonIcon, pill } = getSpecialAddonVisual(addon);
+                            return (
+                              <span
+                                key={`${addon.id}-${idx}`}
+                                className={`inline-flex items-center gap-1 text-[10px] px-2.5 py-0.5 rounded-full font-bold border ${pill}`}
+                              >
+                                <AddonIcon className="w-3 h-3 shrink-0" />
+                                {addon.name}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
                       <div className="text-xl font-black text-[#2D3199]">₦{booking.totalPrice.toLocaleString()}</div>
@@ -169,6 +219,44 @@ export default function DashboardBookings() {
                       )}
                     </div>
                   </div>
+
+                  {/* Special Request Add-ons breakdown */}
+                  {specialAddons.length > 0 && (
+                    <div className="mt-3 rounded-xl bg-[#F8FAFF] border border-[#DCE3F0] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1.5">
+                          <Sparkles className="w-3 h-3 text-violet-600" />
+                          Special Request Add-ons
+                        </span>
+                        <span className="text-xs font-black text-[#2D3199]">
+                          +₦{specialReqTotal.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {specialAddons.map((addon, idx) => {
+                          const { icon: AddonIcon, iconWrap } = getSpecialAddonVisual(addon);
+                          return (
+                            <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-2 text-xs">
+                              <span className="flex items-center gap-2 text-[#334155] font-semibold min-w-0">
+                                <span className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${iconWrap}`}>
+                                  <AddonIcon className="w-2.5 h-2.5" />
+                                </span>
+                                <span className="truncate">{addon.name}</span>
+                                {pilgrimCount > 1 && (
+                                  <span className="text-[10px] text-[#94A3B8] shrink-0">
+                                    (₦{addon.price.toLocaleString()} × {pilgrimCount})
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-bold text-[#0F172A] shrink-0">
+                                +₦{(addon.price * pilgrimCount).toLocaleString()}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Payment progress */}
                   {booking.totalPrice > 0 && (

@@ -10,6 +10,13 @@ import { z } from "zod";
 import { confirmPaidGroup, confirmTravellerRecords, packageDependants } from "../services/payments/packageConfirmation";
 import { retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
 import { canAttachTravelDocument, ownsPrivateDocument } from "../lib/privateDocuments";
+import {
+  normalizeSpecialRequestAddons,
+  parseBookingSpecialRequestSnapshots,
+  resolveSelectedSpecialRequests,
+  SPECIAL_REQUEST_ADDONS_SETTING_KEY,
+  specialRequestAddonIdsSchema,
+} from "../services/specialRequests";
 
 const router = Router();
 
@@ -45,6 +52,7 @@ const packageCheckout = pilgrimSchema.extend({
   notes: z.string().max(4000).optional(),
   checkoutId: z.string().uuid().optional(),
   expectedTotal: z.number().finite().nonnegative().optional(),
+  specialRequestAddonIds: specialRequestAddonIdsSchema,
   children: z.array(childSchema).max(10).default([]),
 });
 
@@ -86,6 +94,8 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
     departureCity: b.departureCity,
     roomPreference: b.roomPreference,
     specialRequests: b.specialRequests,
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(b.specialRequestAddons),
+    specialRequestTotal: Number(b.specialRequestTotal || 0),
     emergencyContactName: b.emergencyContactName,
     emergencyContactPhone: b.emergencyContactPhone,
     emergencyContactRelationship: b.emergencyContactRelationship,
@@ -220,7 +230,8 @@ router.post("/bookings", async (req, res) => {
     }
     return res.status(400).json({ error: "Review the package and traveller details." });
   }
-  const { packageId, packageDateId, pilgrimCount, pilgrimDetails, notes, children, checkoutId, expectedTotal, ...person } = parsed.data;
+  const { packageId, packageDateId, pilgrimCount, pilgrimDetails, notes, children, checkoutId, expectedTotal, specialRequestAddonIds, ...person } = parsed.data;
+  const normalizedAddonIds = specialRequestAddonIds ? [...new Set(specialRequestAddonIds)].sort() : [];
   const files = await Promise.all([person, ...children].flatMap((traveller) => [
     ownsPrivateDocument(traveller.passportCopyUrl, "passports", profile.id),
     ownsPrivateDocument(traveller.profilePhotoUrl, "photos", profile.id),
@@ -231,7 +242,7 @@ router.post("/bookings", async (req, res) => {
     ? createHash("sha256").update(JSON.stringify([profile.id, packageId, checkoutId])).digest("hex")
     : undefined;
   const checkoutFingerprint = createHash("sha256")
-    .update(JSON.stringify({ packageId, packageDateId, pilgrimCount, person, children, expectedTotal }))
+    .update(JSON.stringify({ packageId, packageDateId, pilgrimCount, person, children, expectedTotal, specialRequestAddonIds: normalizedAddonIds }))
     .digest("hex");
   try {
     const result = await db.transaction(async (tx) => {
@@ -263,10 +274,16 @@ router.post("/bookings", async (req, res) => {
         throw new PackageBookingError("There is insufficient capacity for this group");
 
       const rows = await tx.query.siteSettingsTable.findMany({
-        where: inArray(siteSettingsTable.key, ["room_surcharges", "child_infant_pricing"]),
+        where: inArray(siteSettingsTable.key, ["room_surcharges", "child_infant_pricing", SPECIAL_REQUEST_ADDONS_SETTING_KEY]),
       });
-      const settings = Object.fromEntries(rows.map((row) => [row.key, bookingPricing(row.value)]));
-      const surcharge = moneyKobo(settings.room_surcharges?.[person.roomPreference?.toLowerCase() || "quad"]);
+      const rawSettings = new Map(rows.map((row) => [row.key, row.value]));
+      const roomSurchargesSetting = bookingPricing(rawSettings.get("room_surcharges"));
+      const childInfantSetting = bookingPricing(rawSettings.get("child_infant_pricing"));
+      const specialRequestCatalog = normalizeSpecialRequestAddons(rawSettings.get(SPECIAL_REQUEST_ADDONS_SETTING_KEY));
+      const resolvedSpecialRequests = resolveSelectedSpecialRequests(specialRequestCatalog, specialRequestAddonIds);
+      const specialRequestTotalKobo = resolvedSpecialRequests.perPilgrimTotalKobo * pilgrimCount;
+
+      const surcharge = moneyKobo(roomSurchargesSetting[person.roomPreference?.toLowerCase() || "quad"]);
       const overrides = bookingPricing(pkg.pricingOverrides);
       const today = new Date().toISOString().slice(0, 10);
       const childRecords = children.map(({ dateOfBirth, ...child }) => {
@@ -279,11 +296,11 @@ router.post("/bookings", async (req, res) => {
         return {
           person: { ...child, dateOfBirth, fullName: child.firstName + " " + child.lastName },
           type,
-          price: moneyKobo(overrides[field] ?? settings.child_infant_pricing?.[field], 120000000),
+          price: moneyKobo(overrides[field] ?? childInfantSetting[field], 120000000),
         };
       });
       const childrenTotal = childRecords.reduce((total, child) => total + child.price, 0);
-      const total = (moneyKobo(pkg.price) + surcharge) * pilgrimCount + childrenTotal;
+      const total = (moneyKobo(pkg.price) + surcharge + resolvedSpecialRequests.perPilgrimTotalKobo) * pilgrimCount + childrenTotal;
       if (expectedTotal !== undefined && Math.round(expectedTotal * 100) !== total)
         throw new PackageBookingError("Package pricing changed. Refresh and review the total before paying");
 
@@ -293,7 +310,10 @@ router.post("/bookings", async (req, res) => {
         ...person, ...common, id: randomUUID(), reference: reference(), checkoutKey,
         capacityHoldExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         pilgrimCount, pilgrimDetails, notes, totalPrice: (total / 100).toFixed(2),
-        roomSurcharge: (surcharge / 100).toFixed(2), pilgrimType: "adult",
+        roomSurcharge: (surcharge / 100).toFixed(2),
+        specialRequestAddons: resolvedSpecialRequests.addons,
+        specialRequestTotal: (specialRequestTotalKobo / 100).toFixed(2),
+        pilgrimType: "adult",
         customData: { childrenCount: children.length, childrenExtra: childrenTotal / 100, checkoutFingerprint },
       }).returning();
       const linked = childRecords.length ? await tx.insert(bookingsTable).values(childRecords.map((child) => ({

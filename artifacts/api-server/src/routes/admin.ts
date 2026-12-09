@@ -38,6 +38,15 @@ import { landingHeroSchema } from "../services/landingHero";
 import { packagePaystackMode, packageSalesModeAllowed, retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
 import { confirmPaidGroup, packageDependants } from "../services/payments/packageConfirmation";
 import { hasStaffGrant } from "../lib/bookingAccess";
+import {
+  getSpecialRequestAddons,
+  normalizeSpecialRequestAddons,
+  parseBookingSpecialRequestSnapshots,
+  resolveSelectedSpecialRequests,
+  SPECIAL_REQUEST_ADDONS_SETTING_KEY,
+  specialRequestAddonIdsSchema,
+  validateSpecialRequestAddonsInput,
+} from "../services/specialRequests";
 
 ["uploads/visa", "uploads/tickets"].forEach(d => { try { mkdirSync(d, { recursive: true }); } catch {} });
 
@@ -505,6 +514,9 @@ router.get("/admin/pilgrims", async (req, res) => {
     ...row.booking,
     totalPrice: Number(row.booking.totalPrice),
     amountPaid: Number(row.booking.amountPaid),
+    roomSurcharge: Number(row.booking.roomSurcharge ?? 0),
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(row.booking.specialRequestAddons),
+    specialRequestTotal: Number(row.booking.specialRequestTotal ?? 0),
     package: row.package,
     packageDate: row.packageDate || null,
     user: row.user,
@@ -575,21 +587,65 @@ router.put("/admin/bookings/:id", async (req, res) => {
       }
     }
 
+    const hasSpecialRequestUpdate = "specialRequestAddonIds" in req.body;
+    let parsedAddonIds: string[] | undefined;
+    if (hasSpecialRequestUpdate) {
+      const parsedIds = specialRequestAddonIdsSchema.safeParse(req.body.specialRequestAddonIds ?? []);
+      if (!parsedIds.success) {
+        return res.status(400).json({ error: "Invalid specialRequestAddonIds selection" });
+      }
+      parsedAddonIds = parsedIds.data ?? [];
+    }
+
     if (!(await Promise.all([
       updates.passportCopyUrl === booking.passportCopyUrl || ownsPrivateDocument(updates.passportCopyUrl, "passports", caller.id),
       updates.profilePhotoUrl === booking.profilePhotoUrl || ownsPrivateDocument(updates.profilePhotoUrl, "photos", caller.id),
     ])).every(Boolean)) return res.status(400).json({ error: "Upload the changed traveller document in this account." });
 
-    if (Object.keys(updates).length === 0) {
+    if (Object.keys(updates).length === 0 && !hasSpecialRequestUpdate) {
       return res.status(400).json({ error: "No valid fields to update" });
     }
 
-    updates.updatedAt = new Date();
-
-    const [updated] = await db.update(bookingsTable)
-      .set(updates as any)
-      .where(eq(bookingsTable.id, bookingId))
-      .returning();
+    let updated: typeof bookingsTable.$inferSelect;
+    if (hasSpecialRequestUpdate) {
+      updated = await db.transaction(async (tx) => {
+        const [current] = await tx.select().from(bookingsTable)
+          .where(eq(bookingsTable.id, bookingId)).for("update");
+        if (!current) throw new PackageUpgradeError("Booking not found", 404);
+        if (current.isArchived || !["pending", "confirmed"].includes(current.status)) {
+          throw new PackageUpgradeError("Cannot modify special request add-ons on archived, cancelled, or completed bookings.", 409);
+        }
+        const catalog = await getSpecialRequestAddons(tx);
+        const resolved = resolveSelectedSpecialRequests(catalog, parsedAddonIds);
+        const oldSpecialTotalKobo = Math.round(Number(current.specialRequestTotal ?? 0) * 100);
+        const newSpecialTotalKobo = resolved.perPilgrimTotalKobo * current.pilgrimCount;
+        const oldTotalKobo = Math.round(Number(current.totalPrice) * 100);
+        const newTotalKobo = Math.max(0, oldTotalKobo - oldSpecialTotalKobo + newSpecialTotalKobo);
+        const amountPaidKobo = Math.round(Number(current.amountPaid ?? 0) * 100);
+        if (newTotalKobo < amountPaidKobo) {
+          throw new PackageUpgradeError("Cannot reduce booking total below the amount already paid.", 409);
+        }
+        updates.specialRequestAddons = resolved.addons;
+        updates.specialRequestTotal = (newSpecialTotalKobo / 100).toFixed(2);
+        updates.totalPrice = (newTotalKobo / 100).toFixed(2);
+        if (current.status === "confirmed" && newTotalKobo > amountPaidKobo) {
+          updates.status = "pending";
+        }
+        updates.updatedAt = new Date();
+        const [saved] = await tx.update(bookingsTable)
+          .set(updates as any)
+          .where(eq(bookingsTable.id, bookingId))
+          .returning();
+        return saved;
+      });
+    } else {
+      updates.updatedAt = new Date();
+      const [saved] = await db.update(bookingsTable)
+        .set(updates as any)
+        .where(eq(bookingsTable.id, bookingId))
+        .returning();
+      updated = saved;
+    }
 
     // Activity log
     try {
@@ -607,8 +663,20 @@ router.put("/admin/bookings/:id", async (req, res) => {
       });
     } catch (_) { /* non-blocking */ }
 
-    return res.json({ success: true, booking: { ...updated, totalPrice: Number(updated.totalPrice), amountPaid: Number(updated.amountPaid) } });
+    return res.json({
+      success: true,
+      booking: {
+        ...updated,
+        totalPrice: Number(updated.totalPrice),
+        amountPaid: Number(updated.amountPaid),
+        specialRequestAddons: parseBookingSpecialRequestSnapshots(updated.specialRequestAddons),
+        specialRequestTotal: Number(updated.specialRequestTotal ?? 0),
+      },
+    });
   } catch (err: any) {
+    if (err instanceof PackageUpgradeError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error("[booking-update] Error:", err);
     return res.status(500).json({ error: err.message || "Failed to update booking" });
   }
@@ -738,7 +806,8 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
             ? catalogChildPrice(child.pilgrimType) : unitPrice;
           bundledDependantsPrice += childUnitPrice * child.pilgrimCount;
         }
-        nextPrice = unitPrice * booking.pilgrimCount + bundledDependantsPrice;
+        const specialRequestTotalKobo = Math.round(Number(booking.specialRequestTotal ?? 0) * 100);
+        nextPrice = unitPrice * booking.pilgrimCount + specialRequestTotalKobo + bundledDependantsPrice;
       }
 
       for (const [packageId, delta] of seatDelta) {
@@ -806,7 +875,11 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
     }
 
     return res.json({ success: true, booking: {
-      ...saved, totalPrice: Number(saved.totalPrice), amountPaid: Number(saved.amountPaid),
+      ...saved,
+      totalPrice: Number(saved.totalPrice),
+      amountPaid: Number(saved.amountPaid),
+      specialRequestAddons: parseBookingSpecialRequestSnapshots(saved.specialRequestAddons),
+      specialRequestTotal: Number(saved.specialRequestTotal ?? 0),
     }, payment: payment ? { ...payment, amount: Number(payment.amount) } : null, priceDifference });
   } catch (error) {
     if (error instanceof PackageUpgradeError)
@@ -996,6 +1069,8 @@ router.get("/admin/pilgrims/:id", async (req, res) => {
       ...r.booking,
       totalPrice: Number(r.booking.totalPrice),
       amountPaid: Number(r.booking.amountPaid),
+      specialRequestAddons: parseBookingSpecialRequestSnapshots(r.booking.specialRequestAddons),
+      specialRequestTotal: Number(r.booking.specialRequestTotal ?? 0),
       package: r.package,
       packageDate: r.packageDate || null,
     })),
@@ -1052,6 +1127,8 @@ router.get("/admin/packages/:id/pilgrims", async (req, res) => {
     ...row.booking,
     totalPrice: Number(row.booking.totalPrice),
     amountPaid: Number(row.booking.amountPaid),
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(row.booking.specialRequestAddons),
+    specialRequestTotal: Number(row.booking.specialRequestTotal ?? 0),
     user: row.user,
   }));
 
@@ -1758,6 +1835,9 @@ router.get("/admin/settings", async (_req, res) => {
     map.telegram_bot_token_set = true;
     map.telegram_bot_token_source = "env";
   }
+  map[SPECIAL_REQUEST_ADDONS_SETTING_KEY] = normalizeSpecialRequestAddons(
+    map[SPECIAL_REQUEST_ADDONS_SETTING_KEY],
+  );
   return res.json({ settings: map });
 });
 
@@ -1846,10 +1926,18 @@ router.put("/admin/settings/:key", requireAccountAdmin, async (req, res) => {
   if (key === "landing_hero" && !landingHeroSchema.safeParse(value).success) {
     return res.status(400).json({ error: "Choose true or false for both slideshowEnabled and aircraftEnabled" });
   }
+  let storedValue = value;
+  if (key === SPECIAL_REQUEST_ADDONS_SETTING_KEY) {
+    const validated = validateSpecialRequestAddonsInput(value);
+    if (!validated.ok) {
+      return res.status(400).json({ error: validated.error });
+    }
+    storedValue = validated.addons;
+  }
   // Upsert atomically: two administrators saving a new setting must not race
   // through a read-then-insert and fail with a unique-key violation.
-  const [result] = await db.insert(siteSettingsTable).values({ id: randomUUID(), key, value })
-    .onConflictDoUpdate({ target: siteSettingsTable.key, set: { value, updatedAt: new Date() } }).returning();
+  const [result] = await db.insert(siteSettingsTable).values({ id: randomUUID(), key, value: storedValue })
+    .onConflictDoUpdate({ target: siteSettingsTable.key, set: { value: storedValue, updatedAt: new Date() } }).returning();
 
   // Activity log
   try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); if (_c) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "settings_updated", metadata: { actorName: _c.fullName, actorRole: _c.role, settingKey: key } }); } } catch (_) { /* non-blocking */ }
@@ -2474,7 +2562,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
     // contact & address
     phone, email, country, city, address,
     // travel
-    departureCity, roomPreference, specialRequests,
+    departureCity, roomPreference, specialRequests, specialRequestAddonIds,
     // emergency
     emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
     // health / family
@@ -2500,6 +2588,11 @@ router.post("/admin/book-pilgrim", async (req, res) => {
     ownsPrivateDocument(profilePhotoUrl, "photos", actor.id),
   ])).every(Boolean)) return res.status(400).json({ error: "Upload traveller documents using your own private file upload." });
 
+  const parsedSpecialRequestIds = specialRequestAddonIdsSchema.safeParse(specialRequestAddonIds);
+  if (!parsedSpecialRequestIds.success) {
+    return res.status(400).json({ error: "Invalid specialRequestAddonIds selection" });
+  }
+
   let booking: any;
   let reference: string;
 
@@ -2515,6 +2608,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
       partner, underCover,
       phone, email, country, city, address,
       departureCity, roomPreference, specialRequests,
+      specialRequestAddonIds: parsedSpecialRequestIds.data,
       emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
       meningitisVaccineDate, fathersName, mothersName,
       mahramName, mahramRelationship, mahramPassport,
@@ -2552,6 +2646,8 @@ router.post("/admin/book-pilgrim", async (req, res) => {
             packageId: booking.packageId,
             totalPrice: Number(booking.totalPrice),
             amountPaid: Number(booking.amountPaid),
+            specialRequestTotal: Number(booking.specialRequestTotal ?? 0),
+            specialRequestAddons: parseBookingSpecialRequestSnapshots(booking.specialRequestAddons),
             paymentMethod: req.body.paymentMethod || "N/A",
             markVerified: !!req.body.markVerified,
           },
@@ -2560,7 +2656,14 @@ router.post("/admin/book-pilgrim", async (req, res) => {
     }
   } catch (_) { /* non-blocking */ }
 
-  return res.status(201).json({ booking, reference });
+  return res.status(201).json({
+    booking: {
+      ...booking,
+      specialRequestAddons: parseBookingSpecialRequestSnapshots(booking.specialRequestAddons),
+      specialRequestTotal: Number(booking.specialRequestTotal ?? 0),
+    },
+    reference,
+  });
 });
 
 // ── Staff & Agents list for filter dropdowns ──────────────────────────────────

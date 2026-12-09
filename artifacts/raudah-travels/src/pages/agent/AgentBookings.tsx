@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { BookOpen, CalendarDays, Users, UserPlus, ChevronLeft, ChevronRight, Plus, History, CreditCard, Upload, Wallet, FileText, X } from "lucide-react";
+import { BookOpen, CalendarDays, Users, UserPlus, ChevronLeft, ChevronRight, Plus, History, CreditCard, Upload, Wallet, FileText, X, BedDouble, Car, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,6 +12,36 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { uploadFile } from "@/lib/upload";
 import { openAgentPackagePayment, verifyAgentPackagePayment } from "@/lib/package-payment";
+import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
+
+function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  if (cat === "accommodation") {
+    return {
+      icon: BedDouble,
+      pill: "bg-violet-50 text-violet-700 border-violet-200",
+      iconWrap: "bg-violet-100 text-violet-700",
+    };
+  }
+  if (cat === "transport") {
+    return {
+      icon: Car,
+      pill: "bg-amber-50 text-amber-700 border-amber-200",
+      iconWrap: "bg-amber-100 text-amber-700",
+    };
+  }
+  return {
+    icon: Sparkles,
+    pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    iconWrap: "bg-indigo-100 text-indigo-700",
+  };
+}
+
+function getAgentSpecialRequestTotal(booking: { specialRequestTotal?: number | string | null }, addons: SpecialRequestAddonSnapshot[]): number {
+  const raw = Number(booking.specialRequestTotal);
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  return addons.reduce((sum, a) => sum + a.price, 0);
+}
 
 
 
@@ -86,6 +116,8 @@ interface AgentClient {
   passportNumber?: string; phone?: string;
   totalPrice: number; amountPaid: number;
   packageId?: string; packageName?: string; packageType?: string;
+  specialRequestAddons?: SpecialRequestAddonSnapshot[] | null;
+  specialRequestTotal?: number | string | null;
   createdAt: string;
 }
 
@@ -334,6 +366,8 @@ export default function AgentBookings() {
           {bookings.map((b) => {
             const cfg = STATUS_CONFIG[b.status] || STATUS_CONFIG.pending;
             const paidPct = b.totalPrice > 0 ? Math.min(100, Math.round((b.amountPaid / b.totalPrice) * 100)) : 0;
+            const specialAddons = parseBookingSpecialRequests(b.specialRequestAddons);
+            const specialReqTotal = specialAddons.length > 0 ? getAgentSpecialRequestTotal(b, specialAddons) : 0;
             return (
               <div key={b.id} data-testid={`card-booking-${b.id}`}
                 className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm hover:shadow-md hover:border-[#2D3199]/20 transition-all p-5">
@@ -360,6 +394,47 @@ export default function AgentBookings() {
                           <span>{b.phone}</span>
                         )}
                       </div>
+                      {specialAddons.length > 0 && (
+                        <div className="mt-2.5 space-y-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {specialAddons.map((addon, idx) => {
+                              const { icon: AddonIcon, pill } = getSpecialAddonVisual(addon);
+                              return (
+                                <span
+                                  key={`${addon.id}-${idx}`}
+                                  className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold border ${pill}`}
+                                >
+                                  <AddonIcon className="w-3 h-3 shrink-0" />
+                                  {addon.name}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          <div className="rounded-xl bg-[#F8FAFF] border border-[#E2E8F0] px-3 py-2 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1">
+                                <Sparkles className="w-3 h-3 text-violet-600" />
+                                Special Requests Breakdown
+                              </span>
+                              <span className="font-black text-[#2D3199]">+₦{specialReqTotal.toLocaleString()}</span>
+                            </div>
+                            {specialAddons.map((addon, idx) => {
+                              const { icon: AddonIcon, iconWrap } = getSpecialAddonVisual(addon);
+                              return (
+                                <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="flex items-center gap-1.5 text-[#334155] font-semibold min-w-0">
+                                    <span className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${iconWrap}`}>
+                                      <AddonIcon className="w-2.5 h-2.5" />
+                                    </span>
+                                    <span className="truncate">{addon.name}</span>
+                                  </span>
+                                  <span className="font-bold text-[#1C1F66] shrink-0">+₦{addon.price.toLocaleString()}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       <div className="mt-3">
                         <div className="flex items-center justify-between mb-1">
                           <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wide">Payment</p>
@@ -454,6 +529,27 @@ export default function AgentBookings() {
                 <p className="text-xs text-[#2D3199] font-bold mt-1">
                   Balance: ₦{balance.toLocaleString()}
                 </p>
+                {(() => {
+                  const rpAddons = parseBookingSpecialRequests(recordPayBooking.specialRequestAddons);
+                  if (rpAddons.length === 0) return null;
+                  const rpSpecialTotal = getAgentSpecialRequestTotal(recordPayBooking, rpAddons);
+                  return (
+                    <div className="mt-2 pt-2 border-t border-[#D8DDF8] flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {rpAddons.map((addon, idx) => {
+                          const { icon: AddonIcon, pill } = getSpecialAddonVisual(addon);
+                          return (
+                            <span key={`${addon.id}-${idx}`} className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold border ${pill}`}>
+                              <AddonIcon className="w-2.5 h-2.5" />
+                              {addon.name}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <span className="text-[10px] font-black text-[#2D3199]">+₦{rpSpecialTotal.toLocaleString()}</span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="space-y-2">
@@ -576,7 +672,7 @@ export default function AgentBookings() {
               return (
                 <div className="space-y-4 mt-2">
                   {hBooking && (
-                    <div className="bg-[#F0F2FF] rounded-xl p-3">
+                    <div className="bg-[#F0F2FF] rounded-xl p-3 space-y-2">
                       <div className="flex items-center justify-between">
                         <div>
                           <p className="text-sm font-black text-[#1C1F66]">{hBooking.fullName}</p>
@@ -588,6 +684,25 @@ export default function AgentBookings() {
                           <p className="text-xs text-[#94A3B8]">Balance: <span className="font-bold text-[#FF3B00]">₦{(hBooking.totalPrice - hBooking.amountPaid).toLocaleString()}</span></p>
                         </div>
                       </div>
+                      {(() => {
+                        const hAddons = parseBookingSpecialRequests(hBooking.specialRequestAddons);
+                        if (hAddons.length === 0) return null;
+                        const hSpecialTotal = getAgentSpecialRequestTotal(hBooking, hAddons);
+                        return (
+                          <div className="pt-2 border-t border-[#D8DDF8] space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-bold text-[#64748B] uppercase tracking-wider">Special Requests</span>
+                              <span className="font-black text-[#2D3199]">+₦{hSpecialTotal.toLocaleString()}</span>
+                            </div>
+                            {hAddons.map((addon, idx) => (
+                              <div key={`${addon.id}-${idx}`} className="flex items-center justify-between text-xs text-[#334155]">
+                                <span className="font-semibold">{addon.name}</span>
+                                <span className="font-bold text-[#1C1F66]">+₦{addon.price.toLocaleString()}</span>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                   <div className="space-y-2">

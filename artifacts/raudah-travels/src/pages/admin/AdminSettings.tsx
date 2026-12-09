@@ -5,11 +5,34 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
-import { Settings, Phone, Mail, MapPin, MessageCircle, Globe, CreditCard, Save, CheckCircle2, Copy, Check, Eye, EyeOff, ExternalLink, Video, Layout, Plus, Trash2, Users, BarChart2, Image, Sparkles, Send, Loader2, Coins } from "lucide-react";
+import { Settings, Phone, Mail, MapPin, MessageCircle, Globe, CreditCard, Save, CheckCircle2, Copy, Check, Eye, EyeOff, ExternalLink, Video, Layout, Plus, Trash2, Users, BarChart2, Image, Sparkles, Send, Loader2, Coins, BedDouble, Car, RotateCcw } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import RegistrationAgentSettings from "@/components/admin/RegistrationAgentSettings";
 import { useGetProfile } from "@workspace/api-client-react";
 import { Link } from "wouter";
+import {
+  DEFAULT_SPECIAL_REQUEST_ADDONS,
+  parseSpecialRequestAddons,
+  type SpecialRequestAddonConfig,
+  type SpecialRequestCategory,
+} from "@/lib/specialRequests";
+
+const DEFAULT_ADDON_IDS = new Set(DEFAULT_SPECIAL_REQUEST_ADDONS.map((a) => a.id));
+
+function slugifyAddonId(name: string, existingIds: Set<string>): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || "custom_request";
+  let candidate = base;
+  let suffix = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `${base}_${suffix++}`;
+  }
+  return candidate;
+}
 
 async function fetchSettings(): Promise<{ settings: Record<string, any> }> {
   const r = await fetch("/api/admin/settings", { credentials: "include" });
@@ -29,7 +52,10 @@ async function saveSetting(key: string, value: any): Promise<any> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ value }),
   });
-  if (!r.ok) throw new Error("Failed");
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.error || err.message || "Failed to save setting");
+  }
   return r.json();
 }
 
@@ -125,6 +151,10 @@ export default function AdminSettings() {
 
   const [roomSurcharges, setRoomSurcharges] = useState({ single: 0, double: 0, triple: 0, quad: 0, quint: 0 });
   const [childInfantPricing, setChildInfantPricing] = useState({ childPrice: 0, infantPrice: 0 });
+  const [specialRequestAddons, setSpecialRequestAddons] = useState<SpecialRequestAddonConfig[]>(() =>
+    DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item }))
+  );
+  const [draftAddonIds, setDraftAddonIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     if (!settings) return;
@@ -153,6 +183,10 @@ export default function AdminSettings() {
     if (settings.smtp_secure !== undefined) setSmtp(s => ({ ...s, secure: !!settings.smtp_secure }));
     if (settings.room_surcharges) setRoomSurcharges(settings.room_surcharges as any);
     if (settings.child_infant_pricing) setChildInfantPricing(settings.child_infant_pricing as any);
+    if (data) {
+      setSpecialRequestAddons(parseSpecialRequestAddons(settings.special_request_addons));
+      setDraftAddonIds(new Set());
+    }
   }, [data]);
 
   const save = useMutation({
@@ -162,10 +196,98 @@ export default function AdminSettings() {
       qc.invalidateQueries({ queryKey: ["app-config"] });
       qc.invalidateQueries({ queryKey: ["public-settings"] });
       setSaved(key); setTimeout(() => setSaved(null), 2000);
-      toast({ title: "Settings saved" });
+      toast({
+        title: key === "special_request_addons" ? "Special Request Add-ons saved" : "Settings saved",
+        description: key === "special_request_addons" ? "Updated add-on options and prices are now live for new bookings." : undefined,
+      });
     },
-    onError: () => toast({ title: "Failed to save", variant: "destructive" }),
+    onError: (err: any) => toast({
+      title: "Failed to save",
+      description: err?.message && err.message !== "Failed to save setting" ? err.message : undefined,
+      variant: "destructive",
+    }),
   });
+
+  const handleAddSpecialRequestAddon = () => {
+    const existingIds = new Set(specialRequestAddons.map((a) => a.id));
+    const newId = slugifyAddonId("custom_request", existingIds);
+    setSpecialRequestAddons((prev) => [
+      ...prev,
+      {
+        id: newId,
+        name: "",
+        description: "",
+        price: 0,
+        enabled: true,
+        category: "other",
+      },
+    ]);
+    setDraftAddonIds((prev) => {
+      const next = new Set(prev);
+      next.add(newId);
+      return next;
+    });
+  };
+
+  const handleSaveSpecialRequestAddons = () => {
+    if (specialRequestAddons.length === 0) {
+      toast({
+        title: "At least one add-on required",
+        description: "Reset defaults or add a Special Request add-on before saving.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const usedIds = new Set<string>();
+    const sanitized: SpecialRequestAddonConfig[] = [];
+
+    for (let i = 0; i < specialRequestAddons.length; i++) {
+      const item = specialRequestAddons[i];
+      const name = item.name.trim();
+      if (!name) {
+        toast({
+          title: "Display name required",
+          description: `Please enter a name for add-on #${i + 1} before saving.`,
+          variant: "destructive",
+        });
+        return;
+      }
+      const numericPrice = Number(item.price);
+      if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+        toast({
+          title: "Invalid price",
+          description: `Price for "${name}" must be ₦0 or higher.`,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const isDraft = draftAddonIds.has(item.id);
+      const finalId = isDraft || !item.id.trim()
+        ? slugifyAddonId(name, usedIds)
+        : usedIds.has(item.id.trim())
+          ? slugifyAddonId(item.id.trim(), usedIds)
+          : item.id.trim();
+      usedIds.add(finalId);
+
+      sanitized.push({
+        id: finalId,
+        name,
+        description: item.description.trim(),
+        price: Math.round(numericPrice),
+        enabled: item.enabled !== false,
+        category:
+          item.category === "accommodation" || item.category === "transport"
+            ? item.category
+            : "other",
+      });
+    }
+
+    setSpecialRequestAddons(sanitized);
+    setDraftAddonIds(new Set());
+    save.mutate({ key: "special_request_addons", value: sanitized });
+  };
 
   const sendTestEmail = async () => {
     if (!testEmailTo) return;
@@ -804,6 +926,233 @@ export default function AdminSettings() {
               <Button onClick={() => save.mutate({ key: "child_infant_pricing", value: childInfantPricing })} disabled={save.isPending} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
                 {saved === "child_infant_pricing" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
                 {saved === "child_infant_pricing" ? "Saved!" : "Save Child/Infant Prices"}
+              </Button>
+            </div>
+          </div>
+
+          {/* ── Special Request Add-ons ── */}
+          <div className="border-t border-[#F1F5F9] pt-6 space-y-4" data-testid="section-special-request-addons">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <div className="flex items-center gap-2">
+                  <p className="font-bold text-[#0F172A] text-sm">Special Request Add-ons</p>
+                  <Badge className="bg-[#EEF0FF] text-[#2D3199] border-[#C7CCF5] text-[10px] font-bold">
+                    {specialRequestAddons.filter((a) => a.enabled).length} Active
+                  </Badge>
+                </div>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Optional paid upgrades pilgrims, agents, and staff can select during registration (e.g., 2-Person Room Upgrade, VIP Transport). Added per pilgrim to the booking total.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSpecialRequestAddons(DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item })));
+                    setDraftAddonIds(new Set());
+                    toast({ title: "Defaults restored", description: "Click Save Special Request Add-ons to apply." });
+                  }}
+                  className="rounded-xl gap-1.5 border-[#DCE3F0] text-[#64748B] hover:text-[#2D3199] hover:bg-[#F8FAFF]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset Defaults
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleAddSpecialRequestAddon}
+                  className="rounded-xl gap-1.5 border-[#DCE3F0] text-[#2D3199] hover:bg-[#EEF0FF]"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Custom Add-on
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {specialRequestAddons.map((addon, idx) => {
+                const isDefault = DEFAULT_ADDON_IDS.has(addon.id);
+                const CatIcon =
+                  addon.category === "accommodation"
+                    ? BedDouble
+                    : addon.category === "transport"
+                      ? Car
+                      : Sparkles;
+                const catAccent =
+                  addon.category === "accommodation"
+                    ? "bg-violet-50 text-violet-700 border-violet-200"
+                    : addon.category === "transport"
+                      ? "bg-amber-50 text-amber-700 border-amber-200"
+                      : "bg-indigo-50 text-indigo-700 border-indigo-200";
+
+                return (
+                  <div
+                    key={`${addon.id}-${idx}`}
+                    className={`rounded-2xl border p-4 space-y-3 transition-all ${
+                      addon.enabled
+                        ? "bg-[#F8FAFF] border-[#DCE3F0]"
+                        : "bg-[#F8FAFC] border-[#E2E8F0] opacity-70"
+                    }`}
+                    data-testid={`special-addon-card-${addon.id}`}
+                  >
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${catAccent}`}>
+                          <CatIcon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-bold text-[#0F172A] text-sm truncate">
+                              {addon.name || "New Special Request"}
+                            </p>
+                            {isDefault && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]">
+                                Default
+                              </span>
+                            )}
+                            <span className="text-[10px] font-mono text-[#94A3B8] bg-white px-2 py-0.5 rounded-md border border-[#E2E8F0]">
+                              {addon.id}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-xs font-black text-[#2D3199] bg-white border border-[#DCE3F0] px-2.5 py-1 rounded-lg">
+                          +₦{(Number(addon.price) || 0).toLocaleString()}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-[11px] font-bold ${addon.enabled ? "text-emerald-700" : "text-[#94A3B8]"}`}>
+                            {addon.enabled ? "Enabled" : "Disabled"}
+                          </span>
+                          <Switch
+                            checked={addon.enabled}
+                            onCheckedChange={(checked) =>
+                              setSpecialRequestAddons((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, enabled: checked } : x))
+                              )
+                            }
+                          />
+                        </div>
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSpecialRequestAddons((prev) => prev.filter((_, i) => i !== idx));
+                              setDraftAddonIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(addon.id);
+                                return next;
+                              });
+                            }}
+                            title="Remove custom add-on"
+                            className="p-2 rounded-xl hover:bg-red-50 text-[#94A3B8] hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                      <div className="md:col-span-5">
+                        <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
+                          Display Name
+                        </Label>
+                        <Input
+                          value={addon.name}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setSpecialRequestAddons((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, name: nextName } : x))
+                            );
+                          }}
+                          placeholder="e.g. 2-Person Room Upgrade"
+                          className="rounded-xl text-sm bg-white"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4">
+                        <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
+                          Price (NGN / Pilgrim)
+                        </Label>
+                        <div className="relative flex items-center">
+                          <span className="absolute left-3 text-sm font-bold text-[#64748B] pointer-events-none">₦</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={addon.price}
+                            onChange={(e) => {
+                              const parsed = e.target.value === "" ? 0 : Math.max(0, Number(e.target.value) || 0);
+                              setSpecialRequestAddons((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, price: parsed } : x))
+                              );
+                            }}
+                            className="rounded-xl text-sm font-bold pl-7 bg-white"
+                          />
+                        </div>
+                        <p className="text-[11px] text-[#64748B] mt-1 font-medium">
+                          Preview: <span className="font-bold text-[#0F172A]">₦{(Number(addon.price) || 0).toLocaleString()}</span>
+                        </p>
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
+                          Category
+                        </Label>
+                        <select
+                          value={addon.category}
+                          onChange={(e) =>
+                            setSpecialRequestAddons((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, category: e.target.value as SpecialRequestCategory } : x
+                              )
+                            )
+                          }
+                          className="w-full h-10 rounded-xl border border-[#DCE3F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2D3199]/20 focus:border-[#2D3199]"
+                        >
+                          <option value="accommodation">Accommodation</option>
+                          <option value="transport">Transport</option>
+                          <option value="other">Other</option>
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-12">
+                        <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
+                          Description
+                        </Label>
+                        <Input
+                          value={addon.description}
+                          onChange={(e) =>
+                            setSpecialRequestAddons((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
+                            )
+                          }
+                          placeholder="Short explanation shown to pilgrims and agents"
+                          className="rounded-xl text-sm bg-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
+              <p className="text-xs text-[#94A3B8]">
+                Existing bookings keep their original snapshot prices; updates apply to new bookings immediately.
+              </p>
+              <Button
+                type="button"
+                onClick={handleSaveSpecialRequestAddons}
+                disabled={save.isPending}
+                className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2"
+                data-testid="button-save-special-request-addons"
+              >
+                {saved === "special_request_addons" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+                {saved === "special_request_addons" ? "Saved!" : "Save Special Request Add-ons"}
               </Button>
             </div>
           </div>

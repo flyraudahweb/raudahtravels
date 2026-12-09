@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
+import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
+import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
@@ -304,6 +306,8 @@ const DEFAULT_PILGRIM: PilgrimState = {
   phone: "", email: "", occupation: "", country: "Nigeria", city: "", address: "",
 };
 
+type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
+
 export default function AdminBookPilgrim() {
   const { toast } = useToast();
   const [step, setStep]     = useState(1);
@@ -314,7 +318,7 @@ export default function AdminBookPilgrim() {
   const [departureCityFilter, setDepartureCityFilter] = useState("");
   const [pilgrim, setPilgrim]     = useState<PilgrimState>(DEFAULT_PILGRIM);
   const [travel, setTravel]       = useState({
-    departureCity: "", roomPreference: "Quad", specialRequests: "",
+    departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] as string[],
   });
   const [payment, setPayment] = useState({ method: "cash", markVerified: false, amountPaid: "", paymentReference: "", paymentProofUrl: "" });
   const [pkgTab, setPkgTab]     = useState<"all" | "hajj" | "umrah" | "other">("all");
@@ -343,7 +347,7 @@ export default function AdminBookPilgrim() {
     aiFields?: string[];
   }>>([]);
   const [batchMode, setBatchMode] = useState(false);
-  const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrim[]>([]);
+  const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrimWithAddons[]>([]);
   const [batchStep, setBatchStep] = useState<"upload" | "details" | "payment">("upload");
   const [batchActiveIndex, setBatchActiveIndex] = useState(0);
   const [batchPayments, setBatchPayments] = useState<Array<{
@@ -371,7 +375,17 @@ export default function AdminBookPilgrim() {
         if (parsed.packageId) setPackageId(parsed.packageId);
         if (parsed.packageDateId) setPackageDateId(parsed.packageDateId);
         if (parsed.pilgrim) setPilgrim(parsed.pilgrim);
-        if (parsed.travel) setTravel(parsed.travel);
+        if (parsed.travel) {
+          setTravel({
+            departureCity: "",
+            roomPreference: "Quad",
+            specialRequests: "",
+            ...parsed.travel,
+            specialRequestAddonIds: Array.isArray(parsed.travel.specialRequestAddonIds)
+              ? parsed.travel.specialRequestAddonIds
+              : [],
+          });
+        }
         if (parsed.payment) {
           setPayment(parsed.payment);
           // We defer custom amount check because singleTotalPrice is not known yet
@@ -437,6 +451,10 @@ export default function AdminBookPilgrim() {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return {};
   })();
+  const specialRequestAddons = useMemo(
+    () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"]),
+    [pubSettings?.["special_request_addons"]],
+  );
 
   const { data: appConfig } = useQuery<{ paystackPublicKey: string; paystackEnabled: boolean }>({
     queryKey: ["app-config"],
@@ -469,12 +487,15 @@ export default function AdminBookPilgrim() {
   };
   const roomSurchargeSingle = selectedPkg ? (roomSurcharges[(travel.roomPreference || "quad").toLowerCase()] || 0) : 0;
   const ciExtraSingle = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
+  const selectedSingleAddons = Array.isArray(travel.specialRequestAddonIds) ? travel.specialRequestAddonIds : [];
+  const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, selectedSingleAddons);
+  const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSingleAddons.includes(a.id));
   const childrenTotalSingle = childEntries.reduce((sum, c) => {
     const t = c.dateOfBirth ? detectPilgrimType(c.dateOfBirth) : c.type;
     const actualType = t === "adult" ? c.type : t;
     return sum + (actualType === "infant" ? (childInfantPricing.infantPrice || 0) : (childInfantPricing.childPrice || 0));
   }, 0);
-  const singleTotalPrice = Number(selectedPkg?.price || 0) + roomSurchargeSingle + ciExtraSingle + childrenTotalSingle;
+  const singleTotalPrice = Number(selectedPkg?.price || 0) + roomSurchargeSingle + ciExtraSingle + singleSpecialRequestsTotal + childrenTotalSingle;
 
   const hajjCount  = useMemo(() => packages.filter(p => p.type === "hajj").length,  [packages]);
   const umrahCount = useMemo(() => packages.filter(p => p.type === "umrah").length, [packages]);
@@ -644,6 +665,7 @@ export default function AdminBookPilgrim() {
       phone: pilgrim.phone ? `${phoneCode}${pilgrim.phone}` : "",
       fullName: `${pilgrim.firstName} ${pilgrim.lastName}`.trim(),
       ...travel,
+      specialRequestAddonIds: selectedSingleAddons,
       paymentMethod: payment.method === "online" ? "paystack" : payment.method,
       paymentReference: payment.paymentReference || undefined,
       paymentProofUrl: payment.paymentProofUrl || undefined,
@@ -709,19 +731,22 @@ export default function AdminBookPilgrim() {
     setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
     setSelectedAgentId(""); setCustomCommission("");
     setPilgrim(DEFAULT_PILGRIM);
-    setTravel({ departureCity: "", roomPreference: "Quad", specialRequests: "" });
+    setTravel({ departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] });
     setPayment({ method: "cash", markVerified: false, amountPaid: "", paymentReference: "", paymentProofUrl: "" });
     setPilgrimType("adult");
+    setChildEntries([]);
     setBatchMode(false); setBatchPilgrims([]); setBatchStep("upload");
     setIsBatchSubmitting(false); setBatchProgress(0); setBatchResults([]);
     setBatchCropTarget(null); setBatchActiveIndex(0); setBatchPayments([]);
   };
 
   const registerAnother = () => {
-    // Keep packageId and payment, but reset personal details
+    // Keep packageId and payment, but reset personal details and add-ons
     setResult(null);
     setPilgrim(DEFAULT_PILGRIM);
+    setTravel(t => ({ ...t, specialRequests: "", specialRequestAddonIds: [] }));
     setPilgrimType("adult");
+    setChildEntries([]);
     setBatchCropTarget(null); setBatchActiveIndex(0); setBatchPayments([]);
     setStep(2);
   };
@@ -993,7 +1018,8 @@ export default function AdminBookPilgrim() {
                 onBatchReady={(pilgrims) => {
                   setBatchPilgrims(pilgrims.map(p => ({
                     ...p,
-                    packageDateId: p.packageDateId || packageDateId || undefined
+                    packageDateId: p.packageDateId || packageDateId || undefined,
+                    specialRequestAddonIds: [],
                   })));
                   setBatchActiveIndex(0);
                   setBatchStep("details");
@@ -1040,7 +1066,7 @@ export default function AdminBookPilgrim() {
                 {(() => {
                   const ap = batchPilgrims[batchActiveIndex];
                   if (!ap) return null;
-                  const updateAP = (updates: Partial<BatchPilgrim>) =>
+                  const updateAP = (updates: Partial<BatchPilgrimWithAddons>) =>
                     setBatchPilgrims(prev => prev.map((p, i) => i === batchActiveIndex ? { ...p, ...updates } : p));
 
                   let detType: "adult" | "child" | "infant" = "adult";
@@ -1172,6 +1198,14 @@ export default function AdminBookPilgrim() {
                             {roomSurcharge > 0 && <p className="text-xs text-amber-600 mt-1 font-semibold">⚠ {ap.roomPreference} room surcharge: +₦{roomSurcharge.toLocaleString()}</p>}
                           </div>
                         )}
+                        <div className="col-span-2">
+                          <SpecialRequestSelector
+                            addons={specialRequestAddons}
+                            selectedIds={ap.specialRequestAddonIds || []}
+                            onChange={(nextIds) => updateAP({ specialRequestAddonIds: nextIds })}
+                            compact
+                          />
+                        </div>
                         {show("departureCity") && (
                           <div className="col-span-2"><label className="text-[10px] font-bold text-[#64748B] uppercase">Departure City</label>
                             <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" value={ap.departureCity} onChange={e => updateAP({ departureCity: e.target.value })}>
@@ -1266,7 +1300,10 @@ export default function AdminBookPilgrim() {
                   }
                   const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
-                  const totalPrice = Number(selectedPkg?.price || 0) + roomSurcharge + ciExtra;
+                  const batchAddonIds = p.specialRequestAddonIds || [];
+                  const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
+                  const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
+                  const totalPrice = Number(selectedPkg?.price || 0) + roomSurcharge + ciExtra + specialReqTotal;
                   return (
                     <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
                       <div className="flex items-center gap-3">
@@ -1274,11 +1311,17 @@ export default function AdminBookPilgrim() {
                         <div className="flex-1">
                           <p className="font-black text-[#1C1F66] text-sm">{i + 1}. {`${p.firstName} ${p.lastName}`.trim() || "Pilgrim"}</p>
                           <p className="text-xs text-[#64748B]">{p.roomPreference || "Quad"} room{detType !== "adult" ? ` · ${detType}` : ""}</p>
+                          {selectedBatchAddons.length > 0 && (
+                            <p className="text-[11px] font-semibold text-[#2D3199] mt-0.5">
+                              Add-ons: {selectedBatchAddons.map(a => a.name).join(", ")}
+                            </p>
+                          )}
                         </div>
                         <div className="text-right">
                           <p className="font-black text-[#2D3199]">₦{totalPrice.toLocaleString()}</p>
                           {roomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurcharge.toLocaleString()} room</p>}
                           {ciExtra > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtra.toLocaleString()} {detType}</p>}
+                          {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                         </div>
                       </div>
                       <div className="grid grid-cols-2 gap-2">
@@ -1351,6 +1394,7 @@ export default function AdminBookPilgrim() {
                         phone: p.phone, email: p.email, country: p.country, city: p.city, address: p.address,
                         roomPreference: p.roomPreference || "Quad", roomSurcharge,
                         departureCity: p.departureCity || undefined,
+                        specialRequestAddonIds: p.specialRequestAddonIds || [],
                         paymentMethod: pm.method, amountPaid: pm.amountPaid ? Number(pm.amountPaid) : 0,
                         markVerified: pm.markVerified, pilgrimType: detType, batchId,
                       });
@@ -1828,6 +1872,23 @@ export default function AdminBookPilgrim() {
                     placeholder="Full residential address" className="mt-1 rounded-xl" />
                 </div>
               )}
+              <div className="md:col-span-2 pt-2 border-t border-[#F1F5F9]">
+                <SpecialRequestSelector
+                  addons={specialRequestAddons}
+                  selectedIds={selectedSingleAddons}
+                  onChange={(nextIds) => setTravel(t => ({ ...t, specialRequestAddonIds: nextIds }))}
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">Additional Notes / Other Requests (Optional)</Label>
+                <Textarea
+                  value={travel.specialRequests}
+                  onChange={e => setTravel(t => ({ ...t, specialRequests: e.target.value }))}
+                  placeholder="Dietary requirements, wheelchair access, medical needs…"
+                  className="mt-1 rounded-xl resize-none"
+                  rows={2}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -1851,9 +1912,21 @@ export default function AdminBookPilgrim() {
                     <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
                     {roomSurchargeSingle > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurchargeSingle.toLocaleString()} room</p>}
                     {ciExtraSingle > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtraSingle.toLocaleString()} {pilgrimType}</p>}
+                    {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                     {childrenTotalSingle > 0 && <p className="text-[10px] text-emerald-600 font-bold">+₦{childrenTotalSingle.toLocaleString()} ({childEntries.length} children)</p>}
                   </div>
                 </div>
+                {singleSelectedAddonObjects.length > 0 && (
+                  <div className="mt-3 pt-2.5 border-t border-[#C7CCF5]/60 space-y-1">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-[#1C1F66]">Special Requests</p>
+                    {singleSelectedAddonObjects.map((addon) => (
+                      <div key={addon.id} className="flex items-center justify-between text-xs text-[#2D3199]">
+                        <span className="font-medium">{addon.name}</span>
+                        <span className="font-bold tabular-nums">+₦{addon.price.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {packageDateId && (() => {
                   const selectedDate = selectedPkg.packageDates?.find((d: any) => d.id === packageDateId);
                   if (!selectedDate) return null;

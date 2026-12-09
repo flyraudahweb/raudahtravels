@@ -17,10 +17,44 @@ import {
   MapPin, Download, FileText, Globe, UserCheck, X, Filter, Plane, Home, User,
   Mail, Badge, Clock, Shield, Heart, AlertCircle, CheckCircle2, Printer,
   Plus, Loader2, ChevronDown, Check, Edit3, Save, ArrowLeftRight, Upload, Camera, RotateCcw, Archive, ArchiveRestore, RefreshCcw,
+  BedDouble, Car, Sparkles,
 } from "lucide-react";
 import ReactCrop, { type Crop, type PercentCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import { uploadFile } from "@/lib/upload";
+import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
+
+function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  if (cat === "accommodation") {
+    return {
+      icon: BedDouble,
+      pill: "bg-violet-50 text-violet-700 border-violet-200",
+      heroPill: "bg-violet-400/20 text-violet-100 border-violet-300/35",
+      iconWrap: "bg-violet-100 text-violet-700",
+    };
+  }
+  if (cat === "transport") {
+    return {
+      icon: Car,
+      pill: "bg-amber-50 text-amber-700 border-amber-200",
+      heroPill: "bg-amber-400/20 text-amber-100 border-amber-300/35",
+      iconWrap: "bg-amber-100 text-amber-700",
+    };
+  }
+  return {
+    icon: Sparkles,
+    pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
+    heroPill: "bg-indigo-400/20 text-indigo-100 border-indigo-300/35",
+    iconWrap: "bg-indigo-100 text-indigo-700",
+  };
+}
+
+function getPilgrimSpecialRequestTotal(pilgrim: { specialRequestTotal?: number | string | null }, addons: SpecialRequestAddonSnapshot[]): number {
+  const raw = Number(pilgrim.specialRequestTotal);
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  return addons.reduce((sum, a) => sum + a.price, 0);
+}
 
 const statusStyle: Record<string, string> = {
   confirmed: "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -84,6 +118,8 @@ type PilgrimRow = {
   paymentVerified?: boolean;
   registeredByStaffName?: string | null;
   visaDeliveryMessage?: string | null;
+  specialRequestAddons?: SpecialRequestAddonSnapshot[] | null;
+  specialRequestTotal?: number | string | null;
   createdAt: string;
   package?: { id: string; name: string; type: string; category: string; price?: number | null } | null;
   packageDate?: {
@@ -503,6 +539,8 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   const paidPct = pilgrim.totalPrice > 0 ? Math.min(100, Math.round(pilgrim.amountPaid / pilgrim.totalPrice * 100)) : 0;
   const displayName = resolveDisplayName(pilgrim);
   const initials = displayName === "—" ? "?" : displayName.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase();
+  const specialAddons = parseBookingSpecialRequests(pilgrim.specialRequestAddons);
+  const specialReqTotal = specialAddons.length > 0 ? getPilgrimSpecialRequestTotal(pilgrim, specialAddons) : 0;
 
   const avatarColor = (() => {
     const hash = (pilgrim.userId || "x").split("").reduce((a, c) => a + c.charCodeAt(0), 0);
@@ -577,6 +615,18 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                         {pilgrim.reference}
                       </span>
                     )}
+                    {specialAddons.map((addon, idx) => {
+                      const { icon: AddonIcon, heroPill } = getSpecialAddonVisual(addon);
+                      return (
+                        <span
+                          key={`${addon.id}-${idx}`}
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full border ${heroPill}`}
+                        >
+                          <AddonIcon className="w-3 h-3 shrink-0" />
+                          {addon.name}
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -753,6 +803,52 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                   </div>
                 )}
 
+                {/* Special Request Add-ons card */}
+                {specialAddons.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+                    <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#F1F5F9] bg-[#F8F9FF]">
+                      <div className="flex items-center gap-2">
+                        <div className="w-6 h-6 rounded-lg bg-violet-600 flex items-center justify-center shrink-0">
+                          <Sparkles className="w-3.5 h-3.5 text-white" />
+                        </div>
+                        <h4 className="text-xs font-black text-[#0F172A] uppercase tracking-wide">Special Request Add-ons</h4>
+                      </div>
+                      <span className="text-xs font-black text-[#2D3199] bg-[#EEF0FF] border border-[#C7CCF5] px-2.5 py-0.5 rounded-full">
+                        +₦{specialReqTotal.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="p-4 space-y-2.5">
+                      {specialAddons.map((addon, idx) => {
+                        const { icon: AddonIcon, iconWrap, pill } = getSpecialAddonVisual(addon);
+                        return (
+                          <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${iconWrap}`}>
+                                <AddonIcon className="w-3.5 h-3.5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-[#0F172A] truncate">{addon.name}</p>
+                                {addon.category && (
+                                  <span className={`inline-block mt-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded-full border capitalize ${pill}`}>
+                                    {addon.category}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-xs font-black text-[#0F172A] shrink-0">
+                              +₦{addon.price.toLocaleString()}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div className="border-t border-[#F1F5F9] pt-2.5 flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#64748B]">Total Special Requests</span>
+                        <span className="text-sm font-black text-[#2D3199]">+₦{specialReqTotal.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Status chips row */}
                 <div className="grid grid-cols-2 gap-3">
                   {/* Visa status */}
@@ -861,14 +957,24 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                           <span className="text-xs font-bold text-[#0F172A]">₦{pilgrim.packagePrice.toLocaleString()}</span>
                         </div>
                       )}
-                      {pilgrim.packagePrice != null && pilgrim.packagePrice !== pilgrim.totalPrice && (
+                      {specialReqTotal > 0 && (
                         <div className="flex items-center justify-between">
-                          <span className="text-xs text-[#64748B]">Discount Applied</span>
-                          <span className="text-xs font-bold text-emerald-600">
-                            -₦{(pilgrim.packagePrice - pilgrim.totalPrice - (pilgrim.commissionAmount || 0)).toLocaleString()}
-                          </span>
+                          <span className="text-xs text-[#64748B]">Special Requests</span>
+                          <span className="text-xs font-bold text-violet-700">+₦{specialReqTotal.toLocaleString()}</span>
                         </div>
                       )}
+                      {pilgrim.packagePrice != null && (() => {
+                        const discount = pilgrim.packagePrice + specialReqTotal - pilgrim.totalPrice - (pilgrim.commissionAmount || 0);
+                        if (discount <= 0) return null;
+                        return (
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs text-[#64748B]">Discount Applied</span>
+                            <span className="text-xs font-bold text-emerald-600">
+                              -₦{discount.toLocaleString()}
+                            </span>
+                          </div>
+                        );
+                      })()}
                       {pilgrim.commissionAmount != null && pilgrim.commissionAmount > 0 && (
                         <div className="flex items-center justify-between">
                           <span className="text-xs text-[#64748B]">Agent Commission</span>
@@ -1005,6 +1111,28 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                   <EditField label="Departure City" field="departureCity" icon={MapPin}  isEditing={isEditing} value={efVal("departureCity")} onChange={updateField} />
                   <EditField label="Room Preference" field="roomPreference" icon={Home}  isEditing={isEditing} value={efVal("roomPreference")} onChange={updateField} />
                   {!isEditing && <DetailField label="Package" value={pilgrim.package?.name} icon={BookOpen} full />}
+                  {specialAddons.length > 0 && (
+                    <div className="col-span-2">
+                      <p className="text-[9px] font-black text-[#94A3B8] uppercase tracking-[.12em] mb-1.5 flex items-center gap-1">
+                        <Sparkles className="w-2.5 h-2.5" /> Special Request Add-ons
+                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {specialAddons.map((addon, idx) => {
+                          const { icon: AddonIcon, pill } = getSpecialAddonVisual(addon);
+                          return (
+                            <span
+                              key={`${addon.id}-${idx}`}
+                              className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full font-bold border ${pill}`}
+                            >
+                              <AddonIcon className="w-3 h-3 shrink-0" />
+                              {addon.name}
+                              <span className="opacity-80">· +₦{addon.price.toLocaleString()}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </DetailSection>
 
                 {pilgrim.packageDate && (
@@ -2513,6 +2641,7 @@ export default function AdminPilgrims() {
           {pilgrims.map((pilgrim, idx) => {
             const paid = paymentStatus(pilgrim);
             const visa = visaStatus(pilgrim);
+            const rowSpecialAddons = parseBookingSpecialRequests(pilgrim.specialRequestAddons);
             return (
               <div
                 key={pilgrim.id}
@@ -2571,6 +2700,19 @@ export default function AdminPilgrims() {
                           Staff: {(pilgrim as any).registeredByStaffName}
                         </span>
                       )}
+                      {rowSpecialAddons.map((addon, aIdx) => {
+                        const { icon: AddonIcon, pill } = getSpecialAddonVisual(addon);
+                        return (
+                          <span
+                            key={`${addon.id}-${aIdx}`}
+                            title={`${addon.name} (+₦${addon.price.toLocaleString()})`}
+                            className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold border ${pill}`}
+                          >
+                            <AddonIcon className="w-2.5 h-2.5 shrink-0" />
+                            {addon.name}
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

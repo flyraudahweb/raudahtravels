@@ -24,6 +24,8 @@ import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormField
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import PassportScanner from "@/components/PassportScanner";
+import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
+import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 
 const STEPS = ["Package", "Passport", "Personal Info", "Contact", "Payment & Review"];
 
@@ -187,6 +189,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return { childPrice: 1200000, infantPrice: 1200000 };
   })();
+  const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons);
 
   const createBooking = useCreateBooking();
 
@@ -259,6 +262,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   const [packageDateId, setPackageDateId] = useState<string>("");
   const [departureCity, setDepartureCity] = useState("");
   const [roomType, setRoomType] = useState("quad");
+  const [selectedSpecialRequests, setSelectedSpecialRequests] = useState<string[]>([]);
   const hasFlightSchedule = pkg?.type === "umrah" && Boolean(pkg.packageDates?.length);
 
   useEffect(() => {
@@ -306,7 +310,10 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
 
   // ── Price calculations ────────────────────────────────────────────
   const roomSurcharge = roomSurcharges[roomType] || 0;
-  const adultPrice = pkg ? (pkg.price + roomSurcharge) : 0;
+  const specialRequestUnit = calculateSpecialRequestsTotal(specialRequestAddons, selectedSpecialRequests);
+  const selectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSpecialRequests.includes(a.id));
+  const specialRequestTotal = specialRequestUnit * pilgrimCount;
+  const adultPrice = pkg ? (pkg.price + roomSurcharge + specialRequestUnit) : 0;
   const childrenTotal = childEntries.reduce((sum, c) => sum + getChildPrice(childCategory(c.dateOfBirth) ?? c.type), 0);
   const fullAmount = (adultPrice * pilgrimCount) + childrenTotal;
   const fullName = [personalForm.firstName, personalForm.lastName].filter(Boolean).join(" ") || user?.fullName || "";
@@ -411,8 +418,9 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             packageId: pkg!.id,
             packageDateId: packageDateId || undefined,
             pilgrimCount: pilgrimCount,
-            pilgrimDetails: JSON.stringify({ ...passportForm, ...personalForm, ...files, ...contactForm, departureCity, roomType, fullName }),
+            pilgrimDetails: JSON.stringify({ ...passportForm, ...personalForm, ...files, ...contactForm, departureCity, roomType, fullName, specialRequestAddonIds: selectedSpecialRequests }),
             notes: contactForm.specialRequests,
+            specialRequestAddonIds: selectedSpecialRequests,
             fullName,
             // Passport fields (from passportForm)
             passportNumber: passportForm.passportNumber || undefined,
@@ -645,11 +653,29 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                     currentBookings={pkg.currentBookings}
                   />
                 </div>
-                <div className="mt-4 pt-4 border-t border-primary/10">
+                <div className="mt-4 pt-4 border-t border-primary/10 space-y-1.5">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Full Price (per person)</span>
                     {isFetching ? <Skeleton className="h-5 w-28" /> : <span className="font-bold text-primary">₦{pkg.price.toLocaleString()}</span>}
                   </div>
+                  {roomSurcharge > 0 && (
+                    <div className="flex justify-between text-xs text-amber-700">
+                      <span>Room surcharge ({roomType})</span>
+                      <span className="font-semibold">+₦{roomSurcharge.toLocaleString()}{pilgrimCount > 1 ? ` × ${pilgrimCount}` : ""}</span>
+                    </div>
+                  )}
+                  {specialRequestUnit > 0 && (
+                    <div className="flex justify-between text-xs text-[#2D3199]">
+                      <span>Special Requests ({selectedAddonObjects.map(a => a.name).join(", ")})</span>
+                      <span className="font-semibold">+₦{specialRequestTotal.toLocaleString()}</span>
+                    </div>
+                  )}
+                  {(roomSurcharge > 0 || specialRequestUnit > 0 || pilgrimCount > 1) && !isFetching && (
+                    <div className="flex justify-between pt-1.5 border-t border-primary/10 text-sm font-bold text-primary">
+                      <span>Estimated Total ({pilgrimCount} pilgrim{pilgrimCount > 1 ? "s" : ""})</span>
+                      <span>₦{fullAmount.toLocaleString()}</span>
+                    </div>
+                  )}
                 </div>
               </div>
               <PackageCancellationPolicy />
@@ -742,6 +768,14 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                   )}
                 </div>
               )}
+              <div className="pt-2 border-t border-border/60">
+                <SpecialRequestSelector
+                  addons={specialRequestAddons}
+                  selectedIds={selectedSpecialRequests}
+                  onChange={setSelectedSpecialRequests}
+                  multiplier={pilgrimCount}
+                />
+              </div>
             </div>
           )}
 
@@ -1053,7 +1087,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                   </div>
                 )}
                 <div className="sm:col-span-2">
-                  <Label htmlFor="specialRequests">Special Requests <span className="text-muted-foreground font-normal text-xs">(optional)</span></Label>
+                  <Label htmlFor="specialRequests">Additional Notes / Other Requests <span className="text-muted-foreground font-normal text-xs">(optional)</span></Label>
                   <Textarea id="specialRequests" value={contactForm.specialRequests}
                     onChange={e => setContactForm(f => ({ ...f, specialRequests: e.target.value }))}
                     placeholder="Dietary requirements, wheelchair access, medical needs…" rows={2} />
@@ -1215,6 +1249,19 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                 {roomSurcharge > 0 && (
                   <div className="flex justify-between text-amber-700"><span>Room surcharge ({roomType})</span><span>+₦{roomSurcharge.toLocaleString()} × {pilgrimCount}</span></div>
                 )}
+                {specialRequestUnit > 0 && (
+                  <div className="border-t border-border/70 pt-2 mt-1 space-y-1">
+                    <p className="text-xs font-semibold text-[#1C1F66] uppercase tracking-wider">Special Requests</p>
+                    {selectedAddonObjects.map((addon) => (
+                      <div key={addon.id} className="flex justify-between text-xs text-[#2D3199]">
+                        <span>{addon.name}</span>
+                        <span className="font-semibold tabular-nums">
+                          +₦{addon.price.toLocaleString()}{pilgrimCount > 1 ? ` × ${pilgrimCount}` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {childEntries.length > 0 && (
                   <>
                     <div className="border-t border-border pt-1 mt-1" />
@@ -1278,6 +1325,14 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             <div className="flex justify-between"><span className="text-muted-foreground">Pilgrim</span><span className="font-medium">{fullName || "\u2014"}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Package</span><span className="font-medium">{pkg.name}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Payment Method</span><span className="font-medium capitalize">Paystack (Online)</span></div>
+            {specialRequestUnit > 0 && (
+              <div className="flex justify-between gap-4">
+                <span className="text-muted-foreground shrink-0">Special Requests</span>
+                <span className="font-medium text-right text-[#2D3199]">
+                  {selectedAddonObjects.map(a => a.name).join(", ")} (+₦{specialRequestTotal.toLocaleString()})
+                </span>
+              </div>
+            )}
             <div className="flex justify-between"><span className="text-muted-foreground">Amount to Pay</span><span className="font-bold text-primary">{"\u20a6"}{fullAmount.toLocaleString()}</span></div>
             {childEntries.length > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Children/Infants</span><span>{childEntries.length}</span></div>}
           </div>

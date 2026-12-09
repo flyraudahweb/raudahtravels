@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
+import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
+import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -135,6 +137,8 @@ interface AgentClient {
 }
 interface Package { id: string; name: string; type: string; price: number; maxCapacity: number; currentBookings: number; packageDates?: any[]; }
 
+type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
+
 const BLANK_FORM = {
   packageId: "", packageDateId: "", civility: "", firstName: "", lastName: "",
   passportNumber: "", passportIssueDate: "", passportExpiry: "", passportIssuingAuthority: "",
@@ -143,6 +147,7 @@ const BLANK_FORM = {
   ethnicGroup: "", maritalStatus: "", levelOfStudy: "", occupation: "",
   country: "Nigeria", city: "", address: "",
   roomPreference: "Double", departureCity: "", specialRequests: "",
+  specialRequestAddonIds: [] as string[],
   partner: "", underCover: "", observation: "",
   amountPaid: "", paymentMethod: "cash", paymentReference: "", paymentProofUrl: ""
 };
@@ -184,12 +189,12 @@ export default function AgentClients() {
   const openingPayment = useRef(false);
   const [isOpeningPayment, setIsOpeningPayment] = useState(false);
   const [sessionCount, setSessionCount] = useState(0);
-  const [form, setForm] = useState({ ...BLANK_FORM });
+  const [form, setForm] = useState({ ...BLANK_FORM, specialRequestAddonIds: [] as string[] });
   const [phoneCode, setPhoneCode] = useState("+234");
   const [pilgrimType, setPilgrimType] = useState<"adult" | "child" | "infant">("adult");
   const [batchMode, setBatchMode] = useState(false);
   const [departureCityFilter, setDepartureCityFilter] = useState<string>("");
-  const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrim[]>([]);
+  const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrimWithAddons[]>([]);
   const [batchStep, setBatchStep] = useState<"upload" | "details" | "payment">("upload");
   const [batchActiveIndex, setBatchActiveIndex] = useState(0);
   const [batchPayments, setBatchPayments] = useState<Array<{
@@ -251,6 +256,7 @@ export default function AgentClients() {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return {};
   })();
+  const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"]);
 
   const { data: walletData } = useQuery<{ balance: number }>({
     queryKey: ["agent-wallet"],
@@ -323,6 +329,34 @@ export default function AgentClients() {
     }
     return p;
   })() : 0;
+
+  const singleRoomSurcharge = selectedPkg ? (roomSurcharges[(form.roomPreference || "quad").toLowerCase()] || 0) : 0;
+  const singleCiExtra = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
+  const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, form.specialRequestAddonIds);
+  const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && form.specialRequestAddonIds.includes(a.id));
+  const singleTotalPrice = Number(effectivePrice) + singleRoomSurcharge + singleCiExtra + singleSpecialRequestsTotal;
+
+  const resetWizardState = () => {
+    setResult(null);
+    registrationCheckout.current = undefined;
+    batchRegistration.current = null;
+    scannedUploads.current.clear();
+    setSavedOnlineBooking(null);
+    setForm({ ...BLANK_FORM, specialRequestAddonIds: [] });
+    setPilgrimType("adult");
+    setIsCustomAmount(false);
+    setBatchMode(false);
+    setBatchPilgrims([]);
+    setBatchStep("upload");
+    setBatchActiveIndex(0);
+    setBatchPayments([]);
+    setBatchCropTarget(null);
+    setBatchCropState(null);
+    setIsBatchSubmitting(false);
+    setBatchProgress(0);
+    setBatchResults([]);
+    setRegStep(1);
+  };
 
   async function resumeOnlinePayment(bookingId: string) {
     if (openingPayment.current) return;
@@ -434,6 +468,7 @@ export default function AgentClients() {
       roomPreference: form.roomPreference,
       departureCity: form.departureCity || undefined,
       specialRequests: form.specialRequests || undefined,
+      specialRequestAddonIds: form.specialRequestAddonIds,
       partner: form.partner || undefined,
       underCover: form.underCover || undefined,
       observation: form.observation || undefined,
@@ -779,7 +814,11 @@ export default function AgentClients() {
       )}
 
       {/* Register Client Dialog (Wizard) */}
-      <Dialog open={dialogOpen} onOpenChange={open => { if (!registerMutation.isPending) setDialogOpen(open); }}>
+      <Dialog open={dialogOpen} onOpenChange={open => {
+        if (registerMutation.isPending) return;
+        if (!open && regStep === 6) resetWizardState();
+        setDialogOpen(open);
+      }}>
         <DialogContent className="sm:max-w-2xl max-h-[95vh] overflow-y-auto p-0 rounded-2xl flex flex-col bg-[#F8FAFC]">
           <DialogTitle className="sr-only">Register Client</DialogTitle>
           <div className="bg-[#1C1F66] p-6 text-white shrink-0 rounded-t-2xl">
@@ -791,7 +830,7 @@ export default function AgentClients() {
                   {sessionCount > 0 && <span className="text-emerald-400 font-black">✓ {sessionCount} registered this session</span>}
                 </p>
               </div>
-              <button onClick={() => setDialogOpen(false)} className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
+              <button onClick={() => { if (regStep === 6) resetWizardState(); setDialogOpen(false); }} className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -970,7 +1009,8 @@ export default function AgentClients() {
                     onBatchReady={(pilgrims) => {
                       setBatchPilgrims(pilgrims.map(p => ({
                         ...p,
-                        packageDateId: p.packageDateId || form.packageDateId || undefined
+                        packageDateId: p.packageDateId || form.packageDateId || undefined,
+                        specialRequestAddonIds: [],
                       })));
                       setBatchActiveIndex(0);
                       setBatchStep("details");
@@ -1016,7 +1056,7 @@ export default function AgentClients() {
                     {(() => {
                       const ap = batchPilgrims[batchActiveIndex];
                       if (!ap) return null;
-                      const updateAP = (updates: Partial<BatchPilgrim>) =>
+                      const updateAP = (updates: Partial<BatchPilgrimWithAddons>) =>
                         setBatchPilgrims(prev => prev.map((p, i) => i === batchActiveIndex ? { ...p, ...updates } : p));
 
                       let detType: "adult" | "child" | "infant" = "adult";
@@ -1148,6 +1188,14 @@ export default function AgentClients() {
                                 {roomSurcharge > 0 && <p className="text-xs text-amber-600 mt-1 font-semibold">⚠ {ap.roomPreference} room surcharge: +₦{roomSurcharge.toLocaleString()}</p>}
                               </div>
                             )}
+                            <div className="col-span-2">
+                              <SpecialRequestSelector
+                                addons={specialRequestAddons}
+                                selectedIds={ap.specialRequestAddonIds || []}
+                                onChange={(nextIds) => updateAP({ specialRequestAddonIds: nextIds })}
+                                compact
+                              />
+                            </div>
                             {show("departureCity") && (
                               <div className="col-span-2"><label className="text-[10px] font-bold text-[#64748B] uppercase">Departure City</label>
                                 <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" value={ap.departureCity} onChange={e => updateAP({ departureCity: e.target.value })}>
@@ -1241,7 +1289,10 @@ export default function AgentClients() {
                       }
                       const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                       const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
-                      const totalPrice = Number(effectivePrice) + roomSurcharge + ciExtra;
+                      const batchAddonIds = p.specialRequestAddonIds || [];
+                      const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
+                      const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
+                      const totalPrice = Number(effectivePrice) + roomSurcharge + ciExtra + specialReqTotal;
                       return (
                         <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
                           <div className="flex items-center gap-3">
@@ -1249,11 +1300,17 @@ export default function AgentClients() {
                             <div className="flex-1">
                               <p className="font-black text-[#1C1F66] text-sm">{i + 1}. {`${p.firstName} ${p.lastName}`.trim() || "Pilgrim"}</p>
                               <p className="text-xs text-[#64748B]">{p.roomPreference || "Quad"} room{detType !== "adult" ? ` · ${detType}` : ""}</p>
+                              {selectedBatchAddons.length > 0 && (
+                                <p className="text-[11px] font-semibold text-[#2D3199] mt-0.5">
+                                  Add-ons: {selectedBatchAddons.map(a => a.name).join(", ")}
+                                </p>
+                              )}
                             </div>
                             <div className="text-right">
                               <p className="font-black text-[#2D3199]">₦{totalPrice.toLocaleString()}</p>
                               {roomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurcharge.toLocaleString()} room</p>}
                               {ciExtra > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtra.toLocaleString()} {detType}</p>}
+                              {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                             </div>
                           </div>
                           <div className="grid grid-cols-3 gap-2">
@@ -1313,7 +1370,8 @@ export default function AgentClients() {
                         }
                         const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                         const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
-                        return acc + Number(effectivePrice) + roomSurcharge + ciExtra;
+                        const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []);
+                        return acc + Number(effectivePrice) + roomSurcharge + ciExtra + specialReqTotal;
                       }, 0);
 
                       if (totalWalletRequired > 0 && !batchRegistration.current) {
@@ -1371,6 +1429,7 @@ export default function AgentClients() {
                             address: p.address || "",
                             roomPreference: p.roomPreference || "Double",
                             departureCity: p.departureCity || undefined,
+                            specialRequestAddonIds: p.specialRequestAddonIds || [],
                             paymentMethod: pm.method,
                             checkoutId: checkoutIds[i],
                             amountPaid: pm.method === "wallet" ? undefined : (pm.amountPaid ? Number(pm.amountPaid) : 0),
@@ -1711,10 +1770,17 @@ export default function AgentClients() {
                         </Select>
                       </div>
                     )}
+                    <div className="col-span-2 pt-2 border-t border-[#E2E8F0]">
+                      <SpecialRequestSelector
+                        addons={specialRequestAddons}
+                        selectedIds={form.specialRequestAddonIds}
+                        onChange={(nextIds) => setForm(f => ({ ...f, specialRequestAddonIds: nextIds }))}
+                      />
+                    </div>
                     {show("specialRequests") && (
-                      <div className="space-y-1.5">
-                        <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("specialRequests", "Special Requests")}</Label>
-                        <Input value={form.specialRequests} onChange={e => set("specialRequests", e.target.value)} placeholder="Any notes…" className="rounded-xl border-[#E2E8F0] h-12 bg-white" />
+                      <div className="space-y-1.5 col-span-2">
+                        <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("specialRequests", "Additional Notes / Other Requests")}</Label>
+                        <Input value={form.specialRequests} onChange={e => set("specialRequests", e.target.value)} placeholder="Dietary requirements, wheelchair access, medical needs…" className="rounded-xl border-[#E2E8F0] h-12 bg-white" />
                       </div>
                     )}
                   </div>
@@ -1750,10 +1816,13 @@ export default function AgentClients() {
                           {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount)) && (
                             <p className="text-xs text-[#94A3B8] line-through mb-0.5">₦{selectedPkg.price.toLocaleString()}</p>
                           )}
-                          <p className="font-black text-[#2D3199] text-xl">₦{effectivePrice.toLocaleString()}</p>
+                          <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
+                          {singleRoomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{singleRoomSurcharge.toLocaleString()} room</p>}
+                          {singleCiExtra > 0 && <p className="text-[10px] text-amber-600">+₦{singleCiExtra.toLocaleString()} {pilgrimType}</p>}
+                          {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                         </div>
                       </div>
-                      {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount)) && (
+                      {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount) || singleSelectedAddonObjects.length > 0) && (
                         <div className="mt-2 pt-2 border-t border-[#C7CCF5]/30 space-y-1">
                           {selectedDiscount && (
                             <div className="flex justify-between text-[10px]">
@@ -1771,6 +1840,12 @@ export default function AgentClients() {
                               </span>
                             </div>
                           )}
+                          {singleSelectedAddonObjects.map((addon) => (
+                            <div key={addon.id} className="flex justify-between text-[11px] text-[#2D3199]">
+                              <span className="font-semibold">{addon.name}</span>
+                              <span className="font-black tabular-nums">+₦{addon.price.toLocaleString()}</span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -1787,13 +1862,13 @@ export default function AgentClients() {
                         </div>
                       )}
                       <div onClick={() => {
-                        if (walletBalance >= effectivePrice) {
+                        if (walletBalance >= singleTotalPrice) {
                           setForm(f => ({ ...f, paymentMethod: "wallet" }));
                         }
                       }}
-                        className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${walletBalance < effectivePrice ? "opacity-50 cursor-not-allowed border-[#E2E8F0] bg-gray-50 text-gray-400" : form.paymentMethod === "wallet" ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/30"}`}>
+                        className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${walletBalance < singleTotalPrice ? "opacity-50 cursor-not-allowed border-[#E2E8F0] bg-gray-50 text-gray-400" : form.paymentMethod === "wallet" ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/30"}`}>
                         🏦 Wallet
-                        <span className="block text-[10px] mt-0.5 font-normal opacity-70">{walletBalance >= effectivePrice ? "Instant Deduct" : "Insuff. Balance"}</span>
+                        <span className="block text-[10px] mt-0.5 font-normal opacity-70">{walletBalance >= singleTotalPrice ? "Instant Deduct" : "Insuff. Balance"}</span>
                       </div>
                       <div onClick={() => setForm(f => ({ ...f, paymentMethod: "cash" }))}
                         className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${form.paymentMethod === "cash" ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/30"}`}>
@@ -1814,7 +1889,7 @@ export default function AgentClients() {
                         <Label className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Payment Amount</Label>
                         <div className="grid grid-cols-2 gap-2">
                           {[
-                            { key: "full", label: "Full Payment", amount: String(effectivePrice) },
+                            { key: "full", label: "Full Payment", amount: String(singleTotalPrice) },
                             { key: "500000", label: "Minimum Deposit", amount: "500000" },
                             { key: "1000000", label: "₦1,000,000", amount: "1000000" },
                             { key: "custom", label: "Custom Amount", amount: "custom" },
@@ -1848,11 +1923,11 @@ export default function AgentClients() {
                       
                       {selectedPkg && form.amountPaid && Number(form.amountPaid) > 0 && (
                         <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl text-xs space-y-1">
-                          <div className="flex justify-between text-[#64748B]"><span>Total Price:</span> <span>₦{effectivePrice.toLocaleString()}</span></div>
+                          <div className="flex justify-between text-[#64748B]"><span>Total Price:</span> <span>₦{singleTotalPrice.toLocaleString()}</span></div>
                           <div className="flex justify-between text-emerald-600 font-bold"><span>Amount Paid:</span> <span>₦{Number(form.amountPaid).toLocaleString()}</span></div>
                           <div className="flex justify-between text-[#0F172A] font-black border-t border-[#E2E8F0] pt-1 mt-1">
                             <span>Balance Remaining:</span> 
-                            <span>₦{Math.max(0, effectivePrice - Number(form.amountPaid)).toLocaleString()}</span>
+                            <span>₦{Math.max(0, singleTotalPrice - Number(form.amountPaid)).toLocaleString()}</span>
                           </div>
                         </div>
                       )}
@@ -1913,9 +1988,9 @@ export default function AgentClients() {
                   {form.paymentMethod === "wallet" && (
                     <div className="bg-[#EEF0FF] border border-[#2D3199]/20 rounded-xl p-4 text-sm">
                       <p className="font-bold text-[#2D3199] mb-1">🏦 Wallet Payment</p>
-                      <p className="text-[#64748B]">₦{effectivePrice.toLocaleString()} will be automatically deducted from your wallet balance to confirm this booking.</p>
+                      <p className="text-[#64748B]">₦{singleTotalPrice.toLocaleString()} will be automatically deducted from your wallet balance to confirm this booking.</p>
                       <p className="text-[#2D3199] font-bold mt-2 pt-2 border-t border-[#2D3199]/10">
-                        Remaining Balance: ₦{Math.max(0, walletBalance - effectivePrice).toLocaleString()}
+                        Remaining Balance: ₦{Math.max(0, walletBalance - singleTotalPrice).toLocaleString()}
                       </p>
                     </div>
                   )}
@@ -1966,7 +2041,7 @@ export default function AgentClients() {
             <div className="pt-4 border-t border-[#E2E8F0] flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#F8FAFC]">
               {regStep === 6 ? (
                 <>
-                  <Button type="button" variant="ghost" onClick={() => setDialogOpen(false)} className="w-full sm:w-auto rounded-xl text-[#94A3B8] hover:bg-[#E2E8F0] font-bold h-12 px-6">
+                  <Button type="button" variant="ghost" onClick={() => { resetWizardState(); setDialogOpen(false); }} className="w-full sm:w-auto rounded-xl text-[#94A3B8] hover:bg-[#E2E8F0] font-bold h-12 px-6">
                     Close
                   </Button>
                   {savedOnlineBooking && (
@@ -1981,8 +2056,9 @@ export default function AgentClients() {
                       batchRegistration.current = null;
                       scannedUploads.current.clear();
                       setSavedOnlineBooking(null);
-                      setForm(f => ({ ...BLANK_FORM, packageId: f.packageId, packageDateId: f.packageDateId, paymentMethod: f.paymentMethod }));
+                      setForm(f => ({ ...BLANK_FORM, specialRequestAddonIds: [], packageId: f.packageId, packageDateId: f.packageDateId, paymentMethod: f.paymentMethod }));
                       setPilgrimType("adult");
+                      setIsCustomAmount(false);
                       setBatchMode(false); setBatchPilgrims([]); setBatchStep("upload"); setBatchActiveIndex(0); setBatchPayments([]); setBatchCropTarget(null); setBatchCropState(null);
                       setIsBatchSubmitting(false); setBatchProgress(0); setBatchResults([]);
                       setRegStep(2);

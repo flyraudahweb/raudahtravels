@@ -29,6 +29,24 @@ export const pilgrimTypeEnum = pgEnum("pilgrim_type", [
   "infant",
 ]);
 
+export type SpecialRequestCategory = "accommodation" | "transport" | "other";
+
+export interface SpecialRequestAddonConfig {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  enabled: boolean;
+  category: SpecialRequestCategory;
+}
+
+export interface SpecialRequestAddonSnapshot {
+  id: string;
+  name: string;
+  price: number;
+  category?: SpecialRequestCategory;
+}
+
 export const bookingsTable = pgTable("bookings", {
   id: text("id").primaryKey().default("gen_random_uuid()"),
   reference: text("reference").unique(),
@@ -104,6 +122,8 @@ export const bookingsTable = pgTable("bookings", {
   // Travel preferences
   departureCity: text("departure_city"),
   specialRequests: text("special_requests"),
+  specialRequestAddons: json("special_request_addons").$type<SpecialRequestAddonSnapshot[]>().default([]),
+  specialRequestTotal: numeric("special_request_total", { precision: 12, scale: 2 }).notNull().default("0"),
 
   // Admin fields
   customData: json("custom_data"),

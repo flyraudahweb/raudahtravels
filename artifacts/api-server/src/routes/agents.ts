@@ -12,6 +12,12 @@ import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 import { ownsPrivateDocument } from "../lib/privateDocuments";
+import {
+  getSpecialRequestAddons,
+  parseBookingSpecialRequestSnapshots,
+  resolveSelectedSpecialRequests,
+  specialRequestAddonIdsSchema,
+} from "../services/specialRequests";
 
 
 const router = Router();
@@ -412,6 +418,11 @@ router.get("/agent/clients", async (req, res) => {
     email: b.email,
     totalPrice: Number(b.totalPrice),
     amountPaid: Number(b.amountPaid),
+    roomPreference: b.roomPreference,
+    roomSurcharge: Number(b.roomSurcharge || 0),
+    specialRequests: b.specialRequests,
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(b.specialRequestAddons),
+    specialRequestTotal: Number(b.specialRequestTotal || 0),
     packageId: b.packageId,
     packageName: b.packageId ? pkgMap[b.packageId]?.name : undefined,
     packageType: b.packageId ? pkgMap[b.packageId]?.type : undefined,
@@ -448,7 +459,7 @@ router.post("/agent/register-client", async (req, res) => {
     passportCopyUrl, profilePhotoUrl, visaNumber,
     dateOfBirth, placeOfBirth, gender, phone, email, nationality,
     ethnicGroup, maritalStatus, levelOfStudy, occupation,
-    address, city, country, roomPreference, departureCity, specialRequests,
+    address, city, country, roomPreference, departureCity, specialRequests, specialRequestAddonIds,
     partner, underCover, observation,
     emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
     fathersName, mothersName, mahramName, mahramRelationship, mahramPassport,
@@ -460,6 +471,11 @@ router.post("/agent/register-client", async (req, res) => {
 
   if (!packageId) return res.status(400).json({ error: "packageId is required" });
   if (!firstName && !lastName) return res.status(400).json({ error: "At least a first or last name is required" });
+  const parsedSpecialRequestIds = specialRequestAddonIdsSchema.safeParse(specialRequestAddonIds);
+  if (!parsedSpecialRequestIds.success) {
+    return res.status(400).json({ error: "Invalid specialRequestAddonIds selection" });
+  }
+  const selectedSpecialRequestIds = parsedSpecialRequestIds.data;
   if (checkoutId !== undefined && !z.string().uuid().safeParse(checkoutId).success)
     return res.status(400).json({ error: "Invalid registration checkout" });
   if (paymentMethod === "wallet" && !checkoutId)
@@ -479,7 +495,14 @@ router.post("/agent/register-client", async (req, res) => {
     const pkg = await db.query.packagesTable.findFirst({ where: eq(packagesTable.id, saved.packageId) });
     return res.status(201).json({
       ...(paymentMethod === "wallet" ? { walletDebited: true } : {}),
-      id: saved.id, reference: saved.reference, status: saved.status, fullName: saved.fullName, packageName: pkg?.name,
+      id: saved.id,
+      reference: saved.reference,
+      status: saved.status,
+      fullName: saved.fullName,
+      packageName: pkg?.name,
+      totalPrice: Number(saved.totalPrice),
+      specialRequestAddons: parseBookingSpecialRequestSnapshots(saved.specialRequestAddons),
+      specialRequestTotal: Number(saved.specialRequestTotal || 0),
     });
   };
   if (previous) return replay(previous);
@@ -608,6 +631,7 @@ router.post("/agent/register-client", async (req, res) => {
             eq(agentPackageDiscountsTable.packageId, packageId),
           ),
         });
+        const priceBeforeDiscount = price;
         if (agentDiscount) {
           const dv = Number(agentDiscount.discountValue);
           if (agentDiscount.discountType === "percentage") {
@@ -616,6 +640,7 @@ router.post("/agent/register-client", async (req, res) => {
             price = Math.max(0, price - dv);
           }
         }
+        const discountAmount = agentDiscount ? Math.round((priceBeforeDiscount - price) * 100) / 100 : 0;
 
         // Apply agent commission as price reduction
         // RULE: Package discount OVERRIDES commission. Commission only applies when no package discount.
@@ -627,6 +652,14 @@ router.post("/agent/register-client", async (req, res) => {
             : Math.min(commRate, price);
           price = Math.max(0, price - commissionAmount);
         }
+
+        const specialRequestCatalog = await getSpecialRequestAddons(tx);
+        const resolvedSpecialRequests = resolveSelectedSpecialRequests(
+          specialRequestCatalog,
+          selectedSpecialRequestIds,
+        );
+        const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
+        price = Math.round((price + specialRequestTotal) * 100) / 100;
         walletPaid = price;
 
         // Check wallet balance against actual discounted price
@@ -661,6 +694,8 @@ router.post("/agent/register-client", async (req, res) => {
           occupation: nullify(occupation), address: nullify(address), city: nullify(city),
           country: nullify(country), roomPreference: nullify(roomPreference) || "Double",
           departureCity: nullify(departureCity), specialRequests: nullify(specialRequests),
+          specialRequestAddons: resolvedSpecialRequests.addons,
+          specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
           partner: nullify(partner), underCover: nullify(underCover), observation: nullify(observation),
           visaNumber: nullify(visaNumber),
           emergencyContactName: nullify(emergencyContactName),
@@ -726,7 +761,9 @@ router.post("/agent/register-client", async (req, res) => {
             clientName: resolvedFullName, packageName: pkg.name, reference: bookingReference,
             // Payment breakdown
             originalPrice: Number(pkg.price), roomSurcharge: surcharge,
-            discountAmount: agentDiscount ? (Number(pkg.price) + surcharge - price - commissionAmount) : 0,
+            specialRequestAddons: resolvedSpecialRequests.addons,
+            specialRequestTotal,
+            discountAmount,
             discountType: agentDiscount?.discountType || null,
             discountValue: agentDiscount ? Number(agentDiscount.discountValue) : 0,
             commissionAmount, commissionType: agent.commissionType, commissionRate: commRate,
@@ -754,6 +791,9 @@ router.post("/agent/register-client", async (req, res) => {
     return res.status(201).json({
       id: booking.id, reference: booking.reference, status: booking.status,
       fullName: booking.fullName, packageName: pkg.name,
+      totalPrice: Number(booking.totalPrice),
+      specialRequestAddons: parseBookingSpecialRequestSnapshots(booking.specialRequestAddons),
+      specialRequestTotal: Number(booking.specialRequestTotal || 0),
       walletDebited: true, newWalletBalance: finalWalletBalance,
     });
   }
@@ -817,6 +857,7 @@ router.post("/agent/register-client", async (req, res) => {
           eq(agentPackageDiscountsTable.packageId, packageId),
         ),
       });
+      const priceBeforeDiscount = price;
       if (agentDiscount) {
         const dv = Number(agentDiscount.discountValue);
         if (agentDiscount.discountType === "percentage") {
@@ -825,6 +866,7 @@ router.post("/agent/register-client", async (req, res) => {
           price = Math.max(0, price - dv);
         }
       }
+      const discountAmount = agentDiscount ? Math.round((priceBeforeDiscount - price) * 100) / 100 : 0;
 
       // Apply agent commission as price reduction
       // RULE: Package discount OVERRIDES commission. Commission only applies when no package discount.
@@ -836,6 +878,14 @@ router.post("/agent/register-client", async (req, res) => {
           : Math.min(commRate, price);
         price = Math.max(0, price - commissionAmount);
       }
+
+      const specialRequestCatalog = await getSpecialRequestAddons(tx);
+      const resolvedSpecialRequests = resolveSelectedSpecialRequests(
+        specialRequestCatalog,
+        selectedSpecialRequestIds,
+      );
+      const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
+      price = Math.round((price + specialRequestTotal) * 100) / 100;
       const clampedPaid = Math.min(rawPaid, price);
 
       const [walkInUser] = await tx.insert(profilesTable).values({
@@ -888,6 +938,8 @@ router.post("/agent/register-client", async (req, res) => {
         roomPreference: nullify(roomPreference) || "Double",
         departureCity: nullify(departureCity),
         specialRequests: nullify(specialRequests),
+        specialRequestAddons: resolvedSpecialRequests.addons,
+        specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
         partner: nullify(partner),
         underCover: nullify(underCover),
         observation: nullify(observation),
@@ -943,7 +995,9 @@ router.post("/agent/register-client", async (req, res) => {
           clientName: resolvedFullName, packageName: pkg.name, reference: bookingReference,
           // Payment breakdown
           originalPrice: Number(pkg.price), roomSurcharge: surcharge,
-          discountAmount: agentDiscount ? (Number(pkg.price) + surcharge - price - commissionAmount) : 0,
+          specialRequestAddons: resolvedSpecialRequests.addons,
+          specialRequestTotal,
+          discountAmount,
           discountType: agentDiscount?.discountType || null,
           discountValue: agentDiscount ? Number(agentDiscount.discountValue) : 0,
           commissionAmount, commissionType: agent.commissionType, commissionRate: commRate,
@@ -980,6 +1034,9 @@ router.post("/agent/register-client", async (req, res) => {
     status: booking.status,
     fullName: booking.fullName,
     packageName: pkg.name,
+    totalPrice: Number(booking.totalPrice),
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(booking.specialRequestAddons),
+    specialRequestTotal: Number(booking.specialRequestTotal || 0),
   });
 });
 

@@ -25,6 +25,7 @@ import whatsappRouter from "./whatsapp";
 import telegramRouter from "./telegram";
 import aiRegistrationRouter from "./ai-registration";
 import { getPackagePaystackKeys, packagePaystackMode, packageSalesModeAllowed } from "../services/payments/packagePaystack";
+import { normalizeSpecialRequestAddons, SPECIAL_REQUEST_ADDONS_SETTING_KEY } from "../services/specialRequests";
 
 const router: IRouter = Router();
 
@@ -72,13 +73,16 @@ router.get("/public/settings", async (_req, res) => {
     const PUBLIC_KEYS = new Set([
       "contact_info", "social_links", "trust_badges", "landing_video_url", "landing_hero",
       "leadership_team", "landing_stats", "about_stats",
-      "room_surcharges", "child_infant_pricing",
+      "room_surcharges", "child_infant_pricing", SPECIAL_REQUEST_ADDONS_SETTING_KEY,
     ]);
     const rows = await db.query.siteSettingsTable.findMany({ where: inArray(siteSettingsTable.key, [...PUBLIC_KEYS]) });
     const result: Record<string, unknown> = {};
     for (const row of rows) {
       if (PUBLIC_KEYS.has(row.key)) result[row.key] = row.value;
     }
+    result[SPECIAL_REQUEST_ADDONS_SETTING_KEY] = normalizeSpecialRequestAddons(
+      result[SPECIAL_REQUEST_ADDONS_SETTING_KEY],
+    );
     return res.json(result);
   } catch (err) {
     console.error("Public settings error:", err);
