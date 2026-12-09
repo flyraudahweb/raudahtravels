@@ -13,6 +13,11 @@ import { claimPaystackSettlement } from "../payments/paystackSettlement";
 import { getOtaConfig, duffelTokenForMode } from "./config";
 import { bookNuiteeHotel, lookupNuiteeBooking } from "./nuitee";
 import { bookNuiteeFlight, lookupNuiteeFlight } from "./nuiteeFlights";
+import {
+  bookTravelportFlight,
+  lookupTravelportFlight,
+  publicTravelportOffer,
+} from "./travelport";
 import { refreshDomesticQuote } from "./flightSuppliers";
 import {
   domesticFareIncrease,
@@ -62,7 +67,13 @@ export async function paystackKey(mode?: string, supplier = "duffel") {
           : mode === "live"
             ? process.env.NUITEE_PAYSTACK_LIVE_SECRET_KEY
             : undefined
-        : undefined;
+        : supplier === "travelport"
+          ? mode === "test"
+            ? process.env.TRAVELPORT_PAYSTACK_TEST_SECRET_KEY
+            : mode === "live"
+              ? process.env.TRAVELPORT_PAYSTACK_LIVE_SECRET_KEY
+              : undefined
+          : undefined;
   const value = String(
     dedicated || row?.value || process.env.PAYSTACK_SECRET_KEY || "",
   );
@@ -192,7 +203,9 @@ export function customerBooking(row: OtaBooking) {
       ? { offer: publicDomesticOffer(row.offer), providerOfferId: null }
       : row.supplier === "nuitee"
         ? { offer: publicNuiteeOffer(row.offer), providerOfferId: null }
-        : {}),
+        : row.supplier === "travelport"
+          ? { offer: publicTravelportOffer(row.offer), providerOfferId: null }
+          : {}),
     contact,
     travellers,
     issue:
@@ -328,6 +341,10 @@ export async function fulfill(reference: string, expectedBookingId?: string) {
           ? await bookNuiteeFlight(savedConfig, row)
           : await bookNuiteeHotel(savedConfig, row);
       return await saveNuiteeBooking(row, result, true);
+    }
+    if (row.supplier === "travelport") {
+      const result = await bookTravelportFlight(savedConfig, row);
+      return await saveTravelportBooking(row, result, true);
     }
     const contact = row.contact as any;
     let result: any;
@@ -748,6 +765,121 @@ async function saveNuiteeBooking(
   );
 }
 
+async function saveTravelportBooking(
+  row: OtaBooking,
+  result:
+    | Awaited<ReturnType<typeof bookTravelportFlight>>
+    | NonNullable<Awaited<ReturnType<typeof lookupTravelportFlight>>>,
+  completingPayment = false,
+) {
+  if (row.status === "cancelled" && result.status !== "cancelled") return row;
+  if (
+    row.status === "confirmed" &&
+    result.status !== "cancelled" &&
+    result.status !== "confirmed"
+  )
+    return row;
+  const stateChanged = row.status !== result.status;
+  const prior = row.providerResult as {
+    workbench_id?: string;
+    offer_id?: string;
+    documents?: Array<{ unique_identifier?: string }>;
+  } | null;
+  const providerResult = {
+    ...result,
+    ...(prior?.workbench_id && !("workbench_id" in result)
+      ? { workbench_id: prior.workbench_id }
+      : {}),
+    ...(prior?.offer_id && !("offer_id" in result)
+      ? { offer_id: prior.offer_id }
+      : {}),
+  };
+  const notice =
+    result.status === "cancelled"
+      ? "The reservation was cancelled. Contact support to review the cancellation terms and refund."
+      : completingPayment
+        ? null
+        : row.providerNotice;
+  const previousDocuments = new Set(
+    (prior?.documents || [])
+      .map((d) => d.unique_identifier)
+      .filter(Boolean),
+  );
+  const newDocuments = (result.documents || []).some(
+    (d) => d.unique_identifier && !previousDocuments.has(d.unique_identifier),
+  );
+  if (
+    !completingPayment &&
+    !stateChanged &&
+    row.providerBookingId === result.id &&
+    row.providerNotice === notice &&
+    row.issue === null &&
+    isDeepStrictEqual(
+      row.providerResult,
+      JSON.parse(JSON.stringify(providerResult)),
+    )
+  )
+    return markSupplierSynced(row);
+  const updated = await db.transaction(async (tx) => {
+    const [saved] = await tx
+      .update(bookings)
+      .set({
+        revision: sql`${bookings.revision}+1`,
+        status: result.status,
+        providerBookingId: result.id,
+        providerResult,
+        issue: null,
+        providerNotice: notice,
+        ...(stateChanged
+          ? { notificationSentAt: null, notificationAttemptAt: null }
+          : {}),
+        syncedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(bookings.id, row.id),
+          completingPayment
+            ? sql`(${bookings.providerBookingId} IS NULL OR ${bookings.providerBookingId} = ${result.id})`
+            : eq(bookings.revision, row.revision),
+          eq(bookings.status, row.status),
+        ),
+      )
+      .returning();
+    if (saved && stateChanged)
+      await tx.insert(otaEventsTable).values({
+        id: randomUUID(),
+        bookingId: row.id,
+        actor: "system",
+        action:
+          result.status === "cancelled"
+            ? "supplier_cancellation_detected"
+            : "provider_confirmed",
+        details: { providerId: result.id },
+      });
+    if (
+      saved &&
+      !completingPayment &&
+      result.status === "confirmed" &&
+      newDocuments
+    )
+      await tx.insert(otaEventsTable).values({
+        id: randomUUID(),
+        bookingId: row.id,
+        actor: "system",
+        action: "ticket_documents_available",
+        details: { providerId: result.id },
+      });
+    return saved;
+  });
+  return (
+    updated ||
+    (await db.query.otaBookingsTable.findFirst({
+      where: eq(bookings.id, row.id),
+    }))!
+  );
+}
+
 // Read-only supplier refresh: never creates or retries a reservation.
 export async function refreshBooking(row: OtaBooking) {
   if (row.supplier === "nuitee") {
@@ -758,6 +890,12 @@ export async function refreshBooking(row: OtaBooking) {
         ? await lookupNuiteeFlight(config, row)
         : await lookupNuiteeBooking(config, row);
     return result ? saveNuiteeBooking(row, result) : row;
+  }
+  if (row.supplier === "travelport") {
+    if (!row.paidAt || row.status === "refunded") return row;
+    const config = await getOtaConfig();
+    const result = await lookupTravelportFlight(config, row);
+    return result ? saveTravelportBooking(row, result) : row;
   }
   if (row.supplier === "bilalsadasub") {
     if (!row.paidAt || row.status === "refunded") return row;

@@ -6,6 +6,7 @@ import {
   bilalTokenForMode,
   primaryFlightSearchReady,
   nuiteeFlightSearchReady,
+  travelportFlightSearchReady,
   type OtaConfig,
 } from "./config";
 import { duffelRequest, OtaError, price } from "./provider";
@@ -16,6 +17,10 @@ import {
   type DomesticFareQuote,
 } from "./domesticFareChecks";
 import { searchNuiteeFlights, nuiteeFlightPlaces } from "./nuiteeFlights";
+import {
+  searchTravelportFlights,
+  travelportFlightPlaces,
+} from "./travelport";
 import { itineraryLegs, type FlightLeg } from "./flightItinerary";
 
 type FlightSearch = {
@@ -302,6 +307,13 @@ export async function prepareDomesticCheckout(
 }
 
 const suppliers: FlightSupplier[] = [
+  {
+    supportsMultiCity: true,
+    isEnabled: travelportFlightSearchReady,
+    covers: () => true,
+    search: searchTravelportFlights,
+    places: travelportFlightPlaces,
+  },
   {
     supportsMultiCity: true,
     isEnabled: nuiteeFlightSearchReady,

@@ -5,13 +5,14 @@ import { otaPaymentKey, paystackRequest, type OtaBooking } from "./booking";
 import { OtaError, validateRefundPayment } from "./provider";
 import { getOtaConfig } from "./config";
 import { NUITEE_API, nuiteeRequest } from "./nuitee";
+import { cancelTravelportFlight, lookupTravelportFlight } from "./travelport";
 import { providerTransactionId } from "../payments/paystackProof";
 
 export const deskQuery = z.object({
   offset: z.coerce.number().int().min(0).max(10000).default(0),
   mode: z.enum(["live", "test"]).default("live"),
   kind: z.enum(["flight", "hotel"]).optional(),
-  supplier: z.enum(["nuitee", "duffel", "bilalsadasub"]).optional(),
+  supplier: z.enum(["nuitee", "duffel", "bilalsadasub", "travelport"]).optional(),
   status: z.enum(["payment_pending", "processing", "confirmed", "cancelled", "requires_review", "refunded"]).optional(),
   payment: z.enum(["paid", "unpaid"]).optional(),
   document: z.enum(["missing", "ready"]).optional(),
@@ -122,4 +123,19 @@ export async function deskCancellationQuote(row: OtaBooking) {
     refund: refund.success ? refund.data : null, penalty: penalty.success ? penalty.data : null,
     destination: typeof value.destination === "string" ? value.destination.slice(0, 50) : null,
   };
+}
+
+export async function deskTravelportStatus(row: OtaBooking) {
+  if (row.supplier !== "travelport" || row.kind !== "flight" || !row.providerBookingId)
+    throw new OtaError("Travelport reservation status lookup is unavailable for this reservation.", 409);
+  const result = await lookupTravelportFlight(await getOtaConfig(), row);
+  if (!result)
+    throw new OtaError("Travelport did not return a reservation record.", 502);
+  return result;
+}
+
+export async function deskCancelTravelportBooking(row: OtaBooking) {
+  if (row.supplier !== "travelport" || row.kind !== "flight" || row.status !== "confirmed" || !row.providerBookingId)
+    throw new OtaError("Supplier cancellation is unavailable for this reservation.", 409);
+  return cancelTravelportFlight(await getOtaConfig(), row);
 }

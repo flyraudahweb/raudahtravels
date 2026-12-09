@@ -78,7 +78,7 @@ export async function duffelRequest(
 }
 export function price(
   config: OtaConfig,
-  kind: "flight" | "hotel" | "bilalsadasub",
+  kind: "flight" | "hotel" | "bilalsadasub" | "travelport",
   amount: string,
   currency: string,
 ) {
@@ -99,6 +99,7 @@ export function price(
     flight: config.flightMarkupPercent,
     hotel: config.hotelMarkupPercent,
     bilalsadasub: config.bilalMarkupPercent,
+    travelport: config.travelportMarkupPercent,
   };
   const [markupN, markupD] = decimalFraction(markups[kind]);
   const [feeN, feeD] = decimalFraction(config.serviceFeeNgn);

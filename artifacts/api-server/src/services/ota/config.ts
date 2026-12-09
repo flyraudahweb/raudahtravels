@@ -30,6 +30,10 @@ export const OTA_SECRET_FIELDS = [
   "bilalLiveToken",
   "nuiteeTestToken",
   "nuiteeLiveToken",
+  "travelportTestClientSecret",
+  "travelportTestPassword",
+  "travelportLiveClientSecret",
+  "travelportLivePassword",
   "webhookTestSecret",
   "webhookLiveSecret",
 ] as const;
@@ -59,6 +63,28 @@ export const configSchema = z
     nuiteeTestToken: z.string().trim().max(512).default(""),
     nuiteeLiveToken: z.string().trim().max(512).default(""),
     nuiteeMarkupPercent: z.number().min(0).max(50).default(0),
+    travelportFlightsEnabled: z.boolean().default(false),
+    travelportSalesEnabled: z.boolean().default(false),
+    travelportMode: z.enum(["test", "live"]).default("test"),
+    travelportMarkupPercent: z.number().min(0).max(50).default(10),
+    travelportContentSources: z
+      .array(z.enum(["GDS", "NDC"]))
+      .min(1)
+      .max(2)
+      .refine((sources) => new Set(sources).size === sources.length)
+      .default(["GDS", "NDC"]),
+    travelportTestClientId: z.string().trim().max(256).default(""),
+    travelportTestClientSecret: z.string().trim().max(512).default(""),
+    travelportTestUsername: z.string().trim().max(256).default(""),
+    travelportTestPassword: z.string().trim().max(512).default(""),
+    travelportTestPcc: z.string().trim().max(32).default(""),
+    travelportTestAccessGroup: z.string().trim().max(128).default(""),
+    travelportLiveClientId: z.string().trim().max(256).default(""),
+    travelportLiveClientSecret: z.string().trim().max(512).default(""),
+    travelportLiveUsername: z.string().trim().max(256).default(""),
+    travelportLivePassword: z.string().trim().max(512).default(""),
+    travelportLivePcc: z.string().trim().max(32).default(""),
+    travelportLiveAccessGroup: z.string().trim().max(128).default(""),
     salesEnabled: z.boolean().default(false),
     mode: z.enum(["test", "live"]).default("test"),
     duffelToken: z.string().trim().max(512).default(""),
@@ -163,6 +189,51 @@ export function nuiteeFlightCheckoutReady(c: OtaConfig) {
     c.flightsEnabled && c.nuiteeFlightSalesEnabled && nuiteeFlightSearchReady(c)
   );
 }
+const TRAVELPORT_PCC_REGEX = /^[a-zA-Z0-9]{3,4}_[a-zA-Z0-9]{2}$/;
+export type TravelportCredentials = {
+  clientId: string;
+  clientSecret: string;
+  username: string;
+  password: string;
+  pcc: string;
+  accessGroup: string;
+};
+export function travelportCredentialsForMode(
+  c: OtaConfig,
+  mode: "test" | "live" = c.travelportMode,
+): TravelportCredentials | null {
+  const clientId =
+    mode === "test" ? c.travelportTestClientId : c.travelportLiveClientId;
+  const clientSecret =
+    mode === "test"
+      ? c.travelportTestClientSecret
+      : c.travelportLiveClientSecret;
+  const username =
+    mode === "test" ? c.travelportTestUsername : c.travelportLiveUsername;
+  const password =
+    mode === "test" ? c.travelportTestPassword : c.travelportLivePassword;
+  const pcc = mode === "test" ? c.travelportTestPcc : c.travelportLivePcc;
+  const accessGroup =
+    mode === "test" ? c.travelportTestAccessGroup : c.travelportLiveAccessGroup;
+  if (pcc && !TRAVELPORT_PCC_REGEX.test(pcc)) return null;
+  if (!clientId || !clientSecret || !username || !password || !(pcc || accessGroup))
+    return null;
+  return { clientId, clientSecret, username, password, pcc, accessGroup };
+}
+export function travelportFlightSearchReady(c: OtaConfig): boolean {
+  return (
+    c.travelportFlightsEnabled &&
+    !!travelportCredentialsForMode(c) &&
+    /^[a-f0-9]{64}$/i.test(process.env.SETTINGS_ENCRYPTION_KEY || "")
+  );
+}
+export function travelportFlightCheckoutReady(c: OtaConfig): boolean {
+  return (
+    c.flightsEnabled &&
+    c.travelportSalesEnabled &&
+    travelportFlightSearchReady(c)
+  );
+}
 function crypt(value: string, decrypt = false) {
   if (decrypt) {
     const [version, iv, tag, body] = value.split(":");
@@ -204,6 +275,18 @@ function configFromStored(value: unknown): OtaConfig {
     bilalLiveToken: process.env.BILALSADASUB_LIVE_API_TOKEN || "",
     nuiteeTestToken: process.env.NUITEE_TEST_API_KEY || "",
     nuiteeLiveToken: process.env.NUITEE_LIVE_API_KEY || "",
+    travelportTestClientId: process.env.TRAVELPORT_TEST_CLIENT_ID || "",
+    travelportTestClientSecret: process.env.TRAVELPORT_TEST_CLIENT_SECRET || "",
+    travelportTestUsername: process.env.TRAVELPORT_TEST_USERNAME || "",
+    travelportTestPassword: process.env.TRAVELPORT_TEST_PASSWORD || "",
+    travelportTestPcc: process.env.TRAVELPORT_TEST_PCC || "",
+    travelportTestAccessGroup: process.env.TRAVELPORT_TEST_ACCESS_GROUP || "",
+    travelportLiveClientId: process.env.TRAVELPORT_LIVE_CLIENT_ID || "",
+    travelportLiveClientSecret: process.env.TRAVELPORT_LIVE_CLIENT_SECRET || "",
+    travelportLiveUsername: process.env.TRAVELPORT_LIVE_USERNAME || "",
+    travelportLivePassword: process.env.TRAVELPORT_LIVE_PASSWORD || "",
+    travelportLivePcc: process.env.TRAVELPORT_LIVE_PCC || "",
+    travelportLiveAccessGroup: process.env.TRAVELPORT_LIVE_ACCESS_GROUP || "",
     duffelTestToken:
       process.env.DUFFEL_TEST_API_TOKEN ||
       (active.startsWith("duffel_test_") ? active : ""),
@@ -283,10 +366,12 @@ export async function saveOtaConfig(patch: unknown, actor: string) {
     next.flightsEnabled &&
     (next.primaryFlightsEnabled ||
       next.bilalFlightsEnabled ||
-      next.nuiteeFlightsEnabled) &&
+      next.nuiteeFlightsEnabled ||
+      next.travelportFlightsEnabled) &&
     !primaryFlightSearchReady(next) &&
     !bilalFlightSearchReady(next) &&
-    !nuiteeFlightSearchReady(next)
+    !nuiteeFlightSearchReady(next) &&
+    !travelportFlightSearchReady(next)
   )
     throw new OtaError(
       "Enable a flight supplier with a key for the selected mode, or turn off flight search",
@@ -399,6 +484,32 @@ export async function saveOtaConfig(patch: unknown, actor: string) {
   ) {
     const { checkNuiteeConnection } = await import("./nuitee");
     await checkNuiteeConnection(next, "live");
+  }
+  if (
+    (next.travelportTestPcc && !TRAVELPORT_PCC_REGEX.test(next.travelportTestPcc)) ||
+    (next.travelportLivePcc && !TRAVELPORT_PCC_REGEX.test(next.travelportLivePcc))
+  )
+    throw new OtaError(
+      "Enter a valid Travelport PCC (for example, 7K99_1G).",
+      400,
+    );
+  if (next.travelportFlightsEnabled && !travelportFlightSearchReady(next))
+    throw new OtaError(
+      "Travelport flight search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
+      400,
+    );
+  if (next.travelportSalesEnabled) {
+    if (
+      !travelportFlightCheckoutReady(next) ||
+      !next.supportEmail ||
+      !otaAppOrigin()
+    )
+      throw new OtaError(
+        "Travelport flight sales require flight search, a support email and HTTPS APP_URL.",
+        400,
+      );
+    const { paystackKey } = await import("./booking");
+    await paystackKey(next.travelportMode, "travelport");
   }
   const stored = { ...next };
   const previousValues = (previous?.value as Record<string, unknown>) || {};

@@ -7,6 +7,8 @@ import {
   getOtaConfig,
   nuiteeHotelCheckoutReady,
   nuiteeHotelSearchReady,
+  travelportFlightCheckoutReady,
+  travelportFlightSearchReady,
 } from "./config";
 import { duffelRequest } from "./provider";
 import { paystackKey } from "./booking";
@@ -84,6 +86,26 @@ export async function checkOtaReadiness() {
         results.nuiteeCheckout = `configured for ${config.nuiteeMode}`;
       } catch {
         results.nuiteeCheckout = `missing a matching Paystack ${config.nuiteeMode} key`;
+      }
+    }
+  }
+  if (
+    config.travelportFlightsEnabled ||
+    config.travelportTestClientId ||
+    config.travelportLiveClientId ||
+    config.travelportTestUsername ||
+    config.travelportLiveUsername
+  ) {
+    results.travelportFlights = travelportFlightSearchReady(config)
+      ? `configured for ${config.travelportMode}; use Check saved connection to verify provider access`
+      : "paused or missing the selected environment’s credentials";
+    results.travelportCheckout = "paused";
+    if (travelportFlightCheckoutReady(config)) {
+      try {
+        await paystackKey(config.travelportMode, "travelport");
+        results.travelportCheckout = `configured for ${config.travelportMode}`;
+      } catch {
+        results.travelportCheckout = `missing a matching Paystack ${config.travelportMode} key`;
       }
     }
   }

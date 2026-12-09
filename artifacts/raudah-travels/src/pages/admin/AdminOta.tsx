@@ -1,4 +1,4 @@
-import { providerDisplay } from "@/lib/providerDisplay";
+import { providerDisplay, supplierDisplayName } from "@/lib/providerDisplay";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useGetProfile } from "@workspace/api-client-react";
@@ -30,6 +30,8 @@ const diagnosticLabels: Record<string, string> = {
   bilalsadasubCheckout: "B checkout",
   nuiteeHotels: "N hotel search",
   nuiteeCheckout: "N hotel checkout",
+  travelportFlights: "Travelport flight search",
+  travelportCheckout: "Travelport checkout",
 };
 
 export default function AdminOta() {
@@ -339,7 +341,8 @@ export default function AdminOta() {
                   </select>
                 </label>
                 <p className="self-center text-sm text-slate-500">
-                  N and B have their own mode and flight search switches.
+                  N, B, and Travelport have their own mode and flight search
+                  switches.
                 </p>
               </div>
               <p className="text-xs text-slate-500">
@@ -659,7 +662,8 @@ export default function AdminOta() {
               )}
               {selected.providerRequestId && (
                 <p className="text-sm">
-                  Api Provider request ID: {selected.providerRequestId}
+                  {supplierDisplayName(selected.supplier, true)} request ID:{" "}
+                  {selected.providerRequestId}
                 </p>
               )}
               {selected.serviceRequest && (
@@ -670,6 +674,9 @@ export default function AdminOta() {
                   </p>
                 </div>
               )}
+              <p className="text-sm">
+                Supplier: {supplierDisplayName(selected.supplier, true)}
+              </p>
               <p className="text-sm">
                 Supplier booking ID:{" "}
                 {selected.providerBookingId || "Not recorded"}
@@ -765,7 +772,8 @@ export default function AdminOta() {
                 }}
               >
                 {selected.supplier !== "nuitee" &&
-                  selected.supplier !== "bilalsadasub" && (
+                  selected.supplier !== "bilalsadasub" &&
+                  selected.supplier !== "travelport" && (
                     <input
                       aria-label="Verified Api Provider order or booking ID"
                       value={providerId}
@@ -805,7 +813,8 @@ export default function AdminOta() {
                       Record a completed customer refund
                     </h3>
                     <p className="text-sm text-slate-600">
-                      Resolve the supplier reservation in Api Provider, then
+                      Resolve the supplier reservation in{" "}
+                      {supplierDisplayName(selected.supplier, true)}, then
                       process any customer refund through Paystack. This
                       verifies a completed full refund; it does not send money
                       or cancel a reservation.

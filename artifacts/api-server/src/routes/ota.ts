@@ -42,6 +42,7 @@ import {
   nuiteeHotelSearchReady,
   nuiteeHotelCheckoutReady,
   nuiteeFlightCheckoutReady,
+  travelportFlightCheckoutReady,
 } from "../services/ota/config";
 import {
   duffelRequest,
@@ -148,6 +149,12 @@ import {
   prebookNuiteeFlight,
   verifyNuiteeFlightPrebook,
 } from "../services/ota/nuiteeFlights";
+import {
+  TRAVELPORT_FLIGHT_PREFIX,
+  checkTravelportConnection,
+  prepareTravelportCheckout,
+  verifyTravelportOffer,
+} from "../services/ota/travelport";
 
 // The existing mobile v1 contract exposes one supplier environment. Keep
 // mixed-mode hotel inventory on the web until the mobile contract models it.
@@ -341,7 +348,10 @@ router.get(
       features: {
         flightSearch: flightSearchReady(c),
         hotelSearch: c.hotelsEnabled,
-        onlineCheckout: c.salesEnabled || nuiteeFlightCheckoutReady(c),
+        onlineCheckout:
+          c.salesEnabled ||
+          nuiteeFlightCheckoutReady(c) ||
+          travelportFlightCheckoutReady(c),
         bookingHistory: true,
         bookingUpdates: true,
         supportRequests: true,
@@ -534,6 +544,8 @@ router.get(
       bilalCheckoutEnabled: bilalFlightCheckoutReady(c),
       nuiteeFlightCheckoutEnabled: nuiteeFlightCheckoutReady(c),
       nuiteeFlightMode: c.nuiteeFlightMode,
+      travelportFlightCheckoutEnabled: travelportFlightCheckoutReady(c),
+      travelportMode: c.travelportMode,
       bilalMode: bilalMode(c),
       mode: c.mode,
       supportEmail: c.supportEmail,
@@ -610,6 +622,11 @@ router.get(
     const offerId = String(req.params.id);
     if (offerId.startsWith(NUITEE_FLIGHT_PREFIX)) {
       const { offer, pricing } = await verifyNuiteeFlight(c, offerId);
+      res.json({ offer, pricing });
+      return;
+    }
+    if (offerId.startsWith(TRAVELPORT_FLIGHT_PREFIX)) {
+      const { offer, pricing } = await verifyTravelportOffer(c, offerId);
       res.json({ offer, pricing });
       return;
     }
@@ -829,6 +846,9 @@ router.post(
       input.offerId.startsWith("nqt_");
     const nFlight =
       input.kind === "flight" && input.offerId.startsWith(NUITEE_FLIGHT_PREFIX);
+    const travelport =
+      input.kind === "flight" &&
+      input.offerId.startsWith(TRAVELPORT_FLIGHT_PREFIX);
     if (input.refreshFlightFare && (!nFlight || !webHotelChannel(req)))
       throw new OtaError("This fare cannot be refreshed here.", 409);
     if (input.editBookingId && !nuitee && !nFlight)
@@ -836,14 +856,16 @@ router.post(
     if (
       nFlight
         ? !nuiteeFlightCheckoutReady(c)
-        : nuitee
-          ? !nuiteeHotelCheckoutReady(c)
-          : domestic
-            ? !bilalFlightCheckoutReady(c)
-            : !c.salesEnabled ||
-              !(input.kind === "flight"
-                ? c.flightsEnabled && c.primaryFlightsEnabled
-                : c.hotelsEnabled)
+        : travelport
+          ? !travelportFlightCheckoutReady(c)
+          : nuitee
+            ? !nuiteeHotelCheckoutReady(c)
+            : domestic
+              ? !bilalFlightCheckoutReady(c)
+              : !c.salesEnabled ||
+                !(input.kind === "flight"
+                  ? c.flightsEnabled && c.primaryFlightsEnabled
+                  : c.hotelsEnabled)
     )
       throw new OtaError(
         "Online booking is not enabled. Please contact support.",
@@ -851,13 +873,21 @@ router.post(
       );
     const mode = nFlight
       ? c.nuiteeFlightMode
-      : nuitee
-        ? c.nuiteeMode
-        : domestic
-          ? bilalMode(c)
-          : c.mode;
+      : travelport
+        ? c.travelportMode
+        : nuitee
+          ? c.nuiteeMode
+          : domestic
+            ? bilalMode(c)
+            : c.mode;
     const supplier =
-      nFlight || nuitee ? "nuitee" : domestic ? "bilalsadasub" : "duffel";
+      nFlight || nuitee
+        ? "nuitee"
+        : travelport
+          ? "travelport"
+          : domestic
+            ? "bilalsadasub"
+            : "duffel";
     await paystackKey(mode, supplier);
     if (supplier === "duffel") requireLiveWebhook(c);
     if (!otaAppOrigin())
@@ -871,13 +901,18 @@ router.post(
     const nFlightQuote = nFlight
       ? await verifyNuiteeFlight(c, input.offerId)
       : null;
+    const travelportCheckout = travelport
+      ? await prepareTravelportCheckout(c, input.offerId)
+      : null;
     let offerId =
       nFlightQuote?.selection.offerId ??
+      travelportCheckout?.sourceOfferId ??
       nuiteeCheckout?.checkout.prebookId ??
       domesticCheckout?.quote.fare.supplierId ??
       id(input.offerId, input.kind === "flight" ? "off" : "quo");
     const offer =
       nFlightQuote?.offer ??
+      travelportCheckout?.offer ??
       nuiteeCheckout?.quote ??
       domesticCheckout?.offer ??
       (await duffelRequest(
@@ -966,6 +1001,7 @@ router.post(
     }
     const pricing =
       nFlightQuote?.pricing ??
+      travelportCheckout?.pricing ??
       nuiteeCheckout?.pricing ??
       domesticCheckout?.pricing ??
       price(c, input.kind, offer.total_amount, offer.total_currency);
@@ -974,7 +1010,7 @@ router.post(
         "The price has changed. Refresh the offer and review the new total before paying.",
         409,
         undefined,
-        nFlight ? "flight_fare_changed" : undefined,
+        nFlight || travelport ? "flight_fare_changed" : undefined,
       );
     const nuiteeSourceKey =
       nFlightQuote?.selection.offerId ??
@@ -982,7 +1018,7 @@ router.post(
       nuiteeCheckout?.checkout.prebookId;
     const checkoutKey = createHash("sha256").update(JSON.stringify(nuiteeSourceKey
       ? [userId, input.kind, mode, nuiteeSourceKey]
-      : [userId, input.kind, mode, supplier, domesticCheckout?.sourceOfferId ?? offerId])).digest("hex");
+      : [userId, input.kind, mode, supplier, travelportCheckout ? input.offerId : domesticCheckout?.sourceOfferId ?? offerId])).digest("hex");
     // Previously saved drafts included traveller identity in this key.
     const legacyCheckoutKey = nuiteeSourceKey
       ? createHash("sha256")
@@ -1160,7 +1196,12 @@ router.post(
                 checkoutSelectionId: input.offerId,
                 nuiteeFlightJourneyKey: nFlightQuote.selection.journeyKey,
               }
-            : nuiteeCheckout
+            : travelportCheckout
+              ? {
+                  ...offer,
+                  id: undefined,
+                }
+              : nuiteeCheckout
               ? {
                   ...offer,
                   id: undefined,
@@ -1331,14 +1372,17 @@ router.post(
     const domestic = row.supplier === "bilalsadasub";
     const nuitee = row.supplier === "nuitee";
     const nFlight = nuitee && row.kind === "flight";
+    const travelport = row.supplier === "travelport";
     if (
       nFlight
         ? !nuiteeFlightCheckoutReady(c) || c.nuiteeFlightMode !== row.mode
-        : nuitee
-          ? !nuiteeHotelCheckoutReady(c) || c.nuiteeMode !== row.mode
-          : domestic
-            ? !bilalFlightCheckoutReady(c) || bilalMode(c) !== row.mode
-            : !c.salesEnabled || c.mode !== row.mode
+        : travelport
+          ? !travelportFlightCheckoutReady(c) || c.travelportMode !== row.mode
+          : nuitee
+            ? !nuiteeHotelCheckoutReady(c) || c.nuiteeMode !== row.mode
+            : domestic
+              ? !bilalFlightCheckoutReady(c) || bilalMode(c) !== row.mode
+              : !c.salesEnabled || c.mode !== row.mode
     )
       throw new OtaError("Online payments are unavailable", 503);
     if (row.supplier === "duffel") requireLiveWebhook(c);
@@ -1360,6 +1404,28 @@ router.post(
     try {
       if (nFlight) {
         await verifyNuiteeFlightPrebook(c, row);
+      } else if (travelport) {
+        const offerToken = (
+          row.offer as { _travelport?: { offerToken?: string } } | null
+        )?._travelport?.offerToken;
+        if (!offerToken)
+          throw new OtaError(
+            "This flight offer is no longer available. Search again before paying.",
+            409,
+            undefined,
+            "flight_offer_unavailable",
+          );
+        const fresh = await verifyTravelportOffer(c, offerToken);
+        if (
+          !sameSupplierAmount(fresh.offer.total_amount, row.supplierAmount) ||
+          fresh.offer.total_currency !== row.supplierCurrency
+        )
+          throw new OtaError(
+            "Supplier pricing has changed. Please start a new search before paying.",
+            409,
+            undefined,
+            "flight_fare_changed",
+          );
       } else if (nuitee) {
         await verifyNuiteePrebook(c, row);
       } else if (domestic) {
@@ -1915,7 +1981,9 @@ router.put(
     const { profile, userId } = await identity(req, true);
     const settings = await saveOtaConfig(req.body, profile.id);
     await audit(null, userId, "settings_updated", {
-      fields: Object.keys(req.body).filter((k) => !/Token|Secret/.test(k)),
+      fields: Object.keys(req.body).filter(
+        (k) => !/Token|Secret|Password/.test(k),
+      ),
     });
     res.json({ settings });
   }),
@@ -1955,12 +2023,26 @@ router.post(
   }),
 );
 router.post(
+  "/ota/admin/suppliers/travelport/check",
+  endpoint(async (req, res) => {
+    await identity(req, true);
+    const parsed = z
+      .object({ mode: z.enum(["test", "live"]).optional() })
+      .parse(req.body ?? {});
+    const result = await checkTravelportConnection(
+      await getOtaConfig(),
+      parsed.mode,
+    );
+    res.json(result);
+  }),
+);
+router.post(
   "/ota/admin/price-preview",
   endpoint(async (req, res) => {
     await identity(req, true);
     const input = z
       .object({
-        kind: z.enum(["flight", "hotel", "bilalsadasub"]),
+        kind: z.enum(["flight", "hotel", "bilalsadasub", "travelport"]),
         amount: z.string().regex(/^\d{1,12}(?:\.\d{1,6})?$/),
         currency: z.string().regex(/^[A-Z]{3}$/),
         pricing: configSchema
@@ -1973,6 +2055,8 @@ router.post(
           .extend({
             bilalMarkupPercent:
               configSchema.shape.bilalMarkupPercent.optional(),
+            travelportMarkupPercent:
+              configSchema.shape.travelportMarkupPercent.optional(),
           }),
       })
       .parse(req.body);
@@ -2288,7 +2372,7 @@ router.get("/ota/admin/follow-ups", endpoint(async (req, res) => {
   const input = z.object({
     offset: z.coerce.number().int().min(0).max(10000).default(0),
     kind: z.enum(["flight", "hotel"]).optional(), reason: z.enum(followupReasons).optional(),
-    supplier: z.enum(["nuitee", "bilalsadasub", "duffel"]).optional(),
+    supplier: z.enum(["nuitee", "bilalsadasub", "duffel", "travelport"]).optional(),
     search: z.string().trim().max(100).optional(), state: z.enum(["open", "resolved"]).default("open"),
   }).parse(req.query);
   const rows = await followupQueue({ ...input, resolved: input.state === "resolved" });
@@ -2386,7 +2470,11 @@ router.post(
       where: eq(bookings.id, String(req.params.id)),
     });
     if (!row || !row.paidAt) throw new OtaError("Paid booking not found", 404);
-    if (row.supplier === "bilalsadasub" || row.supplier === "nuitee") {
+    if (
+      row.supplier === "bilalsadasub" ||
+      row.supplier === "nuitee" ||
+      row.supplier === "travelport"
+    ) {
       const updated = await refreshBooking(row);
       if (updated.revision === row.revision)
         throw new OtaError(
