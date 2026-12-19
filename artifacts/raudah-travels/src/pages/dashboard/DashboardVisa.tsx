@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Plane, Clock, CheckCircle, XCircle, Loader2, ShieldCheck } from "lucide-react";
 
@@ -48,9 +49,15 @@ const STATUS_META: Record<string, { icon: typeof Clock; color: string; bg: strin
 };
 
 export default function DashboardVisa() {
-  const { data, isLoading } = useQuery<{ visas: VisaRecord[] }>({
+  const { data, isLoading, isError, isPaused, refetch } = useQuery<{ visas: VisaRecord[] }>({
     queryKey: ["my-visa"],
-    queryFn: () => fetch("/api/my-visa", { credentials: "include" }).then(r => r.json()),
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/my-visa", { credentials: "include", signal });
+      if (!response.ok) throw new Error("Could not load visas");
+      const body = await response.json();
+      if (!Array.isArray(body?.visas)) throw new Error("Invalid visa response");
+      return body;
+    },
   });
 
   const visas = data?.visas ?? [];
@@ -68,7 +75,7 @@ export default function DashboardVisa() {
         </div>
       </div>
 
-      {isLoading ? (
+      {isError || isPaused || (!isLoading && (!Array.isArray(data?.visas))) ? <LoadError subject="your visas and tickets" retry={refetch} /> : isLoading ? (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-8 h-8 animate-spin text-[#2D3199]" />
         </div>

@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState, useRef } from "react";
 import { useListDocuments, getListDocumentsQueryKey, useCreateDocument } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -23,18 +24,22 @@ const statusConfig: Record<string, { label: string; color: string }> = {
 export default function DashboardDocuments() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { data, isLoading } = useListDocuments({}, { query: { queryKey: getListDocumentsQueryKey({}) } });
+  const { data, isLoading, isError, isPaused, refetch } = useListDocuments({}, { query: { queryKey: getListDocumentsQueryKey({}) } });
   const createDocument = useCreateDocument();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ type: "passport" as const, fileName: "", url: "" });
   const [fileLoading, setFileLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const selection = useRef(0);
   const documents = data?.documents || [];
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const current = ++selection.current;
+    setForm(f => ({ ...f, fileName: "", url: "" }));
+    setFileLoading(false);
     if (file.size > 3 * 1024 * 1024) {
       toast({ title: "File too large", description: "Please choose a file under 3 MB.", variant: "destructive" });
       e.target.value = "";
@@ -43,22 +48,26 @@ export default function DashboardDocuments() {
     setFileLoading(true);
     try {
       const url = await uploadFile(file, "documents");
-      setForm((f) => ({ ...f, fileName: file.name, url }));
+      if (current === selection.current) setForm((f) => ({ ...f, fileName: file.name, url }));
     } catch (err: any) {
+      if (current !== selection.current) return;
       toast({ title: "Upload failed", description: err.message || "Please try again.", variant: "destructive" });
       e.target.value = "";
     } finally {
-      setFileLoading(false);
+      if (current === selection.current) setFileLoading(false);
     }
   };
 
   const resetForm = () => {
+    selection.current++;
+    setFileLoading(false);
     setForm({ type: "passport", fileName: "", url: "" });
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (fileLoading || createDocument.isPending) return;
     if (!form.url) {
       toast({ title: "No file selected", description: "Please choose a file to upload.", variant: "destructive" });
       return;
@@ -84,7 +93,11 @@ export default function DashboardDocuments() {
           <h1 className="text-2xl font-bold font-serif text-primary">Documents</h1>
           <p className="text-muted-foreground text-sm mt-1">Manage your travel documents</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={open} onOpenChange={(next) => {
+          if (createDocument.isPending) return;
+          if (!next) resetForm();
+          setOpen(next);
+        }}>
           <DialogTrigger asChild>
             <Button className="bg-accent text-accent-foreground hover:bg-accent/90" data-testid="button-upload-document">
               <Plus className="w-4 h-4 mr-2" /> Upload Document
@@ -113,6 +126,7 @@ export default function DashboardDocuments() {
                   id="fileUpload"
                   ref={fileInputRef}
                   type="file"
+                  disabled={createDocument.isPending}
                   accept=".pdf,.jpg,.jpeg,.png"
                   onChange={handleFileChange}
                   required
@@ -130,14 +144,14 @@ export default function DashboardDocuments() {
                 data-testid="button-submit-document"
               >
                 <Upload className="w-4 h-4 mr-2" />
-                {fileLoading ? "Reading file…" : createDocument.isPending ? "Uploading…" : "Upload Document"}
+                {fileLoading ? "Uploading file…" : createDocument.isPending ? "Saving…" : "Upload Document"}
               </Button>
             </form>
           </DialogContent>
         </Dialog>
       </div>
 
-      {isLoading ? (
+      {isError || isPaused || (!isLoading && (!Array.isArray(data?.documents))) ? <LoadError subject="your documents" retry={refetch} /> : isLoading ? (
         <div className="space-y-3">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-20 w-full" />)}</div>
       ) : documents.length === 0 ? (
         <Card className="border-dashed">

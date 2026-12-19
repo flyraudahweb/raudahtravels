@@ -1,5 +1,6 @@
+import LoadError from "./LoadError";
 import { useGetDashboardSummary, getGetDashboardSummaryQueryKey } from "@workspace/api-client-react";
-import { BookOpen, CreditCard, Bell, Plane, ArrowRight, TrendingUp, CheckCircle2, Clock, XCircle, CalendarDays, Users } from "lucide-react";
+import { BookOpen, CreditCard, Bell, Plane, ArrowRight, TrendingUp, CheckCircle2, Clock, XCircle, CalendarDays, Users, Pencil } from "lucide-react";
 import { Link } from "wouter";
 import { useUser } from "@clerk/react";
 import { useGetProfile, getGetProfileQueryKey } from "@workspace/api-client-react";
@@ -62,11 +63,11 @@ import TravelUpdates from "@/components/ota/TravelUpdates";
 export default function UserDashboardIndex() {
   const { user } = useUser();
   const { data: profile } = useGetProfile({ query: { queryKey: getGetProfileQueryKey() } });
-  const { data: summary, isLoading } = useGetDashboardSummary({
+  const { data: summary, isLoading, isError, isPaused, refetch } = useGetDashboardSummary({
     query: { queryKey: getGetDashboardSummaryQueryKey() }
   });
 
-  const firstName = profile?.fullName?.split(" ")[0] || user?.firstName || "Pilgrim";
+  const displayName = profile?.fullName?.trim() || user?.fullName?.trim() || user?.firstName || "Pilgrim";
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
 
@@ -79,6 +80,7 @@ export default function UserDashboardIndex() {
     unreadNotifications: summary?.unreadNotifications ?? 0,
   };
 
+  if (isError || isPaused || (!isLoading && (!Array.isArray(summary?.upcomingDepartures) || !Array.isArray(summary?.recentPayments)))) return <LoadError subject="your account summary" retry={refetch} />;
   if (isLoading) {
     return (
       <div className="space-y-8 animate-pulse">
@@ -104,14 +106,19 @@ export default function UserDashboardIndex() {
         <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl pointer-events-none -translate-y-1/2 translate-x-1/2" />
 
         <div className="relative flex items-start justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <p className="text-white/60 text-sm font-semibold mb-1">{greeting},</p>
-            <h1 className="text-2xl md:text-3xl font-black text-white leading-tight mb-2">
-              {firstName} 👋
+            <h1 className="text-2xl md:text-3xl font-black text-white leading-tight mb-2 break-words">
+              {displayName} 👋
             </h1>
             <p className="text-white/55 text-sm max-w-sm">
               Manage your Hajj &amp; Umrah journey from your personal pilgrim portal.
             </p>
+            <Link href="/dashboard/profile"
+              className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-white/90 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white">
+              <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+              Edit name
+            </Link>
           </div>
           <div className="hidden md:flex flex-col items-end gap-2 shrink-0">
             <Link href="/packages"

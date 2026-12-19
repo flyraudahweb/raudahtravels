@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState, useMemo } from "react";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
@@ -53,11 +54,11 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function DashboardBookings() {
-  const { data, isLoading } = useListBookings({}, { query: { queryKey: getListBookingsQueryKey({}) } });
+  const { data, isLoading, isError, isPaused, refetch } = useListBookings({}, { query: { queryKey: getListBookingsQueryKey({}) } });
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
 
-  const allBookings = data?.bookings || [];
+  const allBookings = Array.isArray(data?.bookings) ? data.bookings : [];
 
   const bookings = useMemo(() => {
     let list = allBookings;
@@ -76,6 +77,8 @@ export default function DashboardBookings() {
     acc[k] = allBookings.filter(b => b.status === k).length;
     return acc;
   }, {} as Record<string, number>), [allBookings]);
+
+  if (isError || isPaused || (!isLoading && (!Array.isArray(data?.bookings)))) return <LoadError subject="your bookings" retry={refetch} />;
 
   return (
     <div className="space-y-6" data-testid="page-dashboard-bookings">

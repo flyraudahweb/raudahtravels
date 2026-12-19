@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
 import { useRoute, useLocation } from "wouter";
@@ -163,7 +164,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     }
   };
 
-  const { data: pkg, isLoading, isFetching } = useGetPackage(packageId, {
+  const { data: pkg, isLoading, isFetching, error, refetch } = useGetPackage(packageId, {
     query: { enabled: !!packageId, queryKey: getGetPackageQueryKey(packageId), staleTime: 0 },
   });
   const { data: appConfig, isPending: loadingPaymentConfig } = useQuery<{ paystackEnabled: boolean }>({
@@ -544,6 +545,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     </div>
   );
 
+  if (!pkg && error && error.status !== 404) return <LoadError subject="this package" retry={refetch} />;
   if (!pkg) return <div className="text-center py-12 text-muted-foreground">Package not found.</div>;
 
   const spacesLeft = pkg.maxCapacity - pkg.currentBookings;

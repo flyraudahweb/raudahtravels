@@ -129,13 +129,23 @@ if (process.env.NODE_ENV === "production") {
 
   app.use(express.static(frontendDir, {
     setHeaders(res, filename) {
-      if (path.extname(filename) === ".html")
+      if (path.extname(filename) === ".html") {
+        res.setHeader("Cache-Control", "no-cache");
         res.setHeader("Content-Security-Policy", frontendCSP);
+      }
     },
   }));
 
+  // Older tabs may still request chunks from the previous release.
+  // Never let the CDN cache the SPA HTML under a JavaScript or CSS URL.
+  app.use("/assets", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(404).type("text/plain").send("Asset unavailable");
+  });
+
   // SPA fallback — serve index.html with correct CSP headers
   app.get(/(.*)/, (_req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Content-Security-Policy", frontendCSP);
     res.sendFile(path.join(frontendDir, "index.html"));
   });

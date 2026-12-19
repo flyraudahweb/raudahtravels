@@ -1,18 +1,11 @@
 import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
-import {
-  QueryClient,
-  QueryClientProvider,
-  useQueryClient,
-} from "@tanstack/react-query";
+import AccountSession from "@/components/AccountSession";
 import { Toaster } from "@/components/ui/toaster";
+import RouteErrorBoundary from "@/components/RouteErrorBoundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ClerkProvider, Show, useClerk, useUser } from "@clerk/react";
+import { ClerkProvider } from "@clerk/react";
 import { publishableKeyFromHost } from "@clerk/react/internal";
-import { useEffect, useRef, lazy, Suspense } from "react";
-import {
-  useSyncProfile,
-  getGetProfileQueryKey,
-} from "@workspace/api-client-react";
+import { lazy, Suspense } from "react";
 
 import NotFound from "@/pages/not-found";
 import Home from "@/pages/public/Home";
@@ -27,7 +20,7 @@ import FAQ from "@/pages/public/FAQ";
 import SignInPage from "@/pages/auth/SignInPage";
 import SignUpPage from "@/pages/auth/SignUpPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
-import AuthRedirectPage from "@/pages/auth/AuthRedirectPage";
+import AccountGate from "@/components/AccountGate";
 import TravelBooking from "@/components/ota/TravelBooking";
 
 const UserDashboard = lazy(() => import("@/pages/dashboard/UserDashboard"));
@@ -37,15 +30,6 @@ const FlightsModule = lazy(() => import("@/pages/flights"));
 const HotelsModule = lazy(() => import("@/pages/hotels"));
 const TravelApp = lazy(() => import("@/pages/app/TravelApp"));
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
-
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY || "";
 export const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -53,62 +37,6 @@ function stripBase(path: string): string {
   return basePath && path.startsWith(basePath)
     ? path.slice(basePath.length) || "/"
     : path;
-}
-
-function ProfileSyncer() {
-  const { user, isLoaded } = useUser();
-  const syncProfile = useSyncProfile();
-  const synced = useRef(false);
-  const qc = useQueryClient();
-
-  useEffect(() => {
-    if (!isLoaded || !user || synced.current) return;
-    synced.current = true;
-    syncProfile.mutate(
-      {
-        data: {
-          clerkUserId: user.id,
-          email: user.primaryEmailAddress?.emailAddress ?? "",
-          fullName: user.fullName ?? user.firstName ?? "Pilgrim",
-          avatarUrl: user.imageUrl,
-        },
-      },
-      {
-        onSuccess: () => {
-          qc.invalidateQueries({ queryKey: getGetProfileQueryKey() });
-        },
-      },
-    );
-  }, [isLoaded, user]);
-
-  return null;
-}
-
-function ClerkQueryClientCacheInvalidator() {
-  const { addListener } = useClerk();
-  const client = useQueryClient();
-  const prevUserIdRef = useRef<string | null | undefined>(undefined);
-
-  useEffect(() => {
-    // Remove sensitive drafts saved under browser-wide keys by older releases.
-    try {
-      localStorage.removeItem("user_booking_draft");
-      localStorage.removeItem("agent_client_draft");
-    } catch { /* Storage is optional. */ }
-    const unsubscribe = addListener(({ user }) => {
-      const userId = user?.id ?? null;
-      if (
-        prevUserIdRef.current !== undefined &&
-        prevUserIdRef.current !== userId
-      ) {
-        client.clear();
-      }
-      prevUserIdRef.current = userId;
-    });
-    return unsubscribe;
-  }, [addListener, client]);
-
-  return null;
 }
 
 function AppRoutes() {
@@ -138,11 +66,11 @@ function AppRoutes() {
         <Route path="/sign-in/*?" component={SignInPage} />
         <Route path="/sign-up/*?" component={SignUpPage} />
         <Route path="/forgot-password/*?" component={ForgotPasswordPage} />
-        <Route path="/auth/redirect" component={AuthRedirectPage} />
+        <Route path="/auth/redirect"><AccountGate /></Route>
 
-        <Route path="/dashboard/*?" component={UserDashboard} />
-        <Route path="/agent/*?" component={AgentPortal} />
-        <Route path="/admin/*?" component={AdminConsole} />
+        <Route path="/dashboard/*?"><AccountGate portal="/dashboard" component={UserDashboard} /></Route>
+        <Route path="/agent/*?"><AccountGate portal="/agent" component={AgentPortal} /></Route>
+        <Route path="/admin/*?"><AccountGate portal="/admin" component={AdminConsole} /></Route>
         <Route path="/flights/*?" component={FlightsModule} />
         <Route path="/hotels/*?" component={HotelsModule} />
         <Route path="/travel/bookings/:id">
@@ -198,14 +126,14 @@ function ClerkProviderWithRoutes() {
         },
       }}
     >
-      <QueryClientProvider client={queryClient}>
-        <ClerkQueryClientCacheInvalidator />
-        <ProfileSyncer />
+      <AccountSession>
         <TooltipProvider>
-          <AppRoutes />
+          <RouteErrorBoundary>
+            <AppRoutes />
+          </RouteErrorBoundary>
           <Toaster />
         </TooltipProvider>
-      </QueryClientProvider>
+      </AccountSession>
     </ClerkProvider>
   );
 }

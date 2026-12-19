@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { Switch, Route, useRoute, useLocation } from "wouter";
+import { useState } from "react";
+import { Switch, Route, useRoute, Redirect } from "wouter";
 import { Link } from "wouter";
 import { useUser, useClerk } from "@clerk/react";
 
@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useGetProfile, getGetProfileQueryKey, useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
+import { type UserProfile, useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
 
 function NavItem({ href, label, icon: Icon, exact, badge }: {
   href: string; label: string; icon: typeof LayoutDashboard; exact?: boolean; badge?: number;
@@ -60,7 +60,7 @@ const NAV_GROUPS: { label: string; items: { href: string; label: string; icon: t
       { href: "/flights", label: "Book Flights", icon: Plane },
       { href: "/hotels", label: "Book Hotels", icon: Map },
       { href: "/dashboard/bookings", label: "My Bookings", icon: BookOpen },
-      { href: "/dashboard/packages", label: "Browse Packages", icon: Map },
+      { href: "/packages", label: "Browse Packages", icon: Map },
     ]
   },
   {
@@ -168,92 +168,17 @@ function MobileNavItem({ href, label, icon: Icon, exact }: { href: string; label
   );
 }
 
-export default function UserDashboard() {
-  const { user, isLoaded: isClerkLoaded, isSignedIn } = useUser();
+export default function UserDashboard({ profile }: { profile: UserProfile }) {
+  const { user } = useUser();
   const { signOut } = useClerk();
-  const [, setLocation] = useLocation();
-  const { data: profile, isLoading: isProfileLoading } = useGetProfile({
-    query: { queryKey: getGetProfileQueryKey(), enabled: !!isSignedIn },
-  });
   const { data: notifData } = useListNotifications({}, {
-    query: { queryKey: getListNotificationsQueryKey({}), enabled: !!isSignedIn, refetchInterval: 30000 },
+    query: { queryKey: getListNotificationsQueryKey({}), refetchInterval: 30000 },
   });
-
-  // ── Auth gate: redirect to sign-in if not authenticated ──────────────────
-  useEffect(() => {
-    if (!isClerkLoaded) return;
-    if (!isSignedIn) {
-      setLocation("/sign-in", { replace: true });
-      return;
-    }
-    if (!profile) return;
-    if (!["user", "pilgrim"].includes(profile.role)) {
-      setLocation(["admin", "super_admin", "staff"].includes(profile.role) ? "/admin" : "/agent", { replace: true });
-    }
-  }, [isClerkLoaded, isSignedIn, profile, setLocation]);
 
   const unreadCount = notifData?.unreadCount || 0;
   const displayName = profile?.fullName || user?.fullName || "Pilgrim";
   const initials = displayName.split(" ").map((n: string) => n[0]).slice(0, 2).join("").toUpperCase();
   const [moreOpen, setMoreOpen] = useState(false);
-
-  // ── Block rendering until auth is confirmed ──────────────────────────────
-  if (!isClerkLoaded || !isSignedIn) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Checking authentication…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (isProfileLoading || !profile) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Loading dashboard…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!["user", "pilgrim"].includes(profile.role)) {
-    return null;
-  }
-
-  // ── Block suspended/blocked users ──────────────────────────────────────────
-  const accountStatus = (profile as any).accountStatus;
-  if (accountStatus === "suspended" || accountStatus === "blocked") {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
-        <div className="max-w-md w-full mx-4 bg-white rounded-3xl border border-[#E2E8F0] shadow-xl p-8 text-center">
-          <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 ${accountStatus === "blocked" ? "bg-red-100" : "bg-amber-100"}`}>
-            <ShieldCheck className={`w-8 h-8 ${accountStatus === "blocked" ? "text-red-600" : "text-amber-600"}`} />
-          </div>
-          <h2 className="text-xl font-black text-[#0F172A] mb-2">
-            Account {accountStatus === "blocked" ? "Blocked" : "Suspended"}
-          </h2>
-          <p className="text-[#64748B] text-sm mb-6">
-            {accountStatus === "blocked"
-              ? "Your account has been blocked. Please contact support for assistance."
-              : "Your account has been temporarily suspended. Please contact support for more information."}
-          </p>
-          <div className="flex flex-col gap-3">
-            <a href="mailto:support@raudahtravels.com" className="px-6 py-3 bg-[#2D3199] hover:bg-[#25297F] text-white font-bold rounded-xl transition-colors text-sm">
-              Contact Support
-            </a>
-            <button onClick={() => signOut({ redirectUrl: basePath || "/" })}
-              className="px-6 py-3 bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#64748B] font-bold rounded-xl transition-colors text-sm">
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
       <div className="flex min-h-screen bg-[#F0F2FF]">
@@ -360,10 +285,7 @@ export default function UserDashboard() {
             <Route path="/dashboard" component={UserDashboardIndex} />
             <Route path="/dashboard/my-trips" component={DashboardMyTrips} />
             <Route path="/dashboard/bookings" component={DashboardBookings} />
-            <Route path="/dashboard/packages" component={() => {
-              window.location.href = "/packages";
-              return null;
-            }} />
+            <Route path="/dashboard/packages"><Redirect to="/packages" replace /></Route>
             <Route path="/dashboard/payments" component={DashboardPayments} />
             <Route path="/dashboard/documents" component={DashboardDocuments} />
             <Route path="/dashboard/visa" component={DashboardVisa} />
@@ -373,6 +295,7 @@ export default function UserDashboard() {
             <Route path="/dashboard/amendments" component={DashboardAmendments} />
             <Route path="/dashboard/bookings/:id/pay" component={DashboardPayExisting} />
             <Route path="/dashboard/book/:id" component={BookingWizard} />
+            <Route><Redirect to="/dashboard" replace /></Route>
           </Switch>
         </div>
       </main>

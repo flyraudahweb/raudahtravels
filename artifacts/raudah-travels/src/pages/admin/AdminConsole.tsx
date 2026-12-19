@@ -2,9 +2,10 @@ import { Redirect, Switch, Route, useRoute, useLocation } from "wouter";
 import { Link } from "wouter";
 import { useUser, useClerk } from "@clerk/react";
 
+import { AccountStatus } from "@/components/AccountGate";
 import { basePath } from "@/App";
-import { useGetProfile, getGetProfileQueryKey, useGetMyPermissions, getGetMyPermissionsQueryKey } from "@workspace/api-client-react";
-import { useEffect, useState, createContext, useContext, useMemo } from "react";
+import { type UserProfile, useGetMyPermissions, getGetMyPermissionsQueryKey } from "@workspace/api-client-react";
+import { useState, createContext, useContext, useMemo } from "react";
 import AdminOverview from "./AdminOverview";
 import AdminPackages from "./AdminPackages";
 import AdminPayments from "./AdminPayments";
@@ -267,32 +268,13 @@ function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open
 
 /* ── Main layout ──────────────────────────────────────────────────────────── */
 
-export default function AdminConsole() {
-  const { user, isLoaded: isClerkLoaded, isSignedIn } = useUser();
+export default function AdminConsole({ profile }: { profile: UserProfile }) {
+  const { user } = useUser();
   const { signOut } = useClerk();
   const [location, setLocation] = useLocation();
-  const { data: profile, isLoading: isProfileLoading } = useGetProfile({
-    query: {
-      queryKey: getGetProfileQueryKey(),
-      enabled: !!isSignedIn,       // only fetch profile when signed in
-    },
-  });
   const isStaffOnly = profile?.role === "staff";
 
-  // ── Auth gate: redirect to sign-in if not authenticated ──────────────────
-  useEffect(() => {
-    if (!isClerkLoaded) return;                   // still initialising
-    if (!isSignedIn) {
-      setLocation("/sign-in", { replace: true }); // not logged in → sign-in
-      return;
-    }
-    if (!profile) return;                          // still loading profile
-    if (!["admin", "super_admin", "staff"].includes(profile.role)) {
-      setLocation(profile.role === "agent" ? "/agent" : "/dashboard", { replace: true });
-    }
-  }, [isClerkLoaded, isSignedIn, profile, setLocation]);
-
-  const { data: myPerms, isLoading: loadingPermissions } = useGetMyPermissions({
+  const { data: myPerms, isPending: loadingPermissions, isError: permissionsError } = useGetMyPermissions({
     query: { queryKey: [...getGetMyPermissionsQueryKey(), user?.id], enabled: isStaffOnly, refetchOnWindowFocus: true },
   });
   const ehajjAccess = useEhajjAccess(user?.id, profile?.role === "admin" || isStaffOnly);
@@ -337,33 +319,8 @@ export default function AdminConsole() {
   const sidebarW = collapsed ? "w-16" : "w-60";
   const mainMl   = collapsed ? "md:ml-16" : "md:ml-60";
 
-  // ── Block rendering until auth + role are confirmed ──────────────────────
-  if (!isClerkLoaded || !isSignedIn) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Checking authentication…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (isProfileLoading || !profile || (isStaffOnly && loadingPermissions)) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Loading admin console…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!["admin", "super_admin", "staff"].includes(profile.role)) {
-    // Redirect is handled by useEffect above; render nothing while it redirects
-    return null;
-  }
+  if (isStaffOnly && loadingPermissions) return <AccountStatus />;
+  if (isStaffOnly && (permissionsError || !myPerms)) return <AccountStatus problem="We couldn’t load your staff permissions. Please try again." />;
 
   const allowedLinks = new Set(NAV_GROUPS.flatMap(group => group.items.map(item => item.href)));
   const mobileNav = isStaffOnly
@@ -547,6 +504,7 @@ export default function AdminConsole() {
               <Route path="/admin/passports"    component={AdminPassports} />
               <Route path="/admin/users"        component={AdminUsers} />
               <Route path="/admin/backup"       component={AdminBackup} />
+              <Route><Redirect to="/admin" replace /></Route>
             </Switch>}
           </div>
         </main>

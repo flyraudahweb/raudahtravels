@@ -1,3 +1,4 @@
+import { portalFor } from "@/components/AccountGate";
 import { useState } from "react";
 import { Link, useRoute } from "wouter";
 import { useUser, UserButton } from "@clerk/react";
@@ -40,12 +41,7 @@ export function Navbar() {
   });
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const getDashboardLink = () => {
-    if (!profile) return "/dashboard";
-    if (profile.role === "admin" || profile.role === "super_admin") return "/admin";
-    if (profile.role === "agent") return "/agent";
-    return "/dashboard";
-  };
+  const getDashboardLink = () => portalFor(profile?.role ?? "") ?? "/auth/redirect";
 
   return (
     <header className="fixed top-0 left-0 right-0 z-50 w-full bg-white/95 backdrop-blur-xl shadow-[0_1px_32px_rgba(45,49,153,0.08)] border-b border-[#DCE3F0]">

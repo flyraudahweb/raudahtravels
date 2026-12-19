@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRoute, useLocation } from "wouter";
@@ -33,7 +34,7 @@ export default function DashboardPayExisting() {
   const { toast } = useToast();
 
   const bookingId = params?.id ?? "";
-  const { data: booking, isLoading } = useGetBooking(bookingId);
+  const { data: booking, isLoading, error, refetch } = useGetBooking(bookingId);
 
   const [processing, setProcessing] = useState(false);
   const [done, setDone] = useState(false);
@@ -149,6 +150,7 @@ export default function DashboardPayExisting() {
     </div>
   );
 
+  if (!booking && error && error.status !== 404) return <LoadError subject="your booking" retry={refetch} />;
   if (!booking) return (
     <div className="text-center py-12 text-muted-foreground">Booking not found.</div>
   );

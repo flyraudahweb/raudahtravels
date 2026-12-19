@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
@@ -62,14 +63,14 @@ export default function DashboardAmendments() {
   const [selectedBookingId, setSelectedBookingId] = useState("");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
 
-  const { data: amendmentsData, isLoading } = useQuery({
+  const { data: amendmentsData, isLoading, isError, isPaused, refetch } = useQuery({
     queryKey: ["my-amendments"],
     queryFn: fetchMyAmendments,
   });
   const amendments = amendmentsData?.amendments || [];
 
-  const { data: bookingsData } = useListBookings({}, { query: { queryKey: getListBookingsQueryKey({}) } });
-  const bookings = (bookingsData?.bookings || []).filter((b: any) =>
+  const { data: bookingsData, isError: bookingsError, refetch: retryBookings } = useListBookings({}, { query: { queryKey: getListBookingsQueryKey({}) } });
+  const bookings = (Array.isArray(bookingsData?.bookings) ? bookingsData.bookings : []).filter((b: any) =>
     b.status === "pending" || b.status === "confirmed"
   );
 
@@ -114,6 +115,8 @@ export default function DashboardAmendments() {
         </Button>
       </div>
 
+      {bookingsError && <LoadError subject="your bookings" retry={retryBookings} />}
+
       {/* Info banner */}
       <div className="bg-[#EEF0FF] border border-[#C7CFF8] rounded-2xl p-4 flex gap-3">
         <Pencil className="w-4 h-4 text-[#2D3199] flex-shrink-0 mt-0.5" />
@@ -123,7 +126,7 @@ export default function DashboardAmendments() {
         </div>
       </div>
 
-      {isLoading ? (
+      {isError || isPaused || (!isLoading && (!Array.isArray(amendmentsData?.amendments))) ? <LoadError subject="your amendments" retry={refetch} /> : isLoading ? (
         <div className="space-y-3">{[1,2,3].map(i => <div key={i} className="h-20 bg-white rounded-2xl animate-pulse border border-[#DCE3F0]" />)}</div>
       ) : amendments.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#DCE3F0] p-16 flex flex-col items-center text-center">

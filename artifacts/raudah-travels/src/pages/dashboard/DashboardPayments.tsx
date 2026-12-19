@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useListPayments, getListPaymentsQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
 import { useState } from "react";
@@ -22,11 +23,11 @@ const METHOD_CONFIG: Record<string, { label: string; icon: string; bg: string }>
 };
 
 export default function DashboardPayments() {
-  const { data, isLoading } = useListPayments({}, { query: { queryKey: getListPaymentsQueryKey({}) } });
+  const { data, isLoading, isError, isPaused, refetch } = useListPayments({}, { query: { queryKey: getListPaymentsQueryKey({}) } });
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
 
-  const allPayments = data?.payments || [];
+  const allPayments = Array.isArray(data?.payments) ? data.payments : [];
 
   const payments = allPayments.filter(p => {
     if (statusFilter !== "all" && p.status !== statusFilter) return false;
@@ -66,6 +67,8 @@ export default function DashboardPayments() {
 
   const totalVerified = allPayments.filter(p => p.status === "verified").reduce((s, p) => s + p.amount, 0);
   const totalPending = allPayments.filter(p => p.status === "pending").reduce((s, p) => s + p.amount, 0);
+
+  if (isError || isPaused || (!isLoading && (!Array.isArray(data?.payments)))) return <LoadError subject="your payment history" retry={refetch} />;
 
   return (
     <div className="space-y-6" data-testid="page-dashboard-payments">

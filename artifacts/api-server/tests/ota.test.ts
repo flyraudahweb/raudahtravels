@@ -288,6 +288,7 @@ beforeAll(async () => {
   app.use("/api", (await import("../src/routes/payments")).default);
   app.use("/api", (await import("../src/routes/bookings")).default);
   app.use("/api", (await import("../src/routes/agents")).default);
+  app.use("/api", (await import("../src/routes/auth")).default);
   app.use("/api", (await import("../src/routes/ehajj")).default);
   app.use("/api", (await import("../src/routes/documents")).default);
   app.use("/api", (await import("../src/routes/documentLibrary")).default);
@@ -2102,6 +2103,23 @@ async function legacyRequest(
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
+
+it("preserves a pilgrim's saved profile name on subsequent sign-ins", async () => {
+  const user = "profile-name-test";
+  const syncData = { clerkUserId: user, fullName: "Sign-In Name", email: "profile-name@example.test" };
+  const sync = () => legacyRequest("/auth/profile/sync", user, syncData);
+  expect((await sync()).status).toBe(200);
+
+  const saved = await legacyRequest("/auth/profile", user, { fullName: "  Amina Bello  " }, "PUT");
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toMatchObject({ fullName: "Amina Bello", role: "user" });
+  expect((await legacyRequest("/auth/profile", user, { fullName: " " }, "PUT")).status).toBe(400);
+
+  const signedInAgain = await sync();
+  expect(await signedInAgain.json()).toMatchObject({ fullName: "Amina Bello" });
+  const profile = await legacyRequest("/auth/profile", user, undefined, "GET");
+  expect(await profile.json()).toMatchObject({ fullName: "Amina Bello" });
+});
 
 describe("package checkout consistency", () => {
   async function packageWithCapacity(capacity: number) {

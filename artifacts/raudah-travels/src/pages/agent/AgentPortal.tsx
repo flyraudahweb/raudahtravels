@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
-import { Switch, Route, useRoute, useLocation } from "wouter";
+import { useState } from "react";
+import { Switch, Route, useRoute, Redirect } from "wouter";
 import { Link } from "wouter";
 import { useUser, useClerk } from "@clerk/react";
 
+import { AccountStatus } from "@/components/AccountGate";
 import { basePath } from "@/App";
 import AgentOverview from "./AgentOverview";
 import AgentBookings from "./AgentBookings";
@@ -22,7 +23,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useGetProfile, getGetProfileQueryKey, useGetAgentProfile, getGetAgentProfileQueryKey } from "@workspace/api-client-react";
+import { type UserProfile, useGetAgentProfile, getGetAgentProfileQueryKey } from "@workspace/api-client-react";
 
 function NavItem({ href, label, icon: Icon, exact }: { href: string; label: string; icon: typeof LayoutDashboard; exact?: boolean }) {
   const [isActive] = useRoute(exact ? href : `${href}/*`);
@@ -104,29 +105,12 @@ function AgentMoreSheet({ open, onClose, navItems, mobileNavSet, signOut }: {
   );
 }
 
-export default function AgentPortal() {
-  const { user, isLoaded: isClerkLoaded, isSignedIn } = useUser();
+export default function AgentPortal({ profile }: { profile: UserProfile }) {
+  const { user } = useUser();
   const { signOut } = useClerk();
-  const [, setLocation] = useLocation();
-  const { data: profile, isLoading: isProfileLoading } = useGetProfile({
-    query: { queryKey: getGetProfileQueryKey(), enabled: !!isSignedIn },
+  const { data: agentProfile, isError, isPending } = useGetAgentProfile({
+    query: { queryKey: getGetAgentProfileQueryKey() },
   });
-  const { data: agentProfile } = useGetAgentProfile({
-    query: { queryKey: getGetAgentProfileQueryKey(), enabled: !!isSignedIn },
-  });
-
-  // ── Auth gate: redirect to sign-in if not authenticated ──────────────────
-  useEffect(() => {
-    if (!isClerkLoaded) return;
-    if (!isSignedIn) {
-      setLocation("/sign-in", { replace: true });
-      return;
-    }
-    if (!profile) return;
-    if (profile.role !== "agent") {
-      setLocation(["admin", "super_admin", "staff"].includes(profile.role) ? "/admin" : "/dashboard", { replace: true });
-    }
-  }, [isClerkLoaded, isSignedIn, profile, setLocation]);
 
   const navItems = [
     { href: "/agent", label: "Overview", icon: LayoutDashboard, exact: true },
@@ -152,32 +136,8 @@ export default function AgentPortal() {
   const mobileNavSet = new Set(mobileNav.map(n => n.href));
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // ── Block rendering until auth + role are confirmed ──────────────────────
-  if (!isClerkLoaded || !isSignedIn) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F8FAFC]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Checking authentication…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (isProfileLoading || !profile) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-[#F8FAFC]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-4 border-[#2D3199] border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-[#64748B]">Loading agent portal…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (profile.role !== "agent") {
-    return null;
-  }
+  if (isPending) return <AccountStatus />;
+  if (isError || !agentProfile) return <AccountStatus problem="Your agency profile couldn’t be loaded. Please try again." />;
 
   // ── Block suspended/blocked agents with a notice ──────────────────────────
   const agentStatus = (agentProfile as any)?.status;
@@ -300,6 +260,7 @@ export default function AgentPortal() {
             <Route path="/agent/commissions" component={AgentCommissions} />
             <Route path="/agent/support" component={DashboardSupport} />
             <Route path="/agent/profile" component={AgentProfile} />
+            <Route><Redirect to="/agent" replace /></Route>
           </Switch>
         </div>
       </main>

@@ -1,3 +1,4 @@
+import LoadError from "./LoadError";
 import { useState } from "react";
 import {
   useListSupportTickets, getListSupportTicketsQueryKey,
@@ -37,7 +38,7 @@ function TicketThread({ ticketId, onBack }: { ticketId: string; onBack: () => vo
   const { user } = useUser();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { data: ticket, isLoading } = useGetSupportTicket(ticketId, { query: { enabled: !!ticketId, queryKey: getGetSupportTicketQueryKey(ticketId) } });
+  const { data: ticket, isLoading, error, refetch } = useGetSupportTicket(ticketId, { query: { enabled: !!ticketId, queryKey: getGetSupportTicketQueryKey(ticketId) } });
   const sendMessage = useSendSupportMessage();
   const [message, setMessage] = useState("");
 
@@ -51,8 +52,12 @@ function TicketThread({ ticketId, onBack }: { ticketId: string; onBack: () => vo
   };
 
   if (isLoading) return <div className="space-y-3">{[1,2,3].map(i => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>;
-  if (!ticket) return <p className="text-[#94A3B8] text-center py-12">Ticket not found.</p>;
-
+  if (error || !ticket) return (
+    <div className="space-y-4">
+      <button type="button" className="font-bold text-[#2D3199]" onClick={onBack}>Back to support</button>
+      <LoadError subject="this conversation" retry={refetch} />
+    </div>
+  );
   const cfg = STATUS_CONFIG[(ticket as any).status] || STATUS_CONFIG.open;
   const catInfo = CATEGORIES.find(c => c.id === (ticket as any).category);
   const messages: SupportMessage[] = (ticket as any).messages || [];
@@ -119,7 +124,7 @@ type Step = "list" | "select-category" | "compose" | "thread";
 export default function DashboardSupport() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { data, isLoading } = useListSupportTickets({}, { query: { queryKey: getListSupportTicketsQueryKey({}) } });
+  const { data, isLoading, isError, isPaused, refetch } = useListSupportTickets({}, { query: { queryKey: getListSupportTicketsQueryKey({}) } });
   const createTicket = useCreateSupportTicket();
   const [step, setStep] = useState<Step>("list");
   const [selectedCategory, setSelectedCategory] = useState<string>("");
@@ -128,7 +133,7 @@ export default function DashboardSupport() {
   const [message, setMessage] = useState("");
   const [priority, setPriority] = useState<"low"|"medium"|"high">("medium");
 
-  const tickets = data?.tickets || [];
+  const tickets = Array.isArray(data?.tickets) ? data.tickets : [];
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -224,7 +229,7 @@ export default function DashboardSupport() {
         </Button>
       </div>
 
-      {isLoading ? (
+      {isError || isPaused || (!isLoading && (!Array.isArray(data?.tickets))) ? <LoadError subject="your support requests" retry={refetch} /> : isLoading ? (
         <div className="space-y-3">{[1,2,3].map(i => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
       ) : tickets.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#DCE3F0] p-16 flex flex-col items-center text-center">
