@@ -4,6 +4,7 @@ export * from "./package-dates";
 export * from "./package-accommodations";
 export * from "./agents";
 export * from "./bookings";
+export * from "./ground-staff";
 export * from "./payments";
 export * from "./documents";
 export * from "./document-library";

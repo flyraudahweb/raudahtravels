@@ -1,14 +1,32 @@
 type Service = { id: string; name: string; category: string };
+export type GroundTask = "arrival" | "visa" | "ticket";
+export type GroundCheck = { version: string; done: boolean; by: string | null; at: string | null };
 type RoomDetails = {
   name: string; reference: string | null; tag: number | null;
   room: string | null; addons: Service[]; request: string;
 };
 
 export type GroundRecord = RoomDetails & {
+  checks: Record<GroundTask, GroundCheck>;
+  visaStatus: string | null; expiry: string | null; visaAvailable: boolean; ticketAvailable: boolean;
   id: string; kind: string | null; count: number; lead: RoomDetails | null;
   packageId: string; packageName: string; category: string; type: string;
   departure: string; returnDate: string; city: string | null; route: string | null; airline: string | null;
 };
+
+export function packageTier(row: GroundRecord) {
+  if (/\bluxury\b/i.test(row.packageName)) return "Luxury";
+  if (/\beconomy\b/i.test(row.packageName)) return "Economy";
+  if (/\bpremium\b/i.test(row.packageName)) return "Premium";
+  return row.category.charAt(0).toUpperCase() + row.category.slice(1);
+}
+
+export function needsTask(row: GroundRecord, task: GroundTask) {
+  if (task === "visa") return row.visaAvailable || !!row.visaStatus && !["pending", "awaiting_payment"].includes(row.visaStatus)
+    || !["ticket_only", "accommodation_only", "accommodation_ticket"].includes(row.type);
+  if (task === "ticket") return row.ticketAvailable || !["visa_only", "accommodation_only", "visa_accommodation"].includes(row.type);
+  return true;
+}
 
 const capacities = new Map([["single", 1], ["double", 2], ["twin", 2], ["triple", 3], ["quad", 4]]);
 const rooms = ["", "Single", "Double", "Triple", "Quad"];

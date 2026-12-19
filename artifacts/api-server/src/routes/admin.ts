@@ -38,7 +38,7 @@ import { landingHeroSchema } from "../services/landingHero";
 import { packagePaystackMode, packageSalesModeAllowed, retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
 import { confirmPaidGroup, packageDependants } from "../services/payments/packageConfirmation";
 import { hasStaffGrant } from "../lib/bookingAccess";
-import { groundStaffRoster } from "../services/groundStaff";
+import { groundStaffRoster, groundPilgrim, groundDocument, groundUpdate, updateGroundCheck } from "../services/groundStaff";
 import {
   getSpecialRequestAddons,
   normalizeSpecialRequestAddons,
@@ -101,9 +101,60 @@ router.use("/admin/visa-stats", requireStaffGrant("visa_management"));
 router.use("/admin/visa-providers", requireStaffGrant("visa_management"));
 router.use("/admin/upload", requireStaffGrant("visa_management", "bookings"));
 
-router.get("/admin/ground-staff", requireStaffGrant("ground_staff"), async (_req, res) => {
+router.use("/admin/ground-staff", requireStaffGrant("ground_staff"), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
+  next();
+});
+router.get("/admin/ground-staff", async (_req, res) => {
   return res.json(await groundStaffRoster());
+});
+
+router.get("/admin/ground-staff/:id", async (req, res) => {
+  const person = await groundPilgrim(req.params.id);
+  if (!person) return res.status(404).json({ error: "Confirmed pilgrim not found" });
+  return res.json(person);
+});
+
+router.put("/admin/ground-staff/:id/check", async (req, res) => {
+  const input = groundUpdate.safeParse(req.body);
+  if (!input.success) return res.status(400).json({ error: "Invalid ground check" });
+  const status = await updateGroundCheck(req.params.id, (req as any).adminProfile.id, input.data);
+  if (status === 404) return res.status(404).json({ error: "Confirmed pilgrim not found" });
+  if (status === 409) return res.status(409).json({ error: "This record changed. Review the latest details before continuing." });
+  if (status === 422) return res.status(422).json({ error: "A valid document must be attached before this check can be completed." });
+  return res.json({ success: true });
+});
+
+router.get("/admin/ground-staff/:id/documents/:kind", async (req, res) => {
+  const { kind, id } = req.params;
+  if (kind !== "visa" && kind !== "ticket") return res.sendStatus(404);
+  const file = await groundDocument(id, kind);
+  if (!file) return res.status(404).send("No document attached.");
+  res.set("X-Content-Type-Options", "nosniff");
+  res.set("Content-Security-Policy", "sandbox; default-src 'none'");
+  const folder = kind === "visa" ? "visa" : "tickets";
+  const local = /^\/api\/uploads\/(visa|tickets)\/([\w-]+\.(?:pdf|jpe?g|png|webp))$/i.exec(file);
+  if (local && local[1] === folder) {
+    return res.sendFile(local[2], { root: path.resolve("uploads", folder), cacheControl: false });
+  }
+  const key = privateDocumentKey(file, "documents");
+  if (!key) {
+    const legacy = storedDocumentData(file);
+    if (!legacy) return res.status(409).send("Ask the booking team to upload this document again.");
+    return res.type(legacy.contentType).send(legacy.bytes);
+  }
+  try {
+    const object = await getFromR2(key);
+    const type = safeDocumentContentType(object.contentType);
+    if (!type || !object.body || !object.contentLength || object.contentLength > 15 * 1024 * 1024) {
+      (object.body as Readable | undefined)?.destroy();
+      return res.status(404).send("Document unavailable.");
+    }
+    res.type(type);
+    await pipeline(object.body as Readable, res);
+  } catch {
+    if (!res.headersSent && !res.destroyed) res.status(503).send("Could not open the document. Please try again.");
+  }
 });
 
 // ── Users Management ──────────────────────────────────────────────────────────

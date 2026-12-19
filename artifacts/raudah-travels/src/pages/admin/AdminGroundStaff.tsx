@@ -2,9 +2,10 @@ import { useMemo, useState } from "react";
 import { useUser } from "@clerk/react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle, BedDouble, CalendarDays, CarFront, ClipboardList, RefreshCw, Search, Users,
+  AlertTriangle, BedDouble, CalendarDays, CarFront, ClipboardList, RefreshCw, Search, Users, FileText, Ticket, PlaneLanding,
 } from "lucide-react";
-import { checkRoom, matchesSearch, roomGuidance, type GroundRecord } from "@/lib/groundStaff";
+import { checkRoom, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
+import { GroundActions } from "./GroundPilgrim";
 
 const field = "min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
 const dates = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -55,7 +56,7 @@ function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request">
 }
 
 type Entry = { row: GroundRecord; rule: ReturnType<typeof roomGuidance> };
-function RosterCard({ row, rule }: Entry) {
+function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
   const lead = row.lead;
   return <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm [overflow-wrap:anywhere] sm:p-5">
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_1.05fr_1fr]">
@@ -68,7 +69,10 @@ function RosterCard({ row, rule }: Entry) {
         </div>
         <h2 className="text-lg font-extrabold leading-tight text-slate-900">{row.name}</h2>
         <p className="text-sm font-semibold text-indigo-900">{row.packageName}</p>
-        <p className="text-xs font-medium capitalize text-slate-600">{row.type.replaceAll("_", " ")} · {row.category}</p>
+        <p className="flex flex-wrap items-center gap-2 text-xs font-medium capitalize text-slate-600">
+          <span className="rounded-md bg-indigo-100 px-2 py-1 text-sm font-extrabold text-indigo-950">{packageTier(row)}</span>
+          {row.type.replaceAll("_", " ")}
+        </p>
         <p className="flex items-center gap-1.5 text-xs text-slate-700"><CalendarDays size={14} />{displayDate(row.departure)} – {displayDate(row.returnDate)}</p>
         <p className="text-xs text-slate-600">{[row.city, row.route, row.airline].filter(Boolean).join(" · ")}</p>
       </div>
@@ -95,8 +99,15 @@ function RosterCard({ row, rule }: Entry) {
       </div>
     </div>
     {rule.hasRoom && <RoomCheck rule={rule} />}
+    <GroundActions row={row} task={task} />
   </article>;
 }
+
+const sections = [
+  { key: "arrival", label: "Arrivals", icon: PlaneLanding },
+  { key: "visa", label: "Visas", icon: FileText },
+  { key: "ticket", label: "Tickets", icon: Ticket },
+] as const;
 
 const tabs = [
   { key: "all", label: "All records", icon: Users },
@@ -110,6 +121,9 @@ export default function AdminGroundStaff() {
   const [search, setSearch] = useState("");
   const [packageId, setPackageId] = useState("");
   const [departure, setDeparture] = useState("");
+  const [task, setTask] = useState<GroundTask>("arrival");
+  const [tier, setTier] = useState("");
+  const [progress, setProgress] = useState("");
   const [filter, setFilter] = useState<typeof tabs[number]["key"]>("all");
   const [limit, setLimit] = useState(30);
   const roster = useQuery({
@@ -125,11 +139,14 @@ export default function AdminGroundStaff() {
   const matches = inPackage.filter(({ row }) => {
     const inWindow = departure === "now" ? row.departure <= today && row.returnDate >= today
       : departure === "future" ? row.departure > today : !departure || row.departure === departure;
-    return inWindow && matchesSearch(row, search);
+    const matchesProgress = !progress || (progress === "missing"
+      ? task === "visa" ? !row.visaAvailable : !row.ticketAvailable
+      : row.checks[task].done === (progress === "done"));
+    return needsTask(row, task) && matchesProgress && (!tier || packageTier(row) === tier) && inWindow && matchesSearch(row, search);
   });
   const visible = matches.filter(({ rule }) => filter === "all" || rule[filter]);
   function reset() {
-    setSearch(""); setPackageId(""); setDeparture(""); setFilter("all"); setLimit(30);
+    setSearch(""); setPackageId(""); setDeparture(""); setTier(""); setProgress(""); setFilter("all"); setLimit(30);
   }
 
   return <div className="space-y-4 text-slate-800">
@@ -147,6 +164,14 @@ export default function AdminGroundStaff() {
     {roster.isError ? <p role="alert" className="rounded-xl bg-rose-50 p-4 text-rose-900">{roster.error.message}</p>
       : !roster.isSuccess ? <p role="status">Loading confirmed bookings…</p> : <>
       <section aria-label="Roster filters" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-indigo-50 p-1">
+          {sections.map(({ key, label, icon: Icon }) => <button type="button" key={key} aria-pressed={task === key}
+            onClick={() => { setTask(key); setProgress(""); setFilter("all"); setLimit(30); }}
+            className={"flex min-h-11 flex-wrap items-center justify-center gap-1 rounded-lg px-1 text-sm font-bold " +
+              (task === key ? "bg-white text-indigo-900 shadow-sm" : "text-slate-600")}>
+            <Icon size={16} />{label}
+          </button>)}
+        </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr]">
           <div className="relative sm:col-span-2 lg:col-span-1">
             <Search size={17} className="absolute left-3 top-3.5 text-slate-400" />
@@ -165,6 +190,16 @@ export default function AdminGroundStaff() {
             {departures.map(day => <option key={day} value={day}>{displayDate(day)}</option>)}
           </select>
         </div>
+        <div className="grid grid-cols-2 gap-2">
+          <select aria-label="Package tier" className={field} value={tier} onChange={event => { setTier(event.target.value); setLimit(30); }}>
+            <option value="">All tiers</option>
+            {[...new Set(entries.map(({ row }) => packageTier(row)))].sort().map(name => <option key={name}>{name}</option>)}
+          </select>
+          <select aria-label="Check status" className={field} value={progress} onChange={event => { setProgress(event.target.value); setLimit(30); }}>
+            <option value="">All checks</option><option value="pending">Pending</option><option value="done">Done</option>
+            {task !== "arrival" && <option value="missing">Missing file</option>}
+          </select>
+        </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {tabs.map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-pressed={filter === key}
             onClick={() => { setFilter(key); setLimit(30); }}
@@ -179,7 +214,7 @@ export default function AdminGroundStaff() {
         <button type="button" className="py-1 font-bold text-[#2D3199]" onClick={reset}>Clear filters</button>
       </div>
       {visible.length === 0 && <p className="rounded-xl bg-white p-6 text-center">{entries.length ? "No bookings match these filters." : "No confirmed package bookings yet."}</p>}
-      {visible.slice(0, limit).map(item => <RosterCard key={item.row.id} {...item} />)}
+      {visible.slice(0, limit).map(item => <RosterCard key={task + item.row.id} task={task} {...item} />)}
       {visible.length > limit && <button type="button" onClick={() => setLimit(limit + 30)}
         className="w-full rounded-xl bg-white p-3 text-sm font-bold text-indigo-900">Show more bookings</button>}
     </>}

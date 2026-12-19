@@ -8,7 +8,10 @@ import AdminGroundStaff from "../../raudah-travels/src/pages/admin/AdminGroundSt
 
 vi.mock("@clerk/react", () => ({ useUser: () => ({ user: { id: "ground-staff" } }) }));
 
+const pending = { version: "v1", done: false, at: null, by: null };
 const base: GroundRecord = {
+  checks: { visa: pending, ticket: pending, arrival: pending },
+  visaStatus: "approved", expiry: null, visaAvailable: true, ticketAvailable: false,
   id: "1", name: "Guest One", tag: 320, reference: "RDH-101", count: 1, kind: "adult",
   packageId: "pkg", packageName: "Umrah", category: "standard", type: "umrah",
   departure: "2027-01-05", returnDate: "2027-01-16", room: "Quad", addons: [], request: "",
@@ -41,6 +44,50 @@ it("flags luxury, premium, dependants, missing room details and written exceptio
   expect(matchesSearch(base, "#320 guest")).toBe(true);
 });
 
+it("loads a profile only on demand and saves the selected check without completing other tasks", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const row = { ...base, packageName: "December Economy" };
+  const get = vi.fn().mockResolvedValueOnce(Response.json([row]))
+    .mockResolvedValueOnce(Response.json({ passportNumber: "DEMO-123", hotels: [{ city: "Makkah", hotel: "Example Hotel" }] }))
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockResolvedValueOnce(Response.json([{ ...row, checks: { ...row.checks, arrival: { ...pending, done: true, version: "v2" } } }]));
+  vi.stubGlobal("fetch", get);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new QueryClient();
+  async function click(label: string) {
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.textContent).toContain(label);
+    });
+    const button = [...container.querySelectorAll("button")].find(item => item.textContent?.includes(label));
+    await act(async () => button!.click());
+  }
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AdminGroundStaff))));
+    await click("View full pilgrim info");
+    expect(get.mock.calls[1][0]).toBe("/api/admin/ground-staff/1");
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.textContent).toContain("Example Hotel");
+      expect(container.textContent).toContain("DEMO-123");
+    });
+    await click("Mark as done");
+    expect(JSON.parse(get.mock.calls[2][1].body)).toEqual({ task: "arrival", version: "v1", done: true });
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.textContent).toContain("Reopen");
+    });
+    await click("Visas");
+    expect(container.textContent).toContain("Visa review · Pending");
+    expect(container.textContent).not.toContain("DEMO-123");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("surfaces requests, filters by transport and hides stale data when access is revoked", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const get = vi.fn().mockResolvedValueOnce(Response.json([
@@ -61,6 +108,13 @@ it("surfaces requests, filters by transport and hides stale data when access is 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AdminGroundStaff))));
     await see("Double · 2 max");
+    await act(async () => button("Visas").click());
+    expect(container.textContent).toContain("Visa review");
+    expect(container.querySelector("a")?.getAttribute("href")).toContain("/documents/visa");
+    await act(async () => button("Tickets").click());
+    expect(container.textContent).toContain("Ticket review");
+    expect(button("Mark as done").disabled).toBe(true);
+    await act(async () => button("Arrivals").click());
     expect(container.textContent).toContain("Wheelchair");
     await act(async () => button("Transport").click());
     expect(container.textContent).toContain("VIP Transport");

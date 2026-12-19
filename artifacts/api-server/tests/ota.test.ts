@@ -192,6 +192,8 @@ beforeAll(async () => {
   setupTrace("applying exported schema");
   await module.pool.query(schema);
   await module.pool.query("DROP TABLE ota_api_keys");
+  await module.pool.query("DROP TABLE ground_staff_checks");
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0029_ground_staff_checks.sql"), "utf8"));
   await module.pool.query(
     await readFile(
       path.join(root, "lib/db/drizzle/0012_ota_api_keys.sql"),
@@ -2161,7 +2163,43 @@ describe("package checkout consistency", () => {
       name: "Junior", request: "Allergy", lead: expect.objectContaining({ name: "Lead", request: "Wheelchair" }),
     }));
     expect(JSON.stringify(rows)).not.toMatch(/SECRET|price|passport|700000|500000/i);
+    const details = path + "/" + parent;
+    const profile = await legacyRequest(details, staff, undefined, "GET");
+    expect(profile.status).toBe(200);
+    expect(await profile.json()).toMatchObject({ passportNumber: "SECRET", hotels: [] });
+    const check = (task: string, version: string, done = true) =>
+      legacyRequest(details + "/check", staff, { task, done, version }, "PUT");
+    const getLead = async () => (await (await roster(staff)).json()).find((item: any) => item.id === parent);
+    const initial = await getLead();
+    expect((await check("visa", initial.checks.visa.version)).status).toBe(422);
+    const updates = await Promise.all([1, 2].map(() => check("arrival", initial.checks.arrival.version)));
+    expect(updates.map(r => r.status).sort()).toEqual([200, 409]);
+    const checked = await getLead();
+    expect(checked.checks.arrival).toMatchObject({ done: true, by: "Saudi Staff" });
+    expect((await check("arrival", checked.checks.arrival.version, false)).status).toBe(200);
+    const pdf = "data:application/pdf;base64," + Buffer.from("%PDF-test").toString("base64");
+    const visaId = randomUUID();
+    await module.db.insert(module.visaApplicationsTable).values({
+      id: visaId, bookingId: parent, status: "approved", visaDocumentUrl: pdf, ticketDocumentUrl: pdf,
+    });
+    const attached = await getLead();
+    expect(attached).toMatchObject({ visaStatus: "approved", visaAvailable: true, ticketAvailable: true });
+    expect(JSON.stringify(attached)).not.toContain("base64");
+    for (const kind of ["visa", "ticket"]) {
+      const file = await legacyRequest(details + "/documents/" + kind, staff, undefined, "GET");
+      expect(file.headers.get("content-type")).toContain("application/pdf");
+      expect((await check(kind, attached.checks[kind].version)).status).toBe(200);
+    }
+    await module.db.update(module.visaApplicationsTable).set({ visaDocumentUrl: null }).where(eq(module.visaApplicationsTable.id, visaId));
+    expect((await getLead()).checks).toMatchObject({ visa: { done: false }, ticket: { done: true }, arrival: { done: false } });
+    await module.db.update(module.bookingsTable).set({isArchived: true}).where(eq(module.bookingsTable.id, parent));
+    expect((await legacyRequest(details, staff, undefined, "GET")).status).toBe(404);
+    expect((await legacyRequest(details + "/documents/ticket", staff, undefined, "GET")).status).toBe(404);
+    expect((await check("ticket", attached.checks.ticket.version)).status).toBe(404);
     expect((await assign("super", [])).status).toBe(200);
+    expect((await legacyRequest(details, staff, undefined, "GET")).status).toBe(403);
+    expect((await legacyRequest(details + "/documents/visa", staff, undefined, "GET")).status).toBe(403);
+    expect((await check("arrival", initial.checks.arrival.version)).status).toBe(403);
     expect((await roster(staff)).status).toBe(403);
   });
 
