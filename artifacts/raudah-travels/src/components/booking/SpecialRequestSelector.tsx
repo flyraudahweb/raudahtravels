@@ -1,4 +1,5 @@
-import { BedDouble, Car, Check, Sparkles } from "lucide-react";
+import { useId } from "react";
+import { BedDouble, TrainFront, Check, Sparkles } from "lucide-react";
 import {
   type SpecialRequestAddonConfig,
   type SpecialRequestCategory,
@@ -18,7 +19,7 @@ function getCategoryIcon(category: SpecialRequestCategory) {
     case "accommodation":
       return BedDouble;
     case "transport":
-      return Car;
+      return TrainFront;
     default:
       return Sparkles;
   }
@@ -45,8 +46,11 @@ export function SpecialRequestSelector({
   multiplier = 1,
   compact = false,
 }: SpecialRequestSelectorProps) {
+  const group = useId();
   const enabledAddons = addons.filter((a) => a.enabled);
-  if (enabledAddons.length === 0) return null;
+  const room = enabledAddons.find(a => a.id === "two_person_room");
+  const includesRoom = addons.some(a => a.id === "two_person_room");
+  if (!includesRoom && !enabledAddons.length) return null;
 
   const safeMultiplier =
     Number.isFinite(multiplier) && multiplier > 1 ? Math.floor(multiplier) : 1;
@@ -76,12 +80,11 @@ export function SpecialRequestSelector({
                 : "text-sm font-bold text-[#1C1F66]"
             }
           >
-            Special Requests{" "}
-            <span className="font-normal text-[#64748B]">(Optional Add-ons)</span>
+            Special requests
           </p>
           {!compact && (
             <p className="text-xs text-[#64748B] mt-0.5">
-              Customize your pilgrimage experience with optional upgrades.
+              Prices are per pilgrim.
             </p>
           )}
         </div>
@@ -100,12 +103,30 @@ export function SpecialRequestSelector({
         )}
       </div>
 
-      <div
-        className={`grid grid-cols-1 sm:grid-cols-2 ${
-          compact ? "gap-2" : "gap-3"
-        }`}
-      >
-        {enabledAddons.map((addon) => {
+      {includesRoom && <fieldset>
+        <legend className="mb-2 text-xs font-semibold text-slate-700">People per room</legend>
+        <div className="grid grid-cols-2 gap-2">
+          {([4, 2] as const).map(size => {
+            if (size === 2 && !room) return null;
+            const checked = (size === 2) === selectedSet.has("two_person_room");
+            return (
+              <label key={size} className={`flex cursor-pointer items-center gap-2 rounded-xl border-2 p-3 focus-within:ring-2 focus-within:ring-indigo-200 ${checked ? "border-[#2D3199] bg-[#EEF0FF]/70" : "border-[#DCE3F0] bg-white"}`}>
+                <input type="radio" name={group} checked={checked} value={size}
+                  onChange={() => toggleAddon("two_person_room")}
+                  className="h-4 w-4 shrink-0 accent-[#2D3199]" />
+                <span className="text-sm font-bold text-[#1C1F66]">
+                  {size} people
+                  <span className="block text-xs font-medium text-slate-600">
+                    {size === 4 ? "Included" : `+₦${room?.price.toLocaleString()} / pilgrim`}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>}
+      <div className={compact ? "space-y-2" : "space-y-3"}>
+        {enabledAddons.filter(a => a.id !== "two_person_room").map((addon) => {
           const isSelected = selectedSet.has(addon.id);
           const Icon = getCategoryIcon(addon.category);
           const lineTotal = addon.price * safeMultiplier;

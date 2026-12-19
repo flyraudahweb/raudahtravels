@@ -50,7 +50,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
     ["December 16th ECONOMY", 800_000],
     ["Other package", 500_000],
   ] as const)("quotes and records matching per-pilgrim room upgrades for %s", (name, price) => {
-    const ids = ["two_person_room", "vip_transport"];
+    const ids = ["two_person_room", "speed_train"];
     const web = webParseSpecialRequestAddons(DEFAULT_SPECIAL_REQUEST_ADDONS, name);
     const saved = resolveSelectedSpecialRequests(DEFAULT_SPECIAL_REQUEST_ADDONS, ids, name);
     expect(webCalculateSpecialRequestsTotal(web, ids)).toBe(price + 200_000);
@@ -58,26 +58,26 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
     expect(saved.perPilgrimTotalKobo).toBe((price + 200_000) * 100);
   });
 
-  it("keeps editable room prices through settings validation and rejects invalid amounts", () => {
+  it("locks room prices and restricts accommodation and transport to the supported options", () => {
     const item = { ...DEFAULT_SPECIAL_REQUEST_ADDONS[0], roomPrices: { luxury: 1200000, economy: 900000 } };
-    const result = validateSpecialRequestAddonsInput([item]);
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(result.error);
-    const catalog = normalizeSpecialRequestAddons(result.addons);
-    expect(webParseSpecialRequestAddons(catalog, "Luxury")[0].price).toBe(1200000);
-    expect(resolveSelectedSpecialRequests(catalog, [item.id], "Economy").perPilgrimTotalNgn).toBe(900000);
-    expect(validateSpecialRequestAddonsInput([{ ...item, roomPrices: { luxury: -1, economy: 100 } }]).ok).toBe(false);
+    expect(validateSpecialRequestAddonsInput([item]).ok).toBe(false);
+    expect(validateSpecialRequestAddonsInput([{ ...DEFAULT_SPECIAL_REQUEST_ADDONS[0], price: 1 }]).ok).toBe(false);
+    expect(validateSpecialRequestAddonsInput([{ ...DEFAULT_SPECIAL_REQUEST_ADDONS[1], id: "bus" }]).ok).toBe(false);
+    const catalog = normalizeSpecialRequestAddons([item, { ...item, id: "single" }, { ...item, id: "bus", category: "transport" }]);
+    expect(catalog.map(item => item.id)).toEqual(["two_person_room", "speed_train"]);
+    expect(webParseSpecialRequestAddons(catalog, "Luxury")[0].price).toBe(1000000);
+    expect(resolveSelectedSpecialRequests(catalog, [item.id], "Economy").perPilgrimTotalNgn).toBe(800000);
   });
 
   describe("Default catalog", () => {
-    it("exposes two_person_room (500,000 NGN) and vip_transport (200,000 NGN)", () => {
+    it("exposes two_person_room (500,000 NGN) and speed_train (200,000 NGN)", () => {
       expect(DEFAULT_SPECIAL_REQUEST_ADDONS).toHaveLength(2);
 
       const twoPersonRoom = DEFAULT_SPECIAL_REQUEST_ADDONS.find(
         (a) => a.id === "two_person_room",
       );
-      const vipTransport = DEFAULT_SPECIAL_REQUEST_ADDONS.find(
-        (a) => a.id === "vip_transport",
+      const speedTrain = DEFAULT_SPECIAL_REQUEST_ADDONS.find(
+        (a) => a.id === "speed_train",
       );
 
       expect(twoPersonRoom).toEqual({
@@ -90,11 +90,11 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
         category: "accommodation",
       });
 
-      expect(vipTransport).toEqual({
-        id: "vip_transport",
-        name: "VIP Transport",
+      expect(speedTrain).toEqual({
+        id: "speed_train",
+        name: "Speed Train",
         description:
-          "Private VIP ground transportation throughout the pilgrimage.",
+          "Travel by high-speed train between Makkah and Madinah.",
         price: 200_000,
         enabled: true,
         category: "transport",
@@ -143,14 +143,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       const fromJson = normalizeSpecialRequestAddons(JSON.stringify(custom));
 
       const expected: SpecialRequestAddonConfig[] = [
-        {
-          id: "two_person_room",
-          name: "2-Person Room Upgrade",
-          description: "Deluxe 2-bed room",
-          price: 650_000,
-          enabled: true,
-          category: "accommodation",
-        },
+        ...DEFAULT_SPECIAL_REQUEST_ADDONS,
         {
           id: "wheelchair_assist",
           name: "Wheelchair Assistance",
@@ -185,9 +178,8 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
         },
       ]);
 
-      expect(result).toHaveLength(1);
-      expect(result[0].name).toBe("VIP Transport First");
-      expect(result[0].price).toBe(250_000);
+      expect(result).toHaveLength(2);
+      expect(result[1]).toMatchObject({ id: "speed_train", name: "Speed Train", price: 250_000 });
     });
 
     it("clamps negative, NaN, and non-finite prices to 0 and skips entries with missing id/name", () => {
@@ -201,6 +193,8 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       ]);
 
       expect(result.map((r) => ({ id: r.id, price: r.price }))).toEqual([
+        { id: "two_person_room", price: 500_000 },
+        { id: "speed_train", price: 200_000 },
         { id: "neg_price", price: 0 },
         { id: "nan_price", price: 0 },
         { id: "inf_price", price: 0 },
@@ -216,7 +210,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
           id: "two_person_room",
           name: " 2-Person Room ",
           description: " Upgraded ",
-          price: 550_000,
+          price: 500_000,
           enabled: true,
           category: "accommodation",
         },
@@ -230,9 +224,9 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
 
       expect(res.ok).toBe(true);
       if (res.ok) {
-        expect(res.addons).toHaveLength(2);
-        expect(res.addons[0].name).toBe("2-Person Room");
-        expect(res.addons[1]).toEqual({
+        expect(res.addons).toHaveLength(3);
+        expect(res.addons[0].name).toBe("2-Person Room Upgrade");
+        expect(res.addons[2]).toEqual({
           id: "fast_track_visa",
           name: "Fast-Track Visa",
           description: "",
@@ -324,7 +318,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       });
 
       const transport = resolveSelectedSpecialRequests(DEFAULT_SPECIAL_REQUEST_ADDONS, [
-        "vip_transport",
+        "speed_train",
       ]);
       expect(transport.perPilgrimTotalNgn).toBe(200_000);
       expect(transport.perPilgrimTotalKobo).toBe(20_000_000);
@@ -332,11 +326,11 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
 
     it("resolves both default addons to 700,000 NGN / 70,000,000 kobo and scales cleanly for multi-pilgrim bookings", () => {
       const both = resolveSelectedSpecialRequests(DEFAULT_SPECIAL_REQUEST_ADDONS, [
-        "vip_transport",
+        "speed_train",
         "two_person_room",
       ]);
 
-      expect(both.addons.map((a) => a.id)).toEqual(["two_person_room", "vip_transport"]);
+      expect(both.addons.map((a) => a.id)).toEqual(["two_person_room", "speed_train"]);
       expect(both.perPilgrimTotalNgn).toBe(700_000);
       expect(both.perPilgrimTotalKobo).toBe(70_000_000);
 
@@ -351,8 +345,8 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
         "two_person_room",
         "two_person_room",
         " two_person_room ",
-        "vip_transport",
-        "vip_transport",
+        "speed_train",
+        "speed_train",
       ]);
 
       expect(resolved.addons).toHaveLength(2);
@@ -368,15 +362,15 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
 
       const resolved = resolveSelectedSpecialRequests(catalog, [
         "two_person_room",
-        "vip_transport",
+        "speed_train",
         "non_existent_addon",
         "__proto__",
       ]);
 
       expect(resolved.addons).toEqual([
         {
-          id: "vip_transport",
-          name: "VIP Transport",
+          id: "speed_train",
+          name: "Speed Train",
           price: 200_000,
           category: "transport",
         },
@@ -385,7 +379,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       expect(resolved.perPilgrimTotalKobo).toBe(20_000_000);
     });
 
-    it("applies custom admin-configured prices and preserves snapshot immutability", () => {
+    it("ignores stale room overrides, keeps the transport price and preserves snapshots", () => {
       const catalog: SpecialRequestAddonConfig[] = [
         {
           id: "two_person_room",
@@ -407,11 +401,11 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
 
       const resolved = resolveSelectedSpecialRequests(catalog, [
         "two_person_room",
-        "vip_transport",
+        "speed_train",
       ]);
 
-      expect(resolved.perPilgrimTotalNgn).toBe(900_000);
-      expect(resolved.perPilgrimTotalKobo).toBe(90_000_000);
+      expect(resolved.perPilgrimTotalNgn).toBe(775_000);
+      expect(resolved.perPilgrimTotalKobo).toBe(77_500_000);
 
       // Mutating catalog afterwards must NOT affect the stored booking snapshot
       catalog[0].price = 999_999;
@@ -419,7 +413,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       expect(resolved.addons[0]).toEqual({
         id: "two_person_room",
         name: "2-Person Room Upgrade",
-        price: 625_000,
+        price: 500_000,
         category: "accommodation",
       });
     });
@@ -446,8 +440,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       });
 
       const storedCatalog = await getSpecialRequestAddons();
-      expect(storedCatalog).toHaveLength(1);
-      expect(storedCatalog[0].price).toBe(600_000);
+      expect(storedCatalog).toEqual(DEFAULT_SPECIAL_REQUEST_ADDONS);
     });
 
     it("safely parses booking snapshots including legacy null/undefined and stringified JSON", () => {
@@ -544,16 +537,16 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       const selectionCases: string[][] = [
         [],
         ["two_person_room"],
-        ["vip_transport"],
-        ["two_person_room", "vip_transport"],
-        ["two_person_room", "two_person_room", "vip_transport"],
+        ["speed_train"],
+        ["two_person_room", "speed_train"],
+        ["two_person_room", "two_person_room", "speed_train"],
         ["disabled_addon", "unknown_id"],
         ["two_person_room", "disabled_addon", "unknown_id"],
       ];
 
       for (const ids of selectionCases) {
         const backend = resolveSelectedSpecialRequests(catalog, ids);
-        const frontend = webCalculateSpecialRequestsTotal(catalog, ids);
+        const frontend = webCalculateSpecialRequestsTotal(webParseSpecialRequestAddons(catalog), ids);
         expect(frontend).toBe(backend.perPilgrimTotalNgn);
       }
     });
@@ -588,7 +581,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       );
     });
 
-    it("seeds site_settings idempotently with valid JSON matching DEFAULT_SPECIAL_REQUEST_ADDONS", () => {
+    it("converts the original idempotent seed to the current catalogue", () => {
       expect(sqlText).toMatch(/INSERT INTO site_settings\s*\(\s*id,\s*key,\s*value,\s*updated_at\s*\)/i);
       expect(sqlText).toMatch(/ON CONFLICT\s*\(\s*key\s*\)\s*DO NOTHING;/i);
 
@@ -596,7 +589,7 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
       expect(jsonMatch).not.toBeNull();
 
       const seeded = JSON.parse(jsonMatch![1]);
-      expect(seeded).toEqual(DEFAULT_SPECIAL_REQUEST_ADDONS);
+      expect(normalizeSpecialRequestAddons(seeded)).toEqual(DEFAULT_SPECIAL_REQUEST_ADDONS);
     });
   });
 });

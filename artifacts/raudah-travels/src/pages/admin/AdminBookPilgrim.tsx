@@ -15,7 +15,7 @@ import {
 import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
+import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
@@ -70,7 +70,6 @@ const GENDERS         = ["male", "female"];
 const NATIONALITIES   = ["Nigerian", "Burkinabe", "Nigerien", "Ghanaian", "Senegalese", "Cameroonian", "Other"];
 const MARITAL_STATUS  = ["Single", "Married", "Divorced", "Widowed"];
 const LEVEL_OF_STUDY  = ["None", "Primary", "Secondary", "Tertiary", "Postgraduate"];
-const ROOM_PREFS      = ["Single", "Double", "Triple", "Quad"];
 
 const ETHNIC_GROUPS = [
   "Hausa", "Fulani", "Yoruba", "Igbo", "Ijaw", "Kanuri",
@@ -382,7 +381,7 @@ export default function AdminBookPilgrim() {
             specialRequests: "",
             ...parsed.travel,
             specialRequestAddonIds: Array.isArray(parsed.travel.specialRequestAddonIds)
-              ? parsed.travel.specialRequestAddonIds
+              ? parsed.travel.specialRequestAddonIds.filter((id: string) => id !== "vip_transport")
               : [],
           });
         }
@@ -441,11 +440,6 @@ export default function AdminBookPilgrim() {
     queryFn: () => fetch("/api/public/settings").then(r => r.json()),
     staleTime: 60_000,
   });
-  const roomSurcharges: Record<string, number> = (() => {
-    const raw = pubSettings?.["room_surcharges"];
-    if (raw && typeof raw === "object") return raw as Record<string, number>;
-    return { single: 0, double: 0, triple: 0, quad: 0, quint: 0 };
-  })();
   const childInfantPricing: { childPrice?: number; infantPrice?: number } = (() => {
     const raw = pubSettings?.["child_infant_pricing"];
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
@@ -471,8 +465,8 @@ export default function AdminBookPilgrim() {
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
   const specialRequestAddons = useMemo(
-    () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name),
-    [pubSettings?.["special_request_addons"], selectedPkg?.name],
+    () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type),
+    [pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type],
   );
 
   // Calculate single mode total price
@@ -485,9 +479,8 @@ export default function AdminBookPilgrim() {
     if (years < 12) return "child";
     return "adult";
   };
-  const roomSurchargeSingle = selectedPkg ? (roomSurcharges[(travel.roomPreference || "quad").toLowerCase()] || 0) : 0;
   const ciExtraSingle = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
-  const selectedSingleAddons = Array.isArray(travel.specialRequestAddonIds) ? travel.specialRequestAddonIds : [];
+  const selectedSingleAddons = travel.specialRequestAddonIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
   const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, selectedSingleAddons);
   const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSingleAddons.includes(a.id));
   const childrenTotalSingle = childEntries.reduce((sum, c) => {
@@ -495,7 +488,7 @@ export default function AdminBookPilgrim() {
     const actualType = t === "adult" ? c.type : t;
     return sum + (actualType === "infant" ? (childInfantPricing.infantPrice || 0) : (childInfantPricing.childPrice || 0));
   }, 0);
-  const singleTotalPrice = Number(selectedPkg?.price || 0) + roomSurchargeSingle + ciExtraSingle + singleSpecialRequestsTotal + childrenTotalSingle;
+  const singleTotalPrice = Number(selectedPkg?.price || 0) + ciExtraSingle + singleSpecialRequestsTotal + childrenTotalSingle;
 
   const hajjCount  = useMemo(() => packages.filter(p => p.type === "hajj").length,  [packages]);
   const umrahCount = useMemo(() => packages.filter(p => p.type === "umrah").length, [packages]);
@@ -620,7 +613,7 @@ export default function AdminBookPilgrim() {
               email: pilgrim.email,
               country: pilgrim.country,
               city: pilgrim.city,
-              roomPreference: travel.roomPreference || "Quad",
+              roomPreference: roomPreference(selectedSingleAddons),
               pilgrimType: child.type,
               parentBookingId: data.booking.id,
               batchId,
@@ -665,6 +658,7 @@ export default function AdminBookPilgrim() {
       phone: pilgrim.phone ? `${phoneCode}${pilgrim.phone}` : "",
       fullName: `${pilgrim.firstName} ${pilgrim.lastName}`.trim(),
       ...travel,
+      roomPreference: roomPreference(selectedSingleAddons),
       specialRequestAddonIds: selectedSingleAddons,
       paymentMethod: payment.method === "online" ? "paystack" : payment.method,
       paymentReference: payment.paymentReference || undefined,
@@ -1075,7 +1069,6 @@ export default function AdminBookPilgrim() {
                     const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                     if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                   }
-                  const roomSurcharge = roomSurcharges[(ap.roomPreference || "quad").toLowerCase()] || 0;
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
 
                   return (
@@ -1186,18 +1179,6 @@ export default function AdminBookPilgrim() {
                         )}
 
                         <div className="col-span-2"><p className="text-[10px] font-black text-[#2D3199] border-b border-[#2D3199]/10 pb-1 mt-2 mb-1">Preferences & Other</p></div>
-                        {show("roomPreference") && (
-                          <div className="col-span-2">
-                            <label className="text-[10px] font-bold text-[#64748B] uppercase">Room Preference</label>
-                            <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" value={ap.roomPreference} onChange={e => updateAP({ roomPreference: e.target.value })}>
-                              {["Single","Double","Triple","Quad","Quint"].map(r => {
-                                const extra = roomSurcharges[r.toLowerCase()] || 0;
-                                return <option key={r} value={r}>{r}{extra > 0 ? ` (+₦${extra.toLocaleString()})` : ""}</option>;
-                              })}
-                            </select>
-                            {roomSurcharge > 0 && <p className="text-xs text-amber-600 mt-1 font-semibold">⚠ {ap.roomPreference} room surcharge: +₦{roomSurcharge.toLocaleString()}</p>}
-                          </div>
-                        )}
                         <div className="col-span-2">
                           <SpecialRequestSelector
                             addons={specialRequestAddons}
@@ -1298,19 +1279,18 @@ export default function AdminBookPilgrim() {
                     const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                     if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                   }
-                  const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                   const batchAddonIds = p.specialRequestAddonIds || [];
                   const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
                   const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
-                  const totalPrice = Number(selectedPkg?.price || 0) + roomSurcharge + ciExtra + specialReqTotal;
+                  const totalPrice = Number(selectedPkg?.price || 0) + ciExtra + specialReqTotal;
                   return (
                     <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
                       <div className="flex items-center gap-3">
                         {p.profilePhotoUrl && <img src={p.profilePhotoUrl} alt="" className="w-10 h-10 rounded-full object-cover" />}
                         <div className="flex-1">
                           <p className="font-black text-[#1C1F66] text-sm">{i + 1}. {`${p.firstName} ${p.lastName}`.trim() || "Pilgrim"}</p>
-                          <p className="text-xs text-[#64748B]">{p.roomPreference || "Quad"} room{detType !== "adult" ? ` · ${detType}` : ""}</p>
+                          <p className="text-xs text-[#64748B]">{specialRequestAddons.some(item => item.id === "two_person_room") ? roomPreference(batchAddonIds) + " room" : "No room included"}{detType !== "adult" ? ` · ${detType}` : ""}</p>
                           {selectedBatchAddons.length > 0 && (
                             <p className="text-[11px] font-semibold text-[#2D3199] mt-0.5">
                               Add-ons: {selectedBatchAddons.map(a => a.name).join(", ")}
@@ -1319,7 +1299,6 @@ export default function AdminBookPilgrim() {
                         </div>
                         <div className="text-right">
                           <p className="font-black text-[#2D3199]">₦{totalPrice.toLocaleString()}</p>
-                          {roomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurcharge.toLocaleString()} room</p>}
                           {ciExtra > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtra.toLocaleString()} {detType}</p>}
                           {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                         </div>
@@ -1378,7 +1357,6 @@ export default function AdminBookPilgrim() {
                       const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                       if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                     }
-                    const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                     const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                     try {
                       const data = await bookMutation.mutateAsync({
@@ -1392,7 +1370,7 @@ export default function AdminBookPilgrim() {
                         partner: p.partner, underCover: p.underCover, observation: p.observation,
                         passportCopyUrl: p.passportCopyUrl, profilePhotoUrl: p.profilePhotoUrl,
                         phone: p.phone, email: p.email, country: p.country, city: p.city, address: p.address,
-                        roomPreference: p.roomPreference || "Quad", roomSurcharge,
+                        roomPreference: roomPreference(p.specialRequestAddonIds),
                         departureCity: p.departureCity || undefined,
                         specialRequestAddonIds: p.specialRequestAddonIds || [],
                         paymentMethod: pm.method, amountPaid: pm.amountPaid ? Number(pm.amountPaid) : 0,
@@ -1856,15 +1834,6 @@ export default function AdminBookPilgrim() {
                     placeholder="City of residence" className="mt-1 rounded-xl" />
                 </div>
               )}
-              {show("roomPreference") && (
-                <div>
-                  <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">{lbl("roomPreference", "Room Preference")}</Label>
-                  <Select value={travel.roomPreference} onValueChange={v => setTravel(t => ({ ...t, roomPreference: v }))}>
-                    <SelectTrigger className="mt-1 rounded-xl"><SelectValue /></SelectTrigger>
-                    <SelectContent>{ROOM_PREFS.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-              )}
               {show("address") && (
                 <div className="md:col-span-2">
                   <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">{lbl("address", "Address")}</Label>
@@ -1910,7 +1879,6 @@ export default function AdminBookPilgrim() {
                   </div>
                   <div className="text-right">
                     <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
-                    {roomSurchargeSingle > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurchargeSingle.toLocaleString()} room</p>}
                     {ciExtraSingle > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtraSingle.toLocaleString()} {pilgrimType}</p>}
                     {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                     {childrenTotalSingle > 0 && <p className="text-[10px] text-emerald-600 font-bold">+₦{childrenTotalSingle.toLocaleString()} ({childEntries.length} children)</p>}

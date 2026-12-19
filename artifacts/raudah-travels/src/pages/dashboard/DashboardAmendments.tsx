@@ -17,7 +17,6 @@ const AMENDABLE_FIELDS: { key: string; label: string; type?: string }[] = [
   { key: "emergencyContactRelationship",   label: "Emergency Contact Relationship" },
   { key: "specialRequests",               label: "Special Requests",    type: "textarea" },
   { key: "departureCity",                  label: "Departure City" },
-  { key: "roomPreference",                 label: "Room Preference" },
 ];
 
 const STATUS_CONFIG: Record<string, { label: string; Icon: typeof Clock; cls: string }> = {

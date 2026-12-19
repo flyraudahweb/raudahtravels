@@ -25,7 +25,7 @@ import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import PassportScanner from "@/components/PassportScanner";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
+import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 
 const STEPS = ["Package", "Passport", "Personal Info", "Contact", "Payment & Review"];
 
@@ -179,17 +179,12 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     queryFn: () => fetch("/api/public/settings").then(r => r.json()),
     staleTime: 60000,
   });
-  const roomSurcharges: Record<string, number> = (() => {
-    const raw = settingsData?.room_surcharges;
-    if (raw && typeof raw === "object") return raw as Record<string, number>;
-    return { single: 0, double: 0, triple: 0, quad: 0 };
-  })();
   const childInfantPricing = (() => {
     const raw = settingsData?.child_infant_pricing;
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return { childPrice: 1200000, infantPrice: 1200000 };
   })();
-  const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons, pkg?.name);
+  const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons, pkg?.name, pkg?.type);
 
   const createBooking = useCreateBooking();
 
@@ -261,8 +256,8 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   
   const [packageDateId, setPackageDateId] = useState<string>("");
   const [departureCity, setDepartureCity] = useState("");
-  const [roomType, setRoomType] = useState("quad");
-  const [selectedSpecialRequests, setSelectedSpecialRequests] = useState<string[]>([]);
+  const [requestedIds, setSelectedSpecialRequests] = useState<string[]>([]);
+  const selectedSpecialRequests = requestedIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
   const hasFlightSchedule = pkg?.type === "umrah" && Boolean(pkg.packageDates?.length);
 
   useEffect(() => {
@@ -309,11 +304,11 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   };
 
   // ── Price calculations ────────────────────────────────────────────
-  const roomSurcharge = roomSurcharges[roomType] || 0;
+  const roomType = roomPreference(selectedSpecialRequests).toLowerCase();
   const specialRequestUnit = calculateSpecialRequestsTotal(specialRequestAddons, selectedSpecialRequests);
   const selectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSpecialRequests.includes(a.id));
   const specialRequestTotal = specialRequestUnit * pilgrimCount;
-  const adultPrice = pkg ? (pkg.price + roomSurcharge + specialRequestUnit) : 0;
+  const adultPrice = pkg ? (pkg.price + specialRequestUnit) : 0;
   const childrenTotal = childEntries.reduce((sum, c) => sum + getChildPrice(childCategory(c.dateOfBirth) ?? c.type), 0);
   const fullAmount = (adultPrice * pilgrimCount) + childrenTotal;
   const fullName = [personalForm.firstName, personalForm.lastName].filter(Boolean).join(" ") || user?.fullName || "";
@@ -659,19 +654,13 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                     <span className="text-muted-foreground">Full Price (per person)</span>
                     {isFetching ? <Skeleton className="h-5 w-28" /> : <span className="font-bold text-primary">₦{pkg.price.toLocaleString()}</span>}
                   </div>
-                  {roomSurcharge > 0 && (
-                    <div className="flex justify-between text-xs text-amber-700">
-                      <span>Room surcharge ({roomType})</span>
-                      <span className="font-semibold">+₦{roomSurcharge.toLocaleString()}{pilgrimCount > 1 ? ` × ${pilgrimCount}` : ""}</span>
-                    </div>
-                  )}
                   {specialRequestUnit > 0 && (
                     <div className="flex justify-between text-xs text-[#2D3199]">
                       <span>Special Requests ({selectedAddonObjects.map(a => a.name).join(", ")})</span>
                       <span className="font-semibold">+₦{specialRequestTotal.toLocaleString()}</span>
                     </div>
                   )}
-                  {(roomSurcharge > 0 || specialRequestUnit > 0 || pilgrimCount > 1) && !isFetching && (
+                  {(specialRequestUnit > 0 || pilgrimCount > 1) && !isFetching && (
                     <div className="flex justify-between pt-1.5 border-t border-primary/10 text-sm font-bold text-primary">
                       <span>Estimated Total ({pilgrimCount} pilgrim{pilgrimCount > 1 ? "s" : ""})</span>
                       <span>₦{fullAmount.toLocaleString()}</span>
@@ -750,23 +739,6 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-              )}
-              {show("roomPreference") && (
-                <div>
-                  <Label htmlFor="packageRoomPreference">Room Preference</Label>
-                  <Select value={roomType} onValueChange={setRoomType}>
-                    <SelectTrigger id="packageRoomPreference"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="quad">Quad (4 persons) — Included</SelectItem>
-                      <SelectItem value="triple">Triple (3 persons){roomSurcharges.triple ? ` (+₦${roomSurcharges.triple.toLocaleString()})` : ""}</SelectItem>
-                      <SelectItem value="double">Double (2 persons){roomSurcharges.double ? ` (+₦${roomSurcharges.double.toLocaleString()})` : ""}</SelectItem>
-                      <SelectItem value="single">Single (1 person){roomSurcharges.single ? ` (+₦${roomSurcharges.single.toLocaleString()})` : ""}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {roomSurcharge > 0 && (
-                    <p className="text-xs text-amber-600 mt-1">Room surcharge: +₦{roomSurcharge.toLocaleString()} per person</p>
-                  )}
                 </div>
               )}
               <div className="pt-2 border-t border-border/60">
@@ -1247,9 +1219,9 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                 <div className="flex justify-between"><span className="text-muted-foreground">Price per person</span>
                   {isFetching ? <Skeleton className="h-5 w-28" /> : <span>₦{pkg.price.toLocaleString()}</span>}
                 </div>
-                {roomSurcharge > 0 && (
-                  <div className="flex justify-between text-amber-700"><span>Room surcharge ({roomType})</span><span>+₦{roomSurcharge.toLocaleString()} × {pilgrimCount}</span></div>
-                )}
+                {specialRequestAddons.some(item => item.id === "two_person_room") && <div className="flex justify-between"><span className="text-muted-foreground">People per room</span>
+                  <span>{roomType === "double" ? "2" : "4 (included)"}</span>
+                </div>}
                 {specialRequestUnit > 0 && (
                   <div className="border-t border-border/70 pt-2 mt-1 space-y-1">
                     <p className="text-xs font-semibold text-[#1C1F66] uppercase tracking-wider">Special Requests</p>

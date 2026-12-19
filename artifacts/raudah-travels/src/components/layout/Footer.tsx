@@ -1,4 +1,4 @@
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Phone, Mail, MapPin, ArrowRight } from "lucide-react";
 import { SiFacebook, SiInstagram, SiX, SiYoutube, SiWhatsapp } from "react-icons/si";
 import { useState } from "react";
@@ -49,6 +49,7 @@ type Badge        = { icon: string; label: string };
 type PubSettings  = { contact_info?: ContactInfo; social_links?: SocialLinks; trust_badges?: Badge[] };
 
 export function Footer() {
+  const [location] = useLocation();
   const [email, setEmail]       = useState("");
   const [subscribed, setSubscribed] = useState(false);
 
@@ -183,7 +184,7 @@ export function Footer() {
               Packages
             </h3>
             <ul className="space-y-2.5">
-              {QUICK_LINKS.map((link) => (
+              {QUICK_LINKS.filter(link => location !== "/" || link.href !== "/agent").map((link) => (
                 <li key={link.href}>
                   <Link href={link.href}
                     className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">

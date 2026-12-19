@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
-import { Settings, Phone, Mail, MapPin, MessageCircle, Globe, CreditCard, Save, CheckCircle2, Copy, Check, Eye, EyeOff, ExternalLink, Video, Layout, Plus, Trash2, Users, BarChart2, Image, Sparkles, Send, Loader2, Coins, BedDouble, Car, RotateCcw } from "lucide-react";
+import { Settings, Phone, Mail, MapPin, MessageCircle, Globe, CreditCard, Save, CheckCircle2, Copy, Check, Eye, EyeOff, ExternalLink, Video, Layout, Plus, Trash2, Users, BarChart2, Image, Sparkles, Send, Loader2, Coins, BedDouble, TrainFront, RotateCcw } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import RegistrationAgentSettings from "@/components/admin/RegistrationAgentSettings";
 import { useGetProfile } from "@workspace/api-client-react";
@@ -15,7 +15,6 @@ import {
   roomPrices,
   parseSpecialRequestAddons,
   type SpecialRequestAddonConfig,
-  type SpecialRequestCategory,
 } from "@/lib/specialRequests";
 
 const DEFAULT_ADDON_IDS = new Set(DEFAULT_SPECIAL_REQUEST_ADDONS.map((a) => a.id));
@@ -150,7 +149,6 @@ export default function AdminSettings() {
     { name: "Amina Musa Bello",      role: "Operations Manager",       photoUrl: "", initials: "AB" },
   ]);
 
-  const [roomSurcharges, setRoomSurcharges] = useState({ single: 0, double: 0, triple: 0, quad: 0, quint: 0 });
   const [childInfantPricing, setChildInfantPricing] = useState({ childPrice: 0, infantPrice: 0 });
   const [specialRequestAddons, setSpecialRequestAddons] = useState<SpecialRequestAddonConfig[]>(() =>
     DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item }))
@@ -182,7 +180,6 @@ export default function AdminSettings() {
     if (settings.smtp_from_name) setSmtp(s => ({ ...s, fromName: settings.smtp_from_name as string }));
     if (settings.smtp_from_email) setSmtp(s => ({ ...s, fromEmail: settings.smtp_from_email as string }));
     if (settings.smtp_secure !== undefined) setSmtp(s => ({ ...s, secure: !!settings.smtp_secure }));
-    if (settings.room_surcharges) setRoomSurcharges(settings.room_surcharges as any);
     if (settings.child_infant_pricing) setChildInfantPricing(settings.child_infant_pricing as any);
     if (data) {
       setSpecialRequestAddons(parseSpecialRequestAddons(settings.special_request_addons));
@@ -274,7 +271,6 @@ export default function AdminSettings() {
 
       sanitized.push({
         id: finalId,
-        ...(finalId === "two_person_room" ? { roomPrices: item.roomPrices ?? roomPrices } : {}),
         name,
         description: item.description.trim(),
         price: Math.round(numericPrice),
@@ -868,34 +864,6 @@ export default function AdminSettings() {
       <Section title="Pricing Configuration" icon={Coins}>
         <div className="space-y-6">
           <div>
-            <p className="font-bold text-[#0F172A] text-sm mb-1">Room Surcharges (₦)</p>
-            <p className="text-xs text-[#64748B] mb-4">
-              Extra charge applied to a booking based on the room preference.
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
-              {["single", "double", "triple", "quad", "quint"].map((roomType) => (
-                <div key={roomType}>
-                  <Label className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">
-                    {roomType}
-                  </Label>
-                  <Input
-                    type="number"
-                    value={(roomSurcharges as any)[roomType]}
-                    onChange={e => setRoomSurcharges(s => ({ ...s, [roomType]: Number(e.target.value) || 0 }))}
-                    className="rounded-xl text-sm"
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="pt-3">
-              <Button onClick={() => save.mutate({ key: "room_surcharges", value: roomSurcharges })} disabled={save.isPending} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
-                {saved === "room_surcharges" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-                {saved === "room_surcharges" ? "Saved!" : "Save Room Prices"}
-              </Button>
-            </div>
-          </div>
-
-          <div className="border-t border-[#F1F5F9] pt-5">
             <p className="font-bold text-[#0F172A] text-sm mb-1">Child / Infant Pricing (₦)</p>
             <p className="text-xs text-[#64748B] mb-4">
               Extra charge applied to a booking if the pilgrim is a child (2-11) or infant (0-1).
@@ -943,7 +911,7 @@ export default function AdminSettings() {
                   </Badge>
                 </div>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Optional paid upgrades pilgrims, agents, and staff can select during registration (e.g., 2-Person Room Upgrade, VIP Transport). Added per pilgrim to the booking total.
+                  Four people per room is included. The two-person upgrade and Speed Train are charged per pilgrim.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -979,7 +947,7 @@ export default function AdminSettings() {
                   addon.category === "accommodation"
                     ? BedDouble
                     : addon.category === "transport"
-                      ? Car
+                      ? TrainFront
                       : Sparkles;
                 const catAccent =
                   addon.category === "accommodation"
@@ -1057,6 +1025,19 @@ export default function AdminSettings() {
                       </div>
                     </div>
 
+                    {addon.id === "two_person_room" ? (
+                      <div>
+                        <p className="text-xs text-slate-600">Fixed upgrade prices per pilgrim</p>
+                        <dl className="mt-2 grid gap-2 sm:grid-cols-3">
+                          {Object.entries({ Luxury: roomPrices.luxury, Economy: roomPrices.economy, Other: addon.price }).map(([tier, amount]) => (
+                            <div key={tier} className="rounded-xl border bg-white p-3">
+                              <dt className="text-xs font-semibold text-slate-600">{tier}</dt>
+                              <dd className="text-sm font-bold tabular-nums text-[#1C1F66]">₦{amount.toLocaleString()}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ) : (
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                       <div className="md:col-span-5">
                         <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
@@ -1064,20 +1045,21 @@ export default function AdminSettings() {
                         </Label>
                         <Input
                           value={addon.name}
+                          readOnly={isDefault}
                           onChange={(e) => {
                             const nextName = e.target.value;
                             setSpecialRequestAddons((prev) =>
                               prev.map((x, i) => (i === idx ? { ...x, name: nextName } : x))
                             );
                           }}
-                          placeholder="e.g. 2-Person Room Upgrade"
+                          placeholder="Add-on name"
                           className="rounded-xl text-sm bg-white"
                         />
                       </div>
 
-                      <div className="md:col-span-4">
+                      <div className="md:col-span-7">
                         <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
-                          {addon.id === "two_person_room" ? "Other packages (NGN / pilgrim)" : "Price (NGN / Pilgrim)"}
+                          Price (NGN / pilgrim)
                         </Label>
                         <div className="relative flex items-center">
                           <span className="absolute left-3 text-sm font-bold text-[#64748B] pointer-events-none">₦</span>
@@ -1098,43 +1080,6 @@ export default function AdminSettings() {
                         <p className="text-[11px] text-[#64748B] mt-1 font-medium">
                           Preview <span className="font-bold text-[#0F172A]">₦{(Number(addon.price) || 0).toLocaleString()}</span>
                         </p>
-                        {addon.id === "two_person_room" && <div className="mt-3 space-y-2">
-                          {(["luxury", "economy"] as const).map(tier => (
-                            <label key={tier} className="block text-xs font-bold capitalize text-slate-700">
-                              {tier} (NGN / pilgrim)
-                              <Input type="number" min={0} max={100000000} step={1000} className="mt-1 rounded-xl bg-white"
-                                value={(addon.roomPrices ?? roomPrices)[tier]}
-                                onChange={event => {
-                                  const value = Math.round(Number(event.target.value));
-                                  setSpecialRequestAddons(previous => previous.map((item, i) => i !== idx ? item : {
-                                    ...item, roomPrices: { ...(item.roomPrices ?? roomPrices), [tier]: value },
-                                  }));
-                                }} />
-                            </label>
-                          ))}
-                          <p className="text-xs text-slate-600">Applies when the package name includes Luxury or Economy.</p>
-                        </div>}
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
-                          Category
-                        </Label>
-                        <select
-                          value={addon.category}
-                          onChange={(e) =>
-                            setSpecialRequestAddons((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, category: e.target.value as SpecialRequestCategory } : x
-                              )
-                            )
-                          }
-                          className="w-full h-10 rounded-xl border border-[#DCE3F0] bg-white px-3 text-sm font-medium text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2D3199]/20 focus:border-[#2D3199]"
-                        >
-                          <option value="accommodation">Accommodation</option>
-                          <option value="transport">Transport</option>
-                          <option value="other">Other</option>
-                        </select>
                       </div>
 
                       <div className="md:col-span-12">
@@ -1143,6 +1088,7 @@ export default function AdminSettings() {
                         </Label>
                         <Input
                           value={addon.description}
+                          readOnly={isDefault}
                           onChange={(e) =>
                             setSpecialRequestAddons((prev) =>
                               prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
@@ -1153,6 +1099,7 @@ export default function AdminSettings() {
                         />
                       </div>
                     </div>
+                    )}
                   </div>
                 );
               })}

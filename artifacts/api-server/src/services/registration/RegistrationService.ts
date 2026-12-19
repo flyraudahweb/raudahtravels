@@ -7,6 +7,7 @@ import {
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { getSpecialRequestAddons, resolveSelectedSpecialRequests } from "../specialRequests";
+import { resolveBookingRoom } from "../roomUpgradePricing";
 
 const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 
@@ -35,7 +36,6 @@ export interface CreateBookingInput {
   emergencyContactName?: string; emergencyContactPhone?: string; emergencyContactRelationship?: string;
   meningitisVaccineDate?: string; fathersName?: string; mothersName?: string;
   mahramName?: string; mahramRelationship?: string; mahramPassport?: string;
-  roomSurcharge?: number;
   pilgrimType?: "adult" | "child" | "infant";
   parentBookingId?: string | null;
   batchId?: string | null;
@@ -75,8 +75,9 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
 
   await registrationTransaction(async () => {
     const tx = db;
+    let parentRoom: string | null = null;
     if (input.parentBookingId) {
-      const [parent] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
+      const [parent] = await tx.select({ room: bookingsTable.roomPreference }).from(bookingsTable)
         .where(and(eq(bookingsTable.id, input.parentBookingId), eq(bookingsTable.packageId, input.packageId),
           agentIdValue ? eq(bookingsTable.agentId, agentIdValue) : isNull(bookingsTable.agentId),
           input.registeredByStaffId ? eq(bookingsTable.registeredByStaffId, input.registeredByStaffId)
@@ -84,6 +85,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
           isNull(bookingsTable.parentBookingId), eq(bookingsTable.isArchived, false), sql`${bookingsTable.status} <> 'cancelled'`))
         .for("update");
       if (!parent) throw new RegistrationError("Select an active main booking for the same package and registrant", 400);
+      if (input.pilgrimType === "child" || input.pilgrimType === "infant") parentRoom = parent.room;
     }
     // Row-level lock on the package to prevent overbooking race condition
     const lockResult = await tx.execute(sql`SELECT * FROM packages WHERE id = ${input.packageId} FOR UPDATE`);
@@ -100,8 +102,6 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       if (!date || date.packageId !== input.packageId) throw new RegistrationError("Package date does not belong to package", 400);
     }
     let price = Number(pkgRow.price);
-    const surcharge = Number(input.roomSurcharge) || 0;
-    price += surcharge;
 
     if (input.pilgrimType === "infant" || input.pilgrimType === "child") {
       const pkgOverrides = pkgRow.pricing_overrides || {};
@@ -170,6 +170,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       input.specialRequestAddonIds,
       pkgRow.name,
     );
+    const assignedRoom = resolveBookingRoom(parentRoom ? undefined : input.roomPreference, input.specialRequestAddonIds, resolvedSpecialRequests.addons, pkgRow.type);
+    if (assignedRoom === null) throw new RegistrationError("Please review the room and transport options before booking.", 400);
     const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
     price = Math.round((price + specialRequestTotal) * 100) / 100;
 
@@ -235,7 +237,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       city: nullify(input.city) as string | undefined,
       address: nullify(input.address) as string | undefined,
       departureCity: nullify(input.departureCity) as string | undefined,
-      roomPreference: nullify(input.roomPreference) as string | undefined,
+      roomPreference: assignedRoom && parentRoom && !input.specialRequestAddonIds?.length ? parentRoom : assignedRoom,
       specialRequests: nullify(input.specialRequests) as string | undefined,
       specialRequestAddons: resolvedSpecialRequests.addons,
       specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
@@ -248,7 +250,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       mahramName: nullify(input.mahramName) as string | undefined,
       mahramRelationship: nullify(input.mahramRelationship) as string | undefined,
       mahramPassport: nullify(input.mahramPassport) as string | undefined,
-      roomSurcharge: String(surcharge),
+      roomSurcharge: "0",
       pilgrimType: input.pilgrimType || "adult",
       parentBookingId: nullify(input.parentBookingId) as string | undefined,
       batchId: nullify(input.batchId) as string | undefined,

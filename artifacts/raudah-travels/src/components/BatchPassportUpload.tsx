@@ -646,17 +646,6 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
                   placeholder="Residential address" className="rounded-xl h-10 text-sm" />
               </div>
             )}
-            {show("roomPreference") && (
-              <div className="col-span-2">
-                <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("roomPreference", "Room Preference")}</Label>
-                <Select value={selected.roomPreference} onValueChange={v => updatePilgrim(selected.id, { roomPreference: v })}>
-                  <SelectTrigger className="rounded-xl h-10 text-sm"><SelectValue placeholder="—" /></SelectTrigger>
-                  <SelectContent>
-                    {["Single", "Double", "Triple", "Quad", "Quint"].map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
             {show("departureCity") && (
               <div className="col-span-2">
                 <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("departureCity", "Departure City")}</Label>

@@ -48,6 +48,7 @@ import {
   specialRequestAddonIdsSchema,
   validateSpecialRequestAddonsInput,
 } from "../services/specialRequests";
+import { packageIncludesRoom, roomPreference as selectedRoom, roomUpgradePrice } from "../services/roomUpgradePricing";
 
 ["uploads/visa", "uploads/tickets"].forEach(d => { try { mkdirSync(d, { recursive: true }); } catch {} });
 
@@ -632,7 +633,7 @@ router.put("/admin/bookings/:id", async (req, res) => {
       "partner", "underCover", "fathersName", "mothersName",
       "mahramName", "mahramRelationship", "mahramPassport",
       "emergencyContactName", "emergencyContactPhone", "emergencyContactRelationship",
-      "departureCity", "roomPreference", "specialRequests", "packageDateId",
+      "departureCity", "specialRequests", "packageDateId",
       "passportNumber", "passportIssueDate", "passportExpiry", "passportIssuingAuthority",
       "passportCopyUrl", "profilePhotoUrl", "visaNumber",
     ] as const;
@@ -673,7 +674,7 @@ router.put("/admin/bookings/:id", async (req, res) => {
           throw new PackageUpgradeError("Cannot modify special request add-ons on archived, cancelled, or completed bookings.", 409);
         }
         const catalog = await getSpecialRequestAddons(tx);
-        const [pkg] = await tx.select({ name: packagesTable.name }).from(packagesTable)
+        const [pkg] = await tx.select({ name: packagesTable.name, type: packagesTable.type }).from(packagesTable)
           .where(eq(packagesTable.id, current.packageId));
         if (!pkg) throw new PackageUpgradeError("Package not found", 404);
         // Keeping an upgrade while editing another service must preserve its agreed price.
@@ -681,6 +682,13 @@ router.put("/admin/bookings/:id", async (req, res) => {
         const retained = new Set(previousAddons.map(item => item.id));
         const additions = resolveSelectedSpecialRequests(catalog, parsedAddonIds?.filter(id => !retained.has(id)), pkg.name);
         const addons = [...previousAddons.filter(item => parsedAddonIds?.includes(item.id)), ...additions.addons];
+        if (additions.addons.some(item => item.id === "two_person_room") && !packageIncludesRoom(pkg.type))
+          throw new PackageUpgradeError("This package does not include a room.", 400);
+        if (addons.length !== new Set(parsedAddonIds).size)
+          throw new PackageUpgradeError("Review the available room and transport options.", 400);
+        if (retained.has("two_person_room") !== addons.some(item => item.id === "two_person_room")) {
+          updates.roomPreference = selectedRoom(addons.map(item => item.id));
+        }
         const resolved = { addons, perPilgrimTotalKobo: addons.reduce((sum, item) => sum + Math.round(item.price * 100), 0) };
         const oldSpecialTotalKobo = Math.round(Number(current.specialRequestTotal ?? 0) * 100);
         const newSpecialTotalKobo = resolved.perPilgrimTotalKobo * current.pilgrimCount;
@@ -701,6 +709,10 @@ router.put("/admin/bookings/:id", async (req, res) => {
           .set(updates as any)
           .where(eq(bookingsTable.id, bookingId))
           .returning();
+        if (updates.roomPreference) {
+          await tx.update(bookingsTable).set({ roomPreference: updates.roomPreference, updatedAt: new Date() })
+            .where(and(packageDependants(current), eq(bookingsTable.totalPrice, "0")));
+        }
         return saved;
       });
     } else {
@@ -820,6 +832,9 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
       const oldPrice = Math.round(Number(booking.totalPrice) * 100);
       const amountPaid = Math.round(Number(booking.amountPaid) * 100);
       let nextPrice = oldPrice;
+      const upgrades = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
+      const room = upgrades.find(item => item.id === "two_person_room");
+      let specialRequestTotalKobo = Math.round(Number(booking.specialRequestTotal ?? 0) * 100);
       let commission = 0;
       let bundledDependantsPrice = 0;
       if (changingPackage) {
@@ -871,7 +886,12 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
             ? catalogChildPrice(child.pilgrimType) : unitPrice;
           bundledDependantsPrice += childUnitPrice * child.pilgrimCount;
         }
-        const specialRequestTotalKobo = Math.round(Number(booking.specialRequestTotal ?? 0) * 100);
+        if (room) {
+          if (!packageIncludesRoom(nextPackage.type))
+            throw new PackageUpgradeError("Remove the room upgrade before switching to a package without accommodation.", 400);
+          room.price = roomUpgradePrice(nextPackage.name);
+          specialRequestTotalKobo = upgrades.reduce((sum, item) => sum + Math.round(item.price * 100), 0) * booking.pilgrimCount;
+        }
         nextPrice = unitPrice * booking.pilgrimCount + specialRequestTotalKobo + bundledDependantsPrice;
       }
 
@@ -892,6 +912,7 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
         ...travel,
         totalPrice: (nextPrice / 100).toFixed(2),
         ...(changingPackage ? {
+          ...(room ? { specialRequestAddons: upgrades, specialRequestTotal: (specialRequestTotalKobo / 100).toFixed(2) } : {}),
           customData: { ...(booking.customData as Record<string, unknown> ?? {}),
             childrenExtra: bundledDependantsPrice / 100 },
         } : {}),
@@ -1983,6 +2004,7 @@ router.get("/admin/email/debug", async (req, res) => {
 
 router.put("/admin/settings/:key", requireAccountAdmin, async (req, res) => {
   const key = String(req.params.key);
+  if (key === "room_surcharges") return res.status(400).json({ error: "Room upgrade prices are fixed by package." });
   if (key === "ota_config") return res.status(403).json({ error: "Use the super-admin OTA console to manage travel settings" });
   if (key === OTA_WALLET_FUNDING_KEY) return res.status(403).json({ error: "Wallet funding destinations are managed separately" });
   if (key === CONFIG_KEY || /^(whatsapp_|telegram_)/.test(key)) return res.status(400).json({ error: "Use Registration Agent settings to manage channel credentials securely" });
@@ -2324,7 +2346,7 @@ router.put("/admin/amendments/:id", async (req, res) => {
   if (status === "approved" && amendment.requestedChanges) {
     const changes = amendment.requestedChanges as Record<string, any>;
     const allowed = ["phone", "address", "emergencyContactName", "emergencyContactPhone",
-      "emergencyContactRelationship", "specialRequests", "departureCity", "roomPreference"];
+      "emergencyContactRelationship", "specialRequests", "departureCity"];
     const safeChanges: Record<string, any> = {};
     for (const [k, v] of Object.entries(changes)) {
       if (allowed.includes(k)) safeChanges[k] = v;
@@ -2644,8 +2666,6 @@ router.post("/admin/book-pilgrim", async (req, res) => {
     // health / family
     meningitisVaccineDate, fathersName, mothersName,
     mahramName, mahramRelationship, mahramPassport,
-    // New: room surcharge, pilgrim type, batch support
-    roomSurcharge: clientRoomSurcharge,
     pilgrimType, parentBookingId, batchId,
     // Enhancement 2: optional custom commission override when registering under agent
     customCommission,
@@ -2688,7 +2708,6 @@ router.post("/admin/book-pilgrim", async (req, res) => {
       emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
       meningitisVaccineDate, fathersName, mothersName,
       mahramName, mahramRelationship, mahramPassport,
-      roomSurcharge: clientRoomSurcharge,
       pilgrimType, parentBookingId, batchId,
       customCommission,
       registeredByStaffId: actor.id,

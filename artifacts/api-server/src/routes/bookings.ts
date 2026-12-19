@@ -17,6 +17,7 @@ import {
   SPECIAL_REQUEST_ADDONS_SETTING_KEY,
   specialRequestAddonIdsSchema,
 } from "../services/specialRequests";
+import { resolveBookingRoom } from "../services/roomUpgradePricing";
 
 const router = Router();
 
@@ -274,16 +275,16 @@ router.post("/bookings", async (req, res) => {
         throw new PackageBookingError("There is insufficient capacity for this group");
 
       const rows = await tx.query.siteSettingsTable.findMany({
-        where: inArray(siteSettingsTable.key, ["room_surcharges", "child_infant_pricing", SPECIAL_REQUEST_ADDONS_SETTING_KEY]),
+        where: inArray(siteSettingsTable.key, ["child_infant_pricing", SPECIAL_REQUEST_ADDONS_SETTING_KEY]),
       });
       const rawSettings = new Map(rows.map((row) => [row.key, row.value]));
-      const roomSurchargesSetting = bookingPricing(rawSettings.get("room_surcharges"));
       const childInfantSetting = bookingPricing(rawSettings.get("child_infant_pricing"));
       const specialRequestCatalog = normalizeSpecialRequestAddons(rawSettings.get(SPECIAL_REQUEST_ADDONS_SETTING_KEY));
       const resolvedSpecialRequests = resolveSelectedSpecialRequests(specialRequestCatalog, specialRequestAddonIds, pkg.name);
       const specialRequestTotalKobo = resolvedSpecialRequests.perPilgrimTotalKobo * pilgrimCount;
 
-      const surcharge = moneyKobo(roomSurchargesSetting[person.roomPreference?.toLowerCase() || "quad"]);
+      const assignedRoom = resolveBookingRoom(person.roomPreference, specialRequestAddonIds, resolvedSpecialRequests.addons, pkg.type);
+      if (assignedRoom === null) throw new PackageBookingError("Please review the room and transport options before booking.");
       const overrides = bookingPricing(pkg.pricingOverrides);
       const today = new Date().toISOString().slice(0, 10);
       const childRecords = children.map(({ dateOfBirth, ...child }) => {
@@ -300,17 +301,17 @@ router.post("/bookings", async (req, res) => {
         };
       });
       const childrenTotal = childRecords.reduce((total, child) => total + child.price, 0);
-      const total = (moneyKobo(pkg.price) + surcharge + resolvedSpecialRequests.perPilgrimTotalKobo) * pilgrimCount + childrenTotal;
+      const total = (moneyKobo(pkg.price) + resolvedSpecialRequests.perPilgrimTotalKobo) * pilgrimCount + childrenTotal;
       if (expectedTotal !== undefined && Math.round(expectedTotal * 100) !== total)
         throw new PackageBookingError("Package pricing changed. Refresh and review the total before paying");
 
       const reference = () => "RDH-" + randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-      const common = { userId: profile.id, packageId, packageDateId, status: "pending" as const, amountPaid: "0" };
+      const common = { roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status: "pending" as const, amountPaid: "0" };
       const [booking] = await tx.insert(bookingsTable).values({
         ...person, ...common, id: randomUUID(), reference: reference(), checkoutKey,
         capacityHoldExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         pilgrimCount, pilgrimDetails, notes, totalPrice: (total / 100).toFixed(2),
-        roomSurcharge: (surcharge / 100).toFixed(2),
+        roomSurcharge: "0",
         specialRequestAddons: resolvedSpecialRequests.addons,
         specialRequestTotal: (specialRequestTotalKobo / 100).toFixed(2),
         pilgrimType: "adult",

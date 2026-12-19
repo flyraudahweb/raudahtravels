@@ -1,12 +1,12 @@
 import { useState, useMemo } from "react";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
-import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight, BedDouble, Car, Sparkles } from "lucide-react";
+import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight, BedDouble, Car, TrainFront, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
 
 function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
-  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : ["vip_transport", "speed_train"].includes(addon.id) ? "transport" : "other");
   if (cat === "accommodation") {
     return {
       icon: BedDouble,
@@ -16,7 +16,7 @@ function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
   }
   if (cat === "transport") {
     return {
-      icon: Car,
+      icon: addon.id === "speed_train" ? TrainFront : Car,
       pill: "bg-amber-50 text-amber-700 border-amber-200",
       iconWrap: "bg-amber-100 text-amber-700",
     };

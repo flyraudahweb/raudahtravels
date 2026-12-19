@@ -6,9 +6,9 @@ import type {
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { packageAddons, readRoomPrices, type RoomPrices } from "./roomUpgradePricing";
+import { packageAddons, roomUpgrade, speedTrain } from "./roomUpgradePricing";
 
-export type SpecialRequestAddonConfig = BaseAddon & { roomPrices?: RoomPrices };
+export type SpecialRequestAddonConfig = BaseAddon;
 
 export type {
   SpecialRequestAddonSnapshot,
@@ -17,26 +17,7 @@ export type {
 
 export const SPECIAL_REQUEST_ADDONS_SETTING_KEY = "special_request_addons";
 
-export const DEFAULT_SPECIAL_REQUEST_ADDONS: SpecialRequestAddonConfig[] = [
-  {
-    id: "two_person_room",
-    name: "2-Person Room Upgrade",
-    description:
-      "Upgrade from the standard 4-person shared room to a 2-person room.",
-    price: 500000,
-    enabled: true,
-    category: "accommodation",
-  },
-  {
-    id: "vip_transport",
-    name: "VIP Transport",
-    description:
-      "Private VIP ground transportation throughout the pilgrimage.",
-    price: 200000,
-    enabled: true,
-    category: "transport",
-  },
-];
+export const DEFAULT_SPECIAL_REQUEST_ADDONS: SpecialRequestAddonConfig[] = [{ ...roomUpgrade }, { ...speedTrain }];
 
 export const specialRequestAddonSchema = z.object({
   id: z
@@ -60,10 +41,7 @@ export const specialRequestAddonSchema = z.object({
     .min(0, "Add-on price cannot be negative")
     .max(100_000_000, "Add-on price exceeds maximum allowed value"),
   enabled: z.boolean().optional().default(true),
-  roomPrices: z.object({
-    luxury: z.number().int().min(0).max(100_000_000),
-    economy: z.number().int().min(0).max(100_000_000),
-  }).optional(),
+  roomPrices: z.never().optional(),
   category: z.enum(["accommodation", "transport", "other"]).optional().default("other"),
 });
 
@@ -111,12 +89,10 @@ export function normalizeSpecialRequestAddons(
     const category: SpecialRequestCategory =
       cat === "accommodation" || cat === "transport" ? cat : "other";
 
-    normalized.push({ id, name, description, price, enabled, category, ...readRoomPrices(id, rec.roomPrices) });
+    normalized.push({ id, name, description, price, enabled, category });
   }
 
-  return normalized.length > 0
-    ? normalized
-    : DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item }));
+  return packageAddons(normalized);
 }
 
 export function validateSpecialRequestAddonsInput(
@@ -154,6 +130,14 @@ export function validateSpecialRequestAddonsInput(
       };
     }
     const item = res.data;
+    if (item.id === roomUpgrade.id && item.price !== roomUpgrade.price) {
+      return { ok: false, error: "Room upgrade prices are fixed by package." };
+    }
+    if (item.id === "vip_transport" ||
+        (item.category === "transport" && item.id !== speedTrain.id) ||
+        (item.category === "accommodation" && item.id !== roomUpgrade.id)) {
+      return { ok: false, error: "Only the two-person room and Speed Train are available in these categories." };
+    }
     if (seen.has(item.id)) {
       return {
         ok: false,
@@ -166,13 +150,12 @@ export function validateSpecialRequestAddonsInput(
       name: item.name,
       description: item.description,
       price: Math.round(item.price),
-      ...readRoomPrices(item.id, item.roomPrices),
       enabled: item.enabled,
       category: item.category,
     });
   }
 
-  return { ok: true, addons: parsed };
+  return { ok: true, addons: packageAddons(parsed) };
 }
 
 type SettingsExecutor = {

@@ -53,7 +53,6 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
     countdownAction: (initial.countdownAction ?? "disable") as "disable" | "both",
   } : emptyForm);
   const [pricingOverrides, setPricingOverrides] = useState<{
-    roomSurcharges?: Record<string, number | undefined>;
     childPrice?: number;
     infantPrice?: number;
   }>(() => {
@@ -85,12 +84,6 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
         const clean: Record<string, unknown> = {};
         if (pricingOverrides.childPrice != null) clean.childPrice = pricingOverrides.childPrice;
         if (pricingOverrides.infantPrice != null) clean.infantPrice = pricingOverrides.infantPrice;
-        const surcharges = pricingOverrides.roomSurcharges;
-        if (surcharges) {
-          const rs: Record<string, number> = {};
-          for (const [k, v] of Object.entries(surcharges)) { if (v != null) rs[k] = v; }
-          if (Object.keys(rs).length > 0) clean.roomSurcharges = rs;
-        }
         return JSON.stringify(clean);
       })(),
     };
@@ -253,27 +246,6 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs text-slate-600 mb-1 block">Room Surcharges (₦)</label>
-                {["Single", "Triple", "Quad", "Sharing"].map(roomType => (
-                  <div key={roomType} className="flex items-center gap-2 mb-2">
-                    <span className="text-sm text-slate-600 w-20">{roomType}</span>
-                    <input
-                      type="number"
-                      value={pricingOverrides.roomSurcharges?.[roomType] ?? ""}
-                      onChange={(e) => setPricingOverrides(prev => ({
-                        ...prev,
-                        roomSurcharges: {
-                          ...prev.roomSurcharges,
-                          [roomType]: e.target.value ? Number(e.target.value) : undefined,
-                        }
-                      }))}
-                      placeholder="Global default"
-                      className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-sm"
-                    />
-                  </div>
-                ))}
-              </div>
             </div>
           </div>
           <div className="flex gap-3 justify-end pt-2">

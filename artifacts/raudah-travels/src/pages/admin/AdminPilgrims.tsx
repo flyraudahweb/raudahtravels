@@ -17,7 +17,7 @@ import {
   MapPin, Download, FileText, Globe, UserCheck, X, Filter, Plane, Home, User,
   Mail, Badge, Clock, Shield, Heart, AlertCircle, CheckCircle2, Printer,
   Plus, Loader2, ChevronDown, Check, Edit3, Save, ArrowLeftRight, Upload, Camera, RotateCcw, Archive, ArchiveRestore, RefreshCcw,
-  BedDouble, Car, Sparkles,
+  BedDouble, Car, TrainFront, Sparkles,
 } from "lucide-react";
 import ReactCrop, { type Crop, type PercentCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
@@ -25,7 +25,7 @@ import { uploadFile } from "@/lib/upload";
 import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
 
 function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
-  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : ["vip_transport", "speed_train"].includes(addon.id) ? "transport" : "other");
   if (cat === "accommodation") {
     return {
       icon: BedDouble,
@@ -36,7 +36,7 @@ function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
   }
   if (cat === "transport") {
     return {
-      icon: Car,
+      icon: addon.id === "speed_train" ? TrainFront : Car,
       pill: "bg-amber-50 text-amber-700 border-amber-200",
       heroPill: "bg-amber-400/20 text-amber-100 border-amber-300/35",
       iconWrap: "bg-amber-100 text-amber-700",
@@ -394,7 +394,6 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
       passportNumber: pilgrim.passportNumber || "", passportIssueDate: pilgrim.passportIssueDate || "",
       passportExpiry: pilgrim.passportExpiry || "", passportIssuingAuthority: pilgrim.passportIssuingAuthority || "",
       visaNumber: pilgrim.visaNumber || "", departureCity: pilgrim.departureCity || "",
-      roomPreference: pilgrim.roomPreference || "",
       profilePhotoUrl: pilgrim.profilePhotoUrl || "", passportCopyUrl: pilgrim.passportCopyUrl || "",
     });
     setIsEditing(true);
@@ -1109,7 +1108,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
 
                 <DetailSection title="Travel Preferences" icon={Plane} accent="#2D3199">
                   <EditField label="Departure City" field="departureCity" icon={MapPin}  isEditing={isEditing} value={efVal("departureCity")} onChange={updateField} />
-                  <EditField label="Room Preference" field="roomPreference" icon={Home}  isEditing={isEditing} value={efVal("roomPreference")} onChange={updateField} />
+                  <EditField label="Room Preference" field="roomPreference" icon={Home}  isEditing={false} value={pilgrim.roomPreference ?? ""} onChange={updateField} />
                   {!isEditing && <DetailField label="Package" value={pilgrim.package?.name} icon={BookOpen} full />}
                   {specialAddons.length > 0 && (
                     <div className="col-span-2">

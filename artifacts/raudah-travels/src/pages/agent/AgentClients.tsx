@@ -20,7 +20,7 @@ import {
 import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
+import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -90,7 +90,6 @@ function FileUploadBox({ label, accept, value, onChange, previewType = "image", 
 
 const CIVILITY = ["Mr", "Mrs", "Miss", "Dr", "Prof", "Alhaji", "Alhaja", "Mal.", "Hajiya"];
 const GENDERS  = ["male", "female"];
-const ROOMS    = ["Single", "Double", "Triple", "Quad"];
 const NATIONALITIES = ["Nigerian", "Burkinabe", "Nigerien", "Ghanaian", "Senegalese", "Cameroonian", "Other"];
 const MARITAL_STATUS = ["Single", "Married", "Divorced", "Widowed"];
 const LEVEL_OF_STUDY = ["None", "Primary", "Secondary", "Tertiary", "Postgraduate"];
@@ -146,7 +145,7 @@ const BLANK_FORM = {
   dateOfBirth: "", placeOfBirth: "", gender: "", phone: "", email: "", nationality: "Nigerian",
   ethnicGroup: "", maritalStatus: "", levelOfStudy: "", occupation: "",
   country: "Nigeria", city: "", address: "",
-  roomPreference: "Double", departureCity: "", specialRequests: "",
+  departureCity: "", specialRequests: "",
   specialRequestAddonIds: [] as string[],
   partner: "", underCover: "", observation: "",
   amountPaid: "", paymentMethod: "cash", paymentReference: "", paymentProofUrl: ""
@@ -246,11 +245,6 @@ export default function AgentClients() {
     queryFn: () => fetch("/api/public/settings").then(r => r.json()),
     staleTime: 60_000,
   });
-  const roomSurcharges: Record<string, number> = (() => {
-    const raw = pubSettings?.["room_surcharges"];
-    if (raw && typeof raw === "object") return raw as Record<string, number>;
-    return { single: 0, double: 0, triple: 0, quad: 0, quint: 0 };
-  })();
   const childInfantPricing: { childPrice?: number; infantPrice?: number } = (() => {
     const raw = pubSettings?.["child_infant_pricing"];
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
@@ -300,7 +294,8 @@ export default function AgentClients() {
     setDialogOpen(true);
   }, [searchStr, packages]);
   const selectedPkg = packages.find(p => p.id === form.packageId);
-  const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name);
+  const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type);
+  const selectedSingleAddons = form.specialRequestAddonIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
 
   // Compute agent's effective price after admin-applied discount AND commission
   const selectedDiscount = selectedPkg ? discountMap[selectedPkg.id] : undefined;
@@ -330,11 +325,10 @@ export default function AgentClients() {
     return p;
   })() : 0;
 
-  const singleRoomSurcharge = selectedPkg ? (roomSurcharges[(form.roomPreference || "quad").toLowerCase()] || 0) : 0;
   const singleCiExtra = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
-  const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, form.specialRequestAddonIds);
-  const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && form.specialRequestAddonIds.includes(a.id));
-  const singleTotalPrice = Number(effectivePrice) + singleRoomSurcharge + singleCiExtra + singleSpecialRequestsTotal;
+  const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, selectedSingleAddons);
+  const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSingleAddons.includes(a.id));
+  const singleTotalPrice = Number(effectivePrice) + singleCiExtra + singleSpecialRequestsTotal;
 
   const resetWizardState = () => {
     setResult(null);
@@ -465,10 +459,10 @@ export default function AgentClients() {
       country: form.country || undefined,
       city: form.city || undefined,
       address: form.address || undefined,
-      roomPreference: form.roomPreference,
+      roomPreference: roomPreference(selectedSingleAddons),
       departureCity: form.departureCity || undefined,
       specialRequests: form.specialRequests || undefined,
-      specialRequestAddonIds: form.specialRequestAddonIds,
+      specialRequestAddonIds: selectedSingleAddons,
       partner: form.partner || undefined,
       underCover: form.underCover || undefined,
       observation: form.observation || undefined,
@@ -1065,7 +1059,6 @@ export default function AgentClients() {
                         const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                         if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                       }
-                      const roomSurcharge = roomSurcharges[(ap.roomPreference || "quad").toLowerCase()] || 0;
                       const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
 
                       return (
@@ -1176,18 +1169,6 @@ export default function AgentClients() {
                             )}
 
                             <div className="col-span-2"><p className="text-[10px] font-black text-[#2D3199] border-b border-[#2D3199]/10 pb-1 mt-2 mb-1">Preferences & Other</p></div>
-                            {show("roomPreference") && (
-                              <div className="col-span-2">
-                                <label className="text-[10px] font-bold text-[#64748B] uppercase">Room Preference</label>
-                                <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" value={ap.roomPreference} onChange={e => updateAP({ roomPreference: e.target.value })}>
-                                  {["Single","Double","Triple","Quad","Quint"].map(r => {
-                                    const extra = roomSurcharges[r.toLowerCase()] || 0;
-                                    return <option key={r} value={r}>{r}{extra > 0 ? ` (+₦${extra.toLocaleString()})` : ""}</option>;
-                                  })}
-                                </select>
-                                {roomSurcharge > 0 && <p className="text-xs text-amber-600 mt-1 font-semibold">⚠ {ap.roomPreference} room surcharge: +₦{roomSurcharge.toLocaleString()}</p>}
-                              </div>
-                            )}
                             <div className="col-span-2">
                               <SpecialRequestSelector
                                 addons={specialRequestAddons}
@@ -1287,19 +1268,18 @@ export default function AgentClients() {
                         const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                         if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                       }
-                      const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                       const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                       const batchAddonIds = p.specialRequestAddonIds || [];
                       const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
                       const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
-                      const totalPrice = Number(effectivePrice) + roomSurcharge + ciExtra + specialReqTotal;
+                      const totalPrice = Number(effectivePrice) + ciExtra + specialReqTotal;
                       return (
                         <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
                           <div className="flex items-center gap-3">
                             {p.profilePhotoUrl && <img src={p.profilePhotoUrl} alt="" className="w-10 h-10 rounded-full object-cover" />}
                             <div className="flex-1">
                               <p className="font-black text-[#1C1F66] text-sm">{i + 1}. {`${p.firstName} ${p.lastName}`.trim() || "Pilgrim"}</p>
-                              <p className="text-xs text-[#64748B]">{p.roomPreference || "Quad"} room{detType !== "adult" ? ` · ${detType}` : ""}</p>
+                              <p className="text-xs text-[#64748B]">{specialRequestAddons.some(item => item.id === "two_person_room") ? roomPreference(batchAddonIds) + " room" : "No room included"}{detType !== "adult" ? ` · ${detType}` : ""}</p>
                               {selectedBatchAddons.length > 0 && (
                                 <p className="text-[11px] font-semibold text-[#2D3199] mt-0.5">
                                   Add-ons: {selectedBatchAddons.map(a => a.name).join(", ")}
@@ -1308,7 +1288,6 @@ export default function AgentClients() {
                             </div>
                             <div className="text-right">
                               <p className="font-black text-[#2D3199]">₦{totalPrice.toLocaleString()}</p>
-                              {roomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{roomSurcharge.toLocaleString()} room</p>}
                               {ciExtra > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtra.toLocaleString()} {detType}</p>}
                               {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                             </div>
@@ -1368,10 +1347,9 @@ export default function AgentClients() {
                           const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
                           if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
                         }
-                        const roomSurcharge = roomSurcharges[(p.roomPreference || "quad").toLowerCase()] || 0;
                         const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                         const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []);
-                        return acc + Number(effectivePrice) + roomSurcharge + ciExtra + specialReqTotal;
+                        return acc + Number(effectivePrice) + ciExtra + specialReqTotal;
                       }, 0);
 
                       if (totalWalletRequired > 0 && !batchRegistration.current) {
@@ -1427,7 +1405,7 @@ export default function AgentClients() {
                             country: p.country || "Nigeria",
                             city: p.city || "",
                             address: p.address || "",
-                            roomPreference: p.roomPreference || "Double",
+                            roomPreference: roomPreference(p.specialRequestAddonIds),
                             departureCity: p.departureCity || undefined,
                             specialRequestAddonIds: p.specialRequestAddonIds || [],
                             paymentMethod: pm.method,
@@ -1681,15 +1659,6 @@ export default function AgentClients() {
                         <Input value={form.ethnicGroup} onChange={e => set("ethnicGroup", e.target.value)} placeholder="e.g. Hausa" className="rounded-xl border-[#E2E8F0] h-12 bg-white" />
                       </div>
                     )}
-                    {(show("roomType") || show("roomPreference")) && (
-                      <div className="space-y-1.5">
-                        <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("roomType", "Room Preference")}</Label>
-                        <Select value={form.roomPreference} onValueChange={v => set("roomPreference", v)}>
-                          <SelectTrigger className="rounded-xl border-[#E2E8F0] h-12 bg-white"><SelectValue /></SelectTrigger>
-                          <SelectContent>{ROOMS.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
-                        </Select>
-                      </div>
-                    )}
                     {show("partner") && (
                       <div className="space-y-1.5">
                         <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("partner", "Partner / Mahram")}</Label>
@@ -1773,7 +1742,7 @@ export default function AgentClients() {
                     <div className="col-span-2 pt-2 border-t border-[#E2E8F0]">
                       <SpecialRequestSelector
                         addons={specialRequestAddons}
-                        selectedIds={form.specialRequestAddonIds}
+                        selectedIds={selectedSingleAddons}
                         onChange={(nextIds) => setForm(f => ({ ...f, specialRequestAddonIds: nextIds }))}
                       />
                     </div>
@@ -1817,7 +1786,6 @@ export default function AgentClients() {
                             <p className="text-xs text-[#94A3B8] line-through mb-0.5">₦{selectedPkg.price.toLocaleString()}</p>
                           )}
                           <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
-                          {singleRoomSurcharge > 0 && <p className="text-[10px] text-amber-600">+₦{singleRoomSurcharge.toLocaleString()} room</p>}
                           {singleCiExtra > 0 && <p className="text-[10px] text-amber-600">+₦{singleCiExtra.toLocaleString()} {pilgrimType}</p>}
                           {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                         </div>

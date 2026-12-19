@@ -246,7 +246,15 @@ it("collects package departure and room choices once and carries them into check
   expect(container.querySelector("#packageDepartureCity")).toBeNull();
   await act(async () => button("✈ KANO").click());
   await select("packageDateId", "KANO-JEDDAH");
-  await select("packageRoomPreference", "Double (2 persons)");
+  const room = (size: number) => container.querySelector<HTMLInputElement>(`input[type="radio"][value="${size}"]`)!;
+  expect(room(4).checked).toBe(true);
+  expect(container.textContent).toContain("Speed Train");
+  expect(container.textContent).not.toContain("VIP Transport");
+  await act(async () => room(2).click());
+  expect(room(4).checked).toBe(false);
+  await act(async () => room(4).click());
+  expect(room(2).checked).toBe(false);
+  await act(async () => room(2).click());
 
   for (let step = 0; step < 3; step++) await act(async () => button("Continue").click());
   expect(container.textContent).toContain("Contact & Address");
@@ -255,13 +263,14 @@ it("collects package departure and room choices once and carries them into check
   expect(container.querySelector("#specialRequests")).not.toBeNull();
 
   await act(async () => button("Continue").click());
-  expect(container.textContent).toContain("Room surcharge (double)");
+  expect(container.textContent).toContain("2-Person Room Upgrade");
+  expect(container.textContent).not.toContain("Room surcharge");
   expect(container.textContent).not.toContain("Bank Transfer");
   expect(container.textContent).not.toContain("Cash at Office");
   expect(container.textContent).not.toContain("Minimum Deposit");
   state.paystackEnabled = false;
   await render(h(BookingWizard));
-  expect(button("Pay Online · ₦2,550,000").disabled).toBe(true);
+  expect(button("Pay Online · ₦2,900,000").disabled).toBe(true);
   expect(container.textContent).toContain("Online payment is currently unavailable");
 
   state.paystackEnabled = true;
@@ -271,12 +280,12 @@ it("collects package departure and room choices once and carries them into check
   const resumeTransaction = vi.fn();
   vi.stubGlobal("fetch", gateway);
   vi.stubGlobal("PaystackPop", class { resumeTransaction = resumeTransaction; });
-  await act(async () => button("Pay Online · ₦2,550,000").click());
+  await act(async () => button("Pay Online · ₦2,900,000").click());
   const submit = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
     .find((item) => item.textContent?.trim() === "Continue to Paystack")!;
   await act(async () => submit.click());
   expect(state.createBooking).toHaveBeenCalledWith({ data: expect.objectContaining({
-    departureCity: "KANO", packageDateId: "kano-flight", roomPreference: "double", expectedTotal: 2550000,
+    departureCity: "KANO", packageDateId: "kano-flight", roomPreference: "double", specialRequestAddonIds: ["two_person_room"], expectedTotal: 2900000,
   }) });
   expect(gateway.mock.calls[0][0]).toBe("/api/payments/paystack/initialize");
   expect(JSON.parse(gateway.mock.calls[0][1].body).bookingId).toBe("package-booking");

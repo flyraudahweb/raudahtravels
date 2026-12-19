@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useUser } from "@clerk/react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle, BedDouble, CalendarDays, CarFront, ClipboardList, RefreshCw, Search, Users, FileText, Ticket, PlaneLanding,
+  AlertTriangle, BedDouble, CalendarDays, CarFront, TrainFront, ClipboardList, RefreshCw, Search, Users, FileText, Ticket, PlaneLanding,
 } from "lucide-react";
 import { checkRoom, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
 import { GroundActions } from "./GroundPilgrim";
@@ -48,7 +48,8 @@ function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request">
     {person.addons.length > 0 && <div className="flex flex-wrap gap-1.5">
       {person.addons.map(service => <span key={service.id || service.name}
         className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-900">
-        {service.category === "transport" && <CarFront size={15} className="shrink-0" />}{service.name}
+        {service.id === "speed_train" ? <TrainFront size={15} className="shrink-0" />
+          : service.category === "transport" && <CarFront size={15} className="shrink-0" />}{service.name}
       </span>)}
     </div>}
     {person.request && <p className="whitespace-pre-wrap rounded-lg border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-slate-900">{person.request}</p>}
@@ -113,7 +114,7 @@ const tabs = [
   { key: "all", label: "All records", icon: Users },
   { key: "attention", label: "Room checks", icon: BedDouble },
   { key: "hasRequests", label: "Requests", icon: ClipboardList },
-  { key: "transport", label: "Transport", icon: CarFront },
+  { key: "transport", label: "Transport", icon: TrainFront },
 ] as const;
 
 export default function AdminGroundStaff() {

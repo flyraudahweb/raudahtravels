@@ -2203,6 +2203,22 @@ describe("package checkout consistency", () => {
     expect((await roster(staff)).status).toBe(403);
   });
 
+  it("rejects unpriced room selections and keeps Speed Train separate from accommodation", async () => {
+    const packageId = await packageWithCapacity(4);
+    const data = { packageId, fullName: "Guest" };
+    for (const roomPreference of ["Single", "Triple", "Double"]) {
+      expect((await legacyRequest("/bookings", "user", { ...data, roomPreference })).status).toBe(409);
+    }
+    const train = await legacyRequest("/bookings", "user", { ...data, specialRequestAddonIds: ["speed_train"], expectedTotal: 400000 });
+    expect(train.status).toBe(201);
+    expect(await train.json()).toMatchObject({
+      roomPreference: "Quad", specialRequestTotal: 200000, roomSurcharge: 0,
+      specialRequestAddons: [{ id: "speed_train", name: "Speed Train" }],
+    });
+    await module.db.update(module.packagesTable).set({ type: "ticket_only" }).where(eq(module.packagesTable.id, packageId));
+    expect((await legacyRequest("/bookings", "other", { ...data, specialRequestAddonIds: ["two_person_room"] })).status).toBe(409);
+  });
+
   it("prices the hotel upgrade using the saved package name and rejects stale checkout prices", async () => {
     const packageId = await packageWithCapacity(6);
     await module.db.update(module.packagesTable).set({ name: "November Luxury" }).where(eq(module.packagesTable.id, packageId));
@@ -2211,6 +2227,7 @@ describe("package checkout consistency", () => {
     const result = await legacyRequest("/bookings", "user", { ...data, expectedTotal: 2400000 });
     expect(result.status).toBe(201);
     const saved = await result.json();
+    expect(saved.roomPreference).toBe("Double");
     expect(saved.specialRequestTotal).toBe(2000000);
     expect(saved.specialRequestAddons[0].price).toBe(1000000);
     await module.db.update(module.packagesTable).set({ name: "December Economy" }).where(eq(module.packagesTable.id, packageId));
@@ -2226,6 +2243,7 @@ describe("package checkout consistency", () => {
     const responses = await Promise.all(["user", "other"].map((owner) => legacyRequest("/bookings", owner, { packageId, fullName: "Guest" })));
     expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
     const booking = await responses.find((r) => r.ok)!.json();
+    expect(booking.roomPreference).toBe("Quad");
     const winner = booking.userId;
     const cancelled = await Promise.all([1, 2].map(() => legacyRequest("/bookings/" + booking.id, winner, undefined, "DELETE")));
     expect(cancelled.map((r) => r.status)).toEqual([200, 200]);
@@ -2385,14 +2403,16 @@ describe("package checkout consistency", () => {
       id: agentId, userId: "user", businessName: "Test agent", status: "active",
     });
     await module.db.insert(module.agentWalletsTable).values({ id: randomUUID(), agentId, balance: "750000" });
-    await module.db.insert(module.siteSettingsTable).values({ key: "room_surcharges", value: { single: 15000 } });
+    await module.db.insert(module.siteSettingsTable).values({ key: "room_surcharges", value: { double: 15000 } });
     const body = { checkoutId: randomUUID(), packageId, firstName: "Example", lastName: "Client",
-      roomPreference: "Single", roomSurcharge: 0, paymentMethod: "wallet" };
+      roomPreference: "Double", specialRequestAddonIds: ["two_person_room"], roomSurcharge: -500000, paymentMethod: "wallet" };
+    expect((await legacyRequest("/agent/register-client", "user", { ...body, roomPreference: "Single" })).status).toBe(400);
+    expect((await legacyRequest("/agent/register-client", "user", { ...body, specialRequestAddonIds: [] })).status).toBe(400);
     const register = () => legacyRequest("/agent/register-client", "user", body);
     const [first, repeat] = await Promise.all([register(), register()]);
     expect([first.status, repeat.status]).toEqual([201, 201]);
     expect((await first.json()).reference).toBe((await repeat.json()).reference);
-    expect(Number((await module.db.query.agentWalletsTable.findFirst())?.balance)).toBe(535000);
+    expect(Number((await module.db.query.agentWalletsTable.findFirst())?.balance)).toBe(50000);
     expect(await module.db.query.walletTransactionsTable.findMany()).toHaveLength(1);
   });
 

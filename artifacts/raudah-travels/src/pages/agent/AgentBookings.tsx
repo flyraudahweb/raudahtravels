@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { BookOpen, CalendarDays, Users, UserPlus, ChevronLeft, ChevronRight, Plus, History, CreditCard, Upload, Wallet, FileText, X, BedDouble, Car, Sparkles } from "lucide-react";
+import { BookOpen, CalendarDays, Users, UserPlus, ChevronLeft, ChevronRight, Plus, History, CreditCard, Upload, Wallet, FileText, X, BedDouble, Car, TrainFront, Sparkles } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -15,7 +15,7 @@ import { openAgentPackagePayment, verifyAgentPackagePayment } from "@/lib/packag
 import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
 
 function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
-  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : addon.id === "vip_transport" ? "transport" : "other");
+  const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : ["vip_transport", "speed_train"].includes(addon.id) ? "transport" : "other");
   if (cat === "accommodation") {
     return {
       icon: BedDouble,
@@ -25,7 +25,7 @@ function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
   }
   if (cat === "transport") {
     return {
-      icon: Car,
+      icon: addon.id === "speed_train" ? TrainFront : Car,
       pill: "bg-amber-50 text-amber-700 border-amber-200",
       iconWrap: "bg-amber-100 text-amber-700",
     };

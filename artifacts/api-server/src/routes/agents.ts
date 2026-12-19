@@ -18,6 +18,7 @@ import {
   resolveSelectedSpecialRequests,
   specialRequestAddonIdsSchema,
 } from "../services/specialRequests";
+import { resolveBookingRoom } from "../services/roomUpgradePricing";
 
 
 const router = Router();
@@ -465,7 +466,6 @@ router.post("/agent/register-client", async (req, res) => {
     fathersName, mothersName, mahramName, mahramRelationship, mahramPassport,
     paymentMethod, amountPaid, paymentReference, paymentProofUrl,
     checkoutId,
-    // New: room surcharge, pilgrim type, batch support
     pilgrimType, parentBookingId, batchId,
   } = req.body;
 
@@ -536,10 +536,6 @@ router.post("/agent/register-client", async (req, res) => {
   }
 
   const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v) as string | undefined;
-  const room = String(roomPreference || "double").trim().toLowerCase();
-  const roomKey = room === "quadruple" ? "quad" : room;
-  if (!["single", "double", "triple", "quad", "quint"].includes(roomKey))
-    return res.status(400).json({ error: "Select a valid room type" });
   const bookingReference = `RDH-${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
 
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -551,18 +547,6 @@ router.post("/agent/register-client", async (req, res) => {
         eq(bookingsTable.isArchived, false), sql`${bookingsTable.status} <> 'cancelled'`))
       .for("update");
     if (!parent) throw new Error("Select an active main booking for this agent and package");
-  }
-  async function configuredSurcharge(tx: Transaction) {
-    const row = await tx.query.siteSettingsTable.findFirst({
-      where: eq(siteSettingsTable.key, "room_surcharges"),
-    });
-    let value = row?.value;
-    if (typeof value === "string") {
-      try { value = JSON.parse(value); } catch { value = undefined; }
-    }
-    const raw = value && typeof value === "object" && !Array.isArray(value)
-      ? Number((value as Record<string, unknown>)[roomKey] ?? 0) : 0;
-    return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : 0;
   }
 
   // ── Wallet Payment Flow (atomic, race-condition-proof) ─────────────────
@@ -595,8 +579,7 @@ router.post("/agent/register-client", async (req, res) => {
           throw new Error("Package is not currently available");
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
           throw new Error("Package is fully booked — no more capacity available");
-        const surcharge = await configuredSurcharge(tx);
-        let price = Number(pkg.price) + surcharge;
+        let price = Number(pkg.price);
 
         // Apply infant/child pricing if applicable
         // Enhancement 5: Check package-level overrides first, then fall back to global settings
@@ -659,6 +642,8 @@ router.post("/agent/register-client", async (req, res) => {
           selectedSpecialRequestIds,
           pkg.name,
         );
+        const assignedRoom = resolveBookingRoom(roomPreference, selectedSpecialRequestIds, resolvedSpecialRequests.addons, pkg.type);
+        if (assignedRoom === null) throw new Error("Please review the room and transport options before booking.");
         const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
         price = Math.round((price + specialRequestTotal) * 100) / 100;
         walletPaid = price;
@@ -693,7 +678,7 @@ router.post("/agent/register-client", async (req, res) => {
           nationality: nullify(nationality) || "Nigerian", ethnicGroup: nullify(ethnicGroup),
           maritalStatus: nullify(maritalStatus), levelOfStudy: nullify(levelOfStudy),
           occupation: nullify(occupation), address: nullify(address), city: nullify(city),
-          country: nullify(country), roomPreference: nullify(roomPreference) || "Double",
+          country: nullify(country), roomPreference: assignedRoom,
           departureCity: nullify(departureCity), specialRequests: nullify(specialRequests),
           specialRequestAddons: resolvedSpecialRequests.addons,
           specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
@@ -705,7 +690,7 @@ router.post("/agent/register-client", async (req, res) => {
           fathersName: nullify(fathersName), mothersName: nullify(mothersName),
           mahramName: nullify(mahramName), mahramRelationship: nullify(mahramRelationship),
           mahramPassport: nullify(mahramPassport),
-          roomSurcharge: String(surcharge), pilgrimType: pilgrimType || "adult",
+          roomSurcharge: "0", pilgrimType: pilgrimType || "adult",
           parentBookingId: nullify(parentBookingId), batchId: nullify(batchId),
         }).returning();
 
@@ -761,7 +746,7 @@ router.post("/agent/register-client", async (req, res) => {
           metadata: {
             clientName: resolvedFullName, packageName: pkg.name, reference: bookingReference,
             // Payment breakdown
-            originalPrice: Number(pkg.price), roomSurcharge: surcharge,
+            originalPrice: Number(pkg.price), roomSurcharge: 0,
             specialRequestAddons: resolvedSpecialRequests.addons,
             specialRequestTotal,
             discountAmount,
@@ -821,9 +806,6 @@ router.post("/agent/register-client", async (req, res) => {
 
       // SECURITY: Calculate price inside transaction for atomicity with discount
       let price = Number(pkg.price);
-      // Apply room surcharge
-      const surcharge = await configuredSurcharge(tx);
-      price += surcharge;
 
       // Apply infant/child pricing if applicable
       // Enhancement 5: Check package-level overrides first, then fall back to global settings
@@ -886,6 +868,8 @@ router.post("/agent/register-client", async (req, res) => {
         selectedSpecialRequestIds,
         pkg.name,
       );
+      const assignedRoom = resolveBookingRoom(roomPreference, selectedSpecialRequestIds, resolvedSpecialRequests.addons, pkg.type);
+      if (assignedRoom === null) throw new Error("Please review the room and transport options before booking.");
       const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
       price = Math.round((price + specialRequestTotal) * 100) / 100;
       const clampedPaid = Math.min(rawPaid, price);
@@ -937,7 +921,7 @@ router.post("/agent/register-client", async (req, res) => {
         address: nullify(address),
         city: nullify(city),
         country: nullify(country),
-        roomPreference: nullify(roomPreference) || "Double",
+        roomPreference: assignedRoom,
         departureCity: nullify(departureCity),
         specialRequests: nullify(specialRequests),
         specialRequestAddons: resolvedSpecialRequests.addons,
@@ -954,7 +938,7 @@ router.post("/agent/register-client", async (req, res) => {
         mahramName: nullify(mahramName),
         mahramRelationship: nullify(mahramRelationship),
         mahramPassport: nullify(mahramPassport),
-        roomSurcharge: String(surcharge),
+        roomSurcharge: "0",
         pilgrimType: pilgrimType || "adult",
         parentBookingId: nullify(parentBookingId),
         batchId: nullify(batchId),
@@ -996,7 +980,7 @@ router.post("/agent/register-client", async (req, res) => {
         metadata: {
           clientName: resolvedFullName, packageName: pkg.name, reference: bookingReference,
           // Payment breakdown
-          originalPrice: Number(pkg.price), roomSurcharge: surcharge,
+          originalPrice: Number(pkg.price), roomSurcharge: 0,
           specialRequestAddons: resolvedSpecialRequests.addons,
           specialRequestTotal,
           discountAmount,

@@ -1,10 +1,9 @@
-import { packageAddons, readRoomPrices, type RoomPrices } from "../../../api-server/src/services/roomUpgradePricing";
-export { roomPrices } from "../../../api-server/src/services/roomUpgradePricing";
+import { packageIncludesRoom, packageAddons, roomUpgrade, speedTrain } from "../../../api-server/src/services/roomUpgradePricing";
+export { roomPrices, roomPreference } from "../../../api-server/src/services/roomUpgradePricing";
 
 export type SpecialRequestCategory = "accommodation" | "transport" | "other";
 
 export interface SpecialRequestAddonConfig {
-  roomPrices?: RoomPrices;
   id: string;
   name: string;
   description: string;
@@ -20,32 +19,15 @@ export interface SpecialRequestAddonSnapshot {
   category?: SpecialRequestCategory;
 }
 
-export const DEFAULT_SPECIAL_REQUEST_ADDONS: SpecialRequestAddonConfig[] = [
-  {
-    id: "two_person_room",
-    name: "2-Person Room Upgrade",
-    description:
-      "Upgrade from the standard 4-person shared room to a 2-person room.",
-    price: 500000,
-    enabled: true,
-    category: "accommodation",
-  },
-  {
-    id: "vip_transport",
-    name: "VIP Transport",
-    description:
-      "Private VIP ground transportation throughout the pilgrimage.",
-    price: 200000,
-    enabled: true,
-    category: "transport",
-  },
-];
+export const DEFAULT_SPECIAL_REQUEST_ADDONS: SpecialRequestAddonConfig[] = [{ ...roomUpgrade }, { ...speedTrain }];
 
 export function parseSpecialRequestAddons(
   raw: unknown,
   packageName?: string,
+  packageType?: string,
 ): SpecialRequestAddonConfig[] {
-  return packageAddons(parseCatalog(raw), packageName);
+  const addons = packageAddons(parseCatalog(raw), packageName);
+  return packageIncludesRoom(packageType) ? addons : addons.filter(item => item.id !== "two_person_room");
 }
 
 function parseCatalog(raw: unknown): SpecialRequestAddonConfig[] {
@@ -74,7 +56,7 @@ function parseCatalog(raw: unknown): SpecialRequestAddonConfig[] {
     const category: SpecialRequestCategory =
       cat === "accommodation" || cat === "transport" ? cat : "other";
 
-    parsed.push({ id, name, description, price, enabled, category, ...readRoomPrices(id, rec.roomPrices) });
+    parsed.push({ id, name, description, price, enabled, category });
   }
 
   return parsed.length > 0
