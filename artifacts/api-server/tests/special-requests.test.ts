@@ -45,6 +45,30 @@ describe("Special Request Add-ons — backend service & shared contract", () => 
     settingsStore.clear();
   });
 
+  it.each([
+    ["November 24th Luxury", 1_000_000],
+    ["December 16th ECONOMY", 800_000],
+    ["Other package", 500_000],
+  ] as const)("quotes and records matching per-pilgrim room upgrades for %s", (name, price) => {
+    const ids = ["two_person_room", "vip_transport"];
+    const web = webParseSpecialRequestAddons(DEFAULT_SPECIAL_REQUEST_ADDONS, name);
+    const saved = resolveSelectedSpecialRequests(DEFAULT_SPECIAL_REQUEST_ADDONS, ids, name);
+    expect(webCalculateSpecialRequestsTotal(web, ids)).toBe(price + 200_000);
+    expect(saved.addons.map(a => a.price)).toEqual([price, 200_000]);
+    expect(saved.perPilgrimTotalKobo).toBe((price + 200_000) * 100);
+  });
+
+  it("keeps editable room prices through settings validation and rejects invalid amounts", () => {
+    const item = { ...DEFAULT_SPECIAL_REQUEST_ADDONS[0], roomPrices: { luxury: 1200000, economy: 900000 } };
+    const result = validateSpecialRequestAddonsInput([item]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    const catalog = normalizeSpecialRequestAddons(result.addons);
+    expect(webParseSpecialRequestAddons(catalog, "Luxury")[0].price).toBe(1200000);
+    expect(resolveSelectedSpecialRequests(catalog, [item.id], "Economy").perPilgrimTotalNgn).toBe(900000);
+    expect(validateSpecialRequestAddonsInput([{ ...item, roomPrices: { luxury: -1, economy: 100 } }]).ok).toBe(false);
+  });
+
   describe("Default catalog", () => {
     it("exposes two_person_room (500,000 NGN) and vip_transport (200,000 NGN)", () => {
       expect(DEFAULT_SPECIAL_REQUEST_ADDONS).toHaveLength(2);

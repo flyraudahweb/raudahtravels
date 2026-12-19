@@ -2165,6 +2165,24 @@ describe("package checkout consistency", () => {
     expect((await roster(staff)).status).toBe(403);
   });
 
+  it("prices the hotel upgrade using the saved package name and rejects stale checkout prices", async () => {
+    const packageId = await packageWithCapacity(6);
+    await module.db.update(module.packagesTable).set({ name: "November Luxury" }).where(eq(module.packagesTable.id, packageId));
+    const data = { packageId, fullName: "Guest", specialRequestAddonIds: ["two_person_room"], pilgrimCount: 2 };
+    expect((await legacyRequest("/bookings", "user", { ...data, expectedTotal: 1400000 })).status).toBe(409);
+    const result = await legacyRequest("/bookings", "user", { ...data, expectedTotal: 2400000 });
+    expect(result.status).toBe(201);
+    const saved = await result.json();
+    expect(saved.specialRequestTotal).toBe(2000000);
+    expect(saved.specialRequestAddons[0].price).toBe(1000000);
+    await module.db.update(module.packagesTable).set({ name: "December Economy" }).where(eq(module.packagesTable.id, packageId));
+    const economy = await legacyRequest("/bookings", "other", { ...data, expectedTotal: 2000000 });
+    expect(economy.status).toBe(201);
+    expect((await economy.json()).specialRequestTotal).toBe(1600000);
+    const original = await legacyRequest("/bookings/" + saved.id, "user", undefined, "GET");
+    expect((await original.json()).specialRequestTotal).toBe(2000000);
+  });
+
   it("reserves the last place only once and releases a cancelled reservation once", async () => {
     const packageId = await packageWithCapacity(1);
     const responses = await Promise.all(["user", "other"].map((owner) => legacyRequest("/bookings", owner, { packageId, fullName: "Guest" })));

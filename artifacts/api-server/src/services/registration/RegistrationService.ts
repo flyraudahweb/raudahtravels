@@ -168,6 +168,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     const resolvedSpecialRequests = resolveSelectedSpecialRequests(
       specialRequestCatalog,
       input.specialRequestAddonIds,
+      pkgRow.name,
     );
     const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
     price = Math.round((price + specialRequestTotal) * 100) / 100;

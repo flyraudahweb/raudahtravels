@@ -280,7 +280,7 @@ router.post("/bookings", async (req, res) => {
       const roomSurchargesSetting = bookingPricing(rawSettings.get("room_surcharges"));
       const childInfantSetting = bookingPricing(rawSettings.get("child_infant_pricing"));
       const specialRequestCatalog = normalizeSpecialRequestAddons(rawSettings.get(SPECIAL_REQUEST_ADDONS_SETTING_KEY));
-      const resolvedSpecialRequests = resolveSelectedSpecialRequests(specialRequestCatalog, specialRequestAddonIds);
+      const resolvedSpecialRequests = resolveSelectedSpecialRequests(specialRequestCatalog, specialRequestAddonIds, pkg.name);
       const specialRequestTotalKobo = resolvedSpecialRequests.perPilgrimTotalKobo * pilgrimCount;
 
       const surcharge = moneyKobo(roomSurchargesSetting[person.roomPreference?.toLowerCase() || "quad"]);

@@ -189,7 +189,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return { childPrice: 1200000, infantPrice: 1200000 };
   })();
-  const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons);
+  const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons, pkg?.name);
 
   const createBooking = useCreateBooking();
 

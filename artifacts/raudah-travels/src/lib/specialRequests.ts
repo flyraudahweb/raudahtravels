@@ -1,6 +1,10 @@
+import { packageAddons, readRoomPrices, type RoomPrices } from "../../../api-server/src/services/roomUpgradePricing";
+export { roomPrices } from "../../../api-server/src/services/roomUpgradePricing";
+
 export type SpecialRequestCategory = "accommodation" | "transport" | "other";
 
 export interface SpecialRequestAddonConfig {
+  roomPrices?: RoomPrices;
   id: string;
   name: string;
   description: string;
@@ -39,7 +43,12 @@ export const DEFAULT_SPECIAL_REQUEST_ADDONS: SpecialRequestAddonConfig[] = [
 
 export function parseSpecialRequestAddons(
   raw: unknown,
+  packageName?: string,
 ): SpecialRequestAddonConfig[] {
+  return packageAddons(parseCatalog(raw), packageName);
+}
+
+function parseCatalog(raw: unknown): SpecialRequestAddonConfig[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     return DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item }));
   }
@@ -65,7 +74,7 @@ export function parseSpecialRequestAddons(
     const category: SpecialRequestCategory =
       cat === "accommodation" || cat === "transport" ? cat : "other";
 
-    parsed.push({ id, name, description, price, enabled, category });
+    parsed.push({ id, name, description, price, enabled, category, ...readRoomPrices(id, rec.roomPrices) });
   }
 
   return parsed.length > 0

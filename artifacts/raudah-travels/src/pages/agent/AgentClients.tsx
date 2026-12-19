@@ -256,7 +256,6 @@ export default function AgentClients() {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return {};
   })();
-  const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"]);
 
   const { data: walletData } = useQuery<{ balance: number }>({
     queryKey: ["agent-wallet"],
@@ -301,6 +300,7 @@ export default function AgentClients() {
     setDialogOpen(true);
   }, [searchStr, packages]);
   const selectedPkg = packages.find(p => p.id === form.packageId);
+  const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name);
 
   // Compute agent's effective price after admin-applied discount AND commission
   const selectedDiscount = selectedPkg ? discountMap[selectedPkg.id] : undefined;

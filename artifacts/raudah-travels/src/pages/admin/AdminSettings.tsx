@@ -12,6 +12,7 @@ import { useGetProfile } from "@workspace/api-client-react";
 import { Link } from "wouter";
 import {
   DEFAULT_SPECIAL_REQUEST_ADDONS,
+  roomPrices,
   parseSpecialRequestAddons,
   type SpecialRequestAddonConfig,
   type SpecialRequestCategory,
@@ -273,6 +274,7 @@ export default function AdminSettings() {
 
       sanitized.push({
         id: finalId,
+        ...(finalId === "two_person_room" ? { roomPrices: item.roomPrices ?? roomPrices } : {}),
         name,
         description: item.description.trim(),
         price: Math.round(numericPrice),
@@ -1020,7 +1022,7 @@ export default function AdminSettings() {
 
                       <div className="flex items-center gap-3 shrink-0">
                         <span className="text-xs font-black text-[#2D3199] bg-white border border-[#DCE3F0] px-2.5 py-1 rounded-lg">
-                          +₦{(Number(addon.price) || 0).toLocaleString()}
+                          {addon.id === "two_person_room" ? "Package pricing" : "+₦" + (Number(addon.price) || 0).toLocaleString()}
                         </span>
                         <div className="flex items-center gap-2">
                           <span className={`text-[11px] font-bold ${addon.enabled ? "text-emerald-700" : "text-[#94A3B8]"}`}>
@@ -1075,7 +1077,7 @@ export default function AdminSettings() {
 
                       <div className="md:col-span-4">
                         <Label className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider mb-1 block">
-                          Price (NGN / Pilgrim)
+                          {addon.id === "two_person_room" ? "Other packages (NGN / pilgrim)" : "Price (NGN / Pilgrim)"}
                         </Label>
                         <div className="relative flex items-center">
                           <span className="absolute left-3 text-sm font-bold text-[#64748B] pointer-events-none">₦</span>
@@ -1094,8 +1096,24 @@ export default function AdminSettings() {
                           />
                         </div>
                         <p className="text-[11px] text-[#64748B] mt-1 font-medium">
-                          Preview: <span className="font-bold text-[#0F172A]">₦{(Number(addon.price) || 0).toLocaleString()}</span>
+                          Preview <span className="font-bold text-[#0F172A]">₦{(Number(addon.price) || 0).toLocaleString()}</span>
                         </p>
+                        {addon.id === "two_person_room" && <div className="mt-3 space-y-2">
+                          {(["luxury", "economy"] as const).map(tier => (
+                            <label key={tier} className="block text-xs font-bold capitalize text-slate-700">
+                              {tier} (NGN / pilgrim)
+                              <Input type="number" min={0} max={100000000} step={1000} className="mt-1 rounded-xl bg-white"
+                                value={(addon.roomPrices ?? roomPrices)[tier]}
+                                onChange={event => {
+                                  const value = Math.round(Number(event.target.value));
+                                  setSpecialRequestAddons(previous => previous.map((item, i) => i !== idx ? item : {
+                                    ...item, roomPrices: { ...(item.roomPrices ?? roomPrices), [tier]: value },
+                                  }));
+                                }} />
+                            </label>
+                          ))}
+                          <p className="text-xs text-slate-600">Applies when the package name includes Luxury or Economy.</p>
+                        </div>}
                       </div>
 
                       <div className="md:col-span-3">

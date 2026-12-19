@@ -451,10 +451,6 @@ export default function AdminBookPilgrim() {
     if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
     return {};
   })();
-  const specialRequestAddons = useMemo(
-    () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"]),
-    [pubSettings?.["special_request_addons"]],
-  );
 
   const { data: appConfig } = useQuery<{ paystackPublicKey: string; paystackEnabled: boolean }>({
     queryKey: ["app-config"],
@@ -474,6 +470,10 @@ export default function AdminBookPilgrim() {
   }, []);
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
+  const specialRequestAddons = useMemo(
+    () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name),
+    [pubSettings?.["special_request_addons"], selectedPkg?.name],
+  );
 
   // Calculate single mode total price
   const detectPilgrimType = (dob: string): string => {

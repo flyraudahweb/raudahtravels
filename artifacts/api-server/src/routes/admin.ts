@@ -622,7 +622,15 @@ router.put("/admin/bookings/:id", async (req, res) => {
           throw new PackageUpgradeError("Cannot modify special request add-ons on archived, cancelled, or completed bookings.", 409);
         }
         const catalog = await getSpecialRequestAddons(tx);
-        const resolved = resolveSelectedSpecialRequests(catalog, parsedAddonIds);
+        const [pkg] = await tx.select({ name: packagesTable.name }).from(packagesTable)
+          .where(eq(packagesTable.id, current.packageId));
+        if (!pkg) throw new PackageUpgradeError("Package not found", 404);
+        // Keeping an upgrade while editing another service must preserve its agreed price.
+        const previousAddons = parseBookingSpecialRequestSnapshots(current.specialRequestAddons);
+        const retained = new Set(previousAddons.map(item => item.id));
+        const additions = resolveSelectedSpecialRequests(catalog, parsedAddonIds?.filter(id => !retained.has(id)), pkg.name);
+        const addons = [...previousAddons.filter(item => parsedAddonIds?.includes(item.id)), ...additions.addons];
+        const resolved = { addons, perPilgrimTotalKobo: addons.reduce((sum, item) => sum + Math.round(item.price * 100), 0) };
         const oldSpecialTotalKobo = Math.round(Number(current.specialRequestTotal ?? 0) * 100);
         const newSpecialTotalKobo = resolved.perPilgrimTotalKobo * current.pilgrimCount;
         const oldTotalKobo = Math.round(Number(current.totalPrice) * 100);

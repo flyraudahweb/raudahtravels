@@ -1,14 +1,16 @@
 import { db, siteSettingsTable } from "@workspace/db";
 import type {
-  SpecialRequestAddonConfig,
+  SpecialRequestAddonConfig as BaseAddon,
   SpecialRequestAddonSnapshot,
   SpecialRequestCategory,
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { packageAddons, readRoomPrices, type RoomPrices } from "./roomUpgradePricing";
+
+export type SpecialRequestAddonConfig = BaseAddon & { roomPrices?: RoomPrices };
 
 export type {
-  SpecialRequestAddonConfig,
   SpecialRequestAddonSnapshot,
   SpecialRequestCategory,
 };
@@ -58,6 +60,10 @@ export const specialRequestAddonSchema = z.object({
     .min(0, "Add-on price cannot be negative")
     .max(100_000_000, "Add-on price exceeds maximum allowed value"),
   enabled: z.boolean().optional().default(true),
+  roomPrices: z.object({
+    luxury: z.number().int().min(0).max(100_000_000),
+    economy: z.number().int().min(0).max(100_000_000),
+  }).optional(),
   category: z.enum(["accommodation", "transport", "other"]).optional().default("other"),
 });
 
@@ -105,7 +111,7 @@ export function normalizeSpecialRequestAddons(
     const category: SpecialRequestCategory =
       cat === "accommodation" || cat === "transport" ? cat : "other";
 
-    normalized.push({ id, name, description, price, enabled, category });
+    normalized.push({ id, name, description, price, enabled, category, ...readRoomPrices(id, rec.roomPrices) });
   }
 
   return normalized.length > 0
@@ -160,6 +166,7 @@ export function validateSpecialRequestAddonsInput(
       name: item.name,
       description: item.description,
       price: Math.round(item.price),
+      ...readRoomPrices(item.id, item.roomPrices),
       enabled: item.enabled,
       category: item.category,
     });
@@ -194,6 +201,7 @@ export interface ResolvedSpecialRequests {
 export function resolveSelectedSpecialRequests(
   catalog: SpecialRequestAddonConfig[],
   selectedIds?: readonly string[] | null,
+  packageName?: string,
 ): ResolvedSpecialRequests {
   if (!Array.isArray(selectedIds) || selectedIds.length === 0) {
     return { addons: [], perPilgrimTotalNgn: 0, perPilgrimTotalKobo: 0 };
@@ -213,7 +221,7 @@ export function resolveSelectedSpecialRequests(
   const seen = new Set<string>();
   let perPilgrimTotalKobo = 0;
 
-  for (const entry of catalog) {
+  for (const entry of packageAddons(catalog, packageName)) {
     if (!entry || !entry.enabled || !entry.id) continue;
     if (!requested.has(entry.id) || seen.has(entry.id)) continue;
     seen.add(entry.id);

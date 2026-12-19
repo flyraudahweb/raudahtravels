@@ -657,6 +657,7 @@ router.post("/agent/register-client", async (req, res) => {
         const resolvedSpecialRequests = resolveSelectedSpecialRequests(
           specialRequestCatalog,
           selectedSpecialRequestIds,
+          pkg.name,
         );
         const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
         price = Math.round((price + specialRequestTotal) * 100) / 100;
@@ -883,6 +884,7 @@ router.post("/agent/register-client", async (req, res) => {
       const resolvedSpecialRequests = resolveSelectedSpecialRequests(
         specialRequestCatalog,
         selectedSpecialRequestIds,
+        pkg.name,
       );
       const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
       price = Math.round((price + specialRequestTotal) * 100) / 100;
