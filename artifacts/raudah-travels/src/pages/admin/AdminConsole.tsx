@@ -1,4 +1,4 @@
-import { Switch, Route, useRoute, useLocation } from "wouter";
+import { Redirect, Switch, Route, useRoute, useLocation } from "wouter";
 import { Link } from "wouter";
 import { useUser, useClerk } from "@clerk/react";
 
@@ -9,6 +9,7 @@ import AdminOverview from "./AdminOverview";
 import AdminPackages from "./AdminPackages";
 import AdminPayments from "./AdminPayments";
 import AdminPilgrims from "./AdminPilgrims";
+import AdminGroundStaff from "./AdminGroundStaff";
 import AdminBookings from "./AdminBookings";
 import AdminAgents from "./AdminAgents";
 import AdminCommissionPayments from "./AdminCommissionPayments";
@@ -43,7 +44,7 @@ import {
   Building2, History, Pencil, ShieldCheck, Barcode, MessageCircle,
   FormInput, Settings, Bot, UserPlus, ChevronDown, ChevronUp,
   PanelLeftClose, PanelLeftOpen, LayoutGrid, X, FileImage, Inbox,
-  HardDrive, UsersRound, Code2, Banknote,
+  HardDrive, UsersRound, Code2, Banknote, BedDouble,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -80,6 +81,7 @@ const ALL_NAV_GROUPS: (NavGroupDef & { permKey?: string })[] = [
       { href: "/admin/bookings",     label: "Bookings",         icon: BookOpen, permKey: "bookings" },
       { href: "/admin/payments",     label: "Payments",         icon: CreditCard, permKey: "payments" },
       { href: "/admin/pilgrims",     label: "Pilgrims",         icon: Users,    permKey: "pilgrims" },
+      { href: "/admin/ground-staff", label: "Ground Staff",     icon: BedDouble, permKey: "ground_staff" },
       { href: "/admin/book-pilgrim", label: "Register Pilgrim", icon: UserPlus, permKey: "register_pilgrim" },
     ] as any[],
   },
@@ -210,7 +212,7 @@ function MobileNavItem({ href, label, icon: Icon, exact }: {
   );
 }
 
-function AdminMoreSheet({ open, onClose, navGroups, signOut }: { open: boolean; onClose: () => void; navGroups: NavGroupDef[]; signOut: (opts?: any) => void }) {
+function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open: boolean; onClose: () => void; navGroups: NavGroupDef[]; mobileNav: typeof MOBILE_NAV; signOut: (opts?: any) => void }) {
   return (
     <Sheet open={open} onOpenChange={v => !v && onClose()}>
       <SheetContent side="bottom" className="rounded-t-3xl p-0 border-0" style={{ maxHeight: "80vh" }}>
@@ -223,7 +225,7 @@ function AdminMoreSheet({ open, onClose, navGroups, signOut }: { open: boolean; 
           </div>
           <div className="overflow-y-auto px-4 py-4 pb-8 space-y-5">
             {navGroups.map(group => {
-              const items = group.items.filter(item => !MOBILE_NAV.find(n => n.href === item.href));
+              const items = group.items.filter(item => !mobileNav.find(n => n.href === item.href));
               if (items.length === 0) return null;
               return (
                 <div key={group.label}>
@@ -290,8 +292,8 @@ export default function AdminConsole() {
     }
   }, [isClerkLoaded, isSignedIn, profile, setLocation]);
 
-  const { data: myPerms } = useGetMyPermissions({
-    query: { queryKey: getGetMyPermissionsQueryKey(), enabled: isStaffOnly },
+  const { data: myPerms, isLoading: loadingPermissions } = useGetMyPermissions({
+    query: { queryKey: [...getGetMyPermissionsQueryKey(), user?.id], enabled: isStaffOnly, refetchOnWindowFocus: true },
   });
   const ehajjAccess = useEhajjAccess(user?.id, profile?.role === "admin" || isStaffOnly);
   const showEhajj = profile?.role === "super_admin" || (ehajjAccess.isSuccess && ehajjAccess.data.allowed);
@@ -347,7 +349,7 @@ export default function AdminConsole() {
     );
   }
 
-  if (isProfileLoading || !profile) {
+  if (isProfileLoading || !profile || (isStaffOnly && loadingPermissions)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#F0F2FF]">
         <div className="flex flex-col items-center gap-4">
@@ -363,9 +365,22 @@ export default function AdminConsole() {
     return null;
   }
 
-  if (location.replace(/\/+$/, "") === "/admin/ehajj") {
+  const allowedLinks = new Set(NAV_GROUPS.flatMap(group => group.items.map(item => item.href)));
+  const mobileNav = isStaffOnly
+    ? [{ href: "/admin/ground-staff", label: "Ground Staff", icon: BedDouble }, ...MOBILE_NAV]
+        .filter(item => allowedLinks.has(item.href)).slice(0, 4)
+    : MOBILE_NAV;
+  const currentPage = location.replace(/\/+$/, "");
+  if (isStaffOnly && currentPage === "/admin" && !allowedLinks.has("/admin") && allowedLinks.has("/admin/ground-staff")) {
+    return <Redirect to="/admin/ground-staff" replace />;
+  }
+
+  if (currentPage === "/admin/ehajj") {
     return <AdminEhajj onExit={() => setLocation("/admin", { replace: true })} />;
   }
+  // Document Library checks its own department grants. For console pages use
+  // the same assignment for direct links as for the sidebar and mobile tabs.
+  const unassigned = isStaffOnly && currentPage !== "/admin/document-library" && !allowedLinks.has(currentPage);
 
   return (
     <SidebarCtx.Provider value={collapsed}>
@@ -496,13 +511,18 @@ export default function AdminConsole() {
         {/* ── Content ── */}
         <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} pb-24 md:pb-0 pt-14 md:pt-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
           <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
-            <Switch>
+            {unassigned ? (
+              <p className="rounded-xl bg-white p-5 text-sm text-slate-700">
+                {currentPage === "/admin" ? "Choose an assigned page from the menu." : "Ask an administrator for access to this page."}
+              </p>
+            ) : <Switch>
               <Route path="/admin/ota" component={AdminOta} />
               <Route path="/admin/document-library" component={AdminDocumentLibrary} />
               <Route path="/admin/ota-follow-ups" component={AdminOtaFollowups} />
               <Route path="/admin/ota-reservations" component={AdminOtaReservations} />
               <Route path="/admin/ota-api" component={AdminOtaApi} />
               <Route path="/admin"              component={AdminOverview} />
+              <Route path="/admin/ground-staff" component={AdminGroundStaff} />
               <Route path="/admin/packages"     component={AdminPackages} />
               <Route path="/admin/bookings"     component={AdminBookings} />
               <Route path="/admin/payments"     component={AdminPayments} />
@@ -527,7 +547,7 @@ export default function AdminConsole() {
               <Route path="/admin/passports"    component={AdminPassports} />
               <Route path="/admin/users"        component={AdminUsers} />
               <Route path="/admin/backup"       component={AdminBackup} />
-            </Switch>
+            </Switch>}
           </div>
         </main>
 
@@ -535,7 +555,7 @@ export default function AdminConsole() {
         <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40">
           <div className="bg-white/95 backdrop-blur-xl border-t border-[#E2E8F0] shadow-[0_-8px_32px_rgba(45,49,153,0.10)]">
             <div className="flex items-stretch h-16">
-              {MOBILE_NAV.map(item => <MobileNavItem key={item.href} {...item} />)}
+              {mobileNav.map(item => <MobileNavItem key={item.href} {...item} />)}
               <button onClick={() => setMoreOpen(true)}
                 className="flex-1 flex flex-col items-center justify-center gap-1 py-2">
                 <div className={`w-12 h-7 rounded-full flex items-center justify-center transition-all duration-200 ${moreOpen ? "bg-[#2D3199]" : ""}`}>
@@ -547,7 +567,7 @@ export default function AdminConsole() {
           </div>
         </nav>
 
-        <AdminMoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} navGroups={NAV_GROUPS} signOut={signOut} />
+        <AdminMoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} navGroups={NAV_GROUPS} mobileNav={mobileNav} signOut={signOut} />
       </div>
     </SidebarCtx.Provider>
   );

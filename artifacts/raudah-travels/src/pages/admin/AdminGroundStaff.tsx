@@ -1,0 +1,187 @@
+import { useMemo, useState } from "react";
+import { useUser } from "@clerk/react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  AlertTriangle, BedDouble, CalendarDays, CarFront, ClipboardList, RefreshCw, Search, Users,
+} from "lucide-react";
+import { checkRoom, matchesSearch, roomGuidance, type GroundRecord } from "@/lib/groundStaff";
+
+const field = "min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
+const dates = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+function displayDate(date: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) ? dates.format(new Date(date)) : date || "Date missing";
+}
+
+async function fetchRoster(signal: AbortSignal): Promise<GroundRecord[]> {
+  const response = await fetch("/api/admin/ground-staff", { credentials: "same-origin", cache: "no-store", signal });
+  if (response.status === 403) throw new Error("Ask your administrator for Ground Staff access.");
+  if (!response.ok) throw new Error("Could not refresh the roster. Retry before placing pilgrims.");
+  return response.json();
+}
+
+function RoomCheck({ rule }: { rule: ReturnType<typeof roomGuidance> }) {
+  const [occupancy, setOccupancy] = useState("");
+  const [mixed, setMixed] = useState("");
+  return <details className="mt-3 border-t border-slate-200 pt-3">
+    <summary className="cursor-pointer text-sm font-bold text-[#2D3199]">Check a proposed room</summary>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <label className="space-y-1 text-xs font-semibold">Total people in the room
+        <input className={field} type="number" min={1} inputMode="numeric" value={occupancy}
+          placeholder="Include this pilgrim" onChange={event => setOccupancy(event.target.value)} />
+      </label>
+      <label className="space-y-1 text-xs font-semibold">Sharing with another booking?
+        <select className={field} value={mixed} onChange={event => setMixed(event.target.value)}>
+          <option value="">Select</option><option value="yes">Yes</option><option value="no">No</option>
+        </select>
+      </label>
+    </div>
+    <div aria-live="polite" className="mt-2 text-sm font-semibold text-slate-800">
+      {occupancy && mixed && checkRoom(rule, Number(occupancy), mixed === "yes")}
+    </div>
+    <p className="mt-1 text-xs text-slate-500">This check does not reserve or assign a room.</p>
+  </details>;
+}
+
+function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request"> }) {
+  return <>
+    {person.addons.length > 0 && <div className="flex flex-wrap gap-1.5">
+      {person.addons.map(service => <span key={service.id || service.name}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-900">
+        {service.category === "transport" && <CarFront size={15} className="shrink-0" />}{service.name}
+      </span>)}
+    </div>}
+    {person.request && <p className="whitespace-pre-wrap rounded-lg border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-slate-900">{person.request}</p>}
+  </>;
+}
+
+type Entry = { row: GroundRecord; rule: ReturnType<typeof roomGuidance> };
+function RosterCard({ row, rule }: Entry) {
+  const lead = row.lead;
+  return <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm [overflow-wrap:anywhere] sm:p-5">
+    <div className="grid items-start gap-4 lg:grid-cols-[1fr_1.05fr_1fr]">
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600">
+          {row.tag != null && <span className="rounded-md bg-[#2D3199] px-2 py-1 font-bold text-white">ID #{row.tag}</span>}
+          {row.reference && <span>{row.reference}</span>}
+          <span className="capitalize">{row.kind}</span>
+          {row.count > 1 && <span>× {row.count}</span>}
+        </div>
+        <h2 className="text-lg font-extrabold leading-tight text-slate-900">{row.name}</h2>
+        <p className="text-sm font-semibold text-indigo-900">{row.packageName}</p>
+        <p className="text-xs font-medium capitalize text-slate-600">{row.type.replaceAll("_", " ")} · {row.category}</p>
+        <p className="flex items-center gap-1.5 text-xs text-slate-700"><CalendarDays size={14} />{displayDate(row.departure)} – {displayDate(row.returnDate)}</p>
+        <p className="text-xs text-slate-600">{[row.city, row.route, row.airline].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div className={rule.attention ? "rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950" : "rounded-xl bg-slate-50 p-3 text-slate-800"}>
+        <p className="flex items-center gap-2 text-sm font-extrabold">
+          {rule.attention ? <AlertTriangle className="shrink-0" size={17} /> : <BedDouble size={17} />}{rule.label}
+        </p>
+        {rule.hasRoom && <>
+          {rule.separate && <p className="mt-2 text-sm font-bold text-rose-800">Do not mix with other bookings.</p>}
+          {rule.review && <p className="mt-1 text-xs leading-5">Verify room details and requests with the booking team before placement.</p>}
+          {rule.upgraded && <p className="mt-1 text-sm font-bold">Room upgrade · {rule.maximum} max</p>}
+          <p className="mt-2 text-xs">{rule.upgraded || rule.separate ? "Original choice (verify)" : "Room choice"} · <span className="capitalize">{row.room || "Unspecified"}</span></p>
+        </>}
+      </div>
+      <div className="min-w-0 space-y-2">
+        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Special requests &amp; services</p>
+        <Requests person={row} />
+        {!row.request && !row.addons.length && <p className="text-sm text-slate-500">None recorded for this pilgrim</p>}
+        {lead && <div className="space-y-1.5 border-t pt-2">
+          <p className="text-xs font-bold text-slate-700">Group lead · {lead.name} {lead.tag != null && "#" + lead.tag}</p>
+          <p className="text-xs text-slate-600">{[lead.reference, lead.room].filter(Boolean).join(" · ")}</p>
+          <Requests person={lead} />
+        </div>}
+      </div>
+    </div>
+    {rule.hasRoom && <RoomCheck rule={rule} />}
+  </article>;
+}
+
+const tabs = [
+  { key: "all", label: "All records", icon: Users },
+  { key: "attention", label: "Room checks", icon: BedDouble },
+  { key: "hasRequests", label: "Requests", icon: ClipboardList },
+  { key: "transport", label: "Transport", icon: CarFront },
+] as const;
+
+export default function AdminGroundStaff() {
+  const { user } = useUser();
+  const [search, setSearch] = useState("");
+  const [packageId, setPackageId] = useState("");
+  const [departure, setDeparture] = useState("");
+  const [filter, setFilter] = useState<typeof tabs[number]["key"]>("all");
+  const [limit, setLimit] = useState(30);
+  const roster = useQuery({
+    queryKey: ["ground-staff", user?.id], queryFn: ({ signal }) => fetchRoster(signal),
+    enabled: !!user?.id, gcTime: 0, staleTime: 0, refetchInterval: 60000, refetchOnWindowFocus: true, retry: false,
+  });
+  const entries = useMemo(() => (roster.data ?? []).map(row => ({ row, rule: roomGuidance(row) }))
+    .sort((a, b) => a.rule.priority - b.rule.priority || a.row.departure.localeCompare(b.row.departure) || a.row.name.localeCompare(b.row.name)), [roster.data]);
+  const packages = new Map(entries.map(({ row }) => [row.packageId, row.packageName]));
+  const inPackage = entries.filter(({ row }) => !packageId || row.packageId === packageId);
+  const departures = Array.from(new Set(inPackage.map(({ row }) => row.departure).filter(Boolean))).sort();
+  const today = new Date(roster.dataUpdatedAt).toLocaleDateString("sv-SE", { timeZone: "Asia/Riyadh" });
+  const matches = inPackage.filter(({ row }) => {
+    const inWindow = departure === "now" ? row.departure <= today && row.returnDate >= today
+      : departure === "future" ? row.departure > today : !departure || row.departure === departure;
+    return inWindow && matchesSearch(row, search);
+  });
+  const visible = matches.filter(({ rule }) => filter === "all" || rule[filter]);
+  function reset() {
+    setSearch(""); setPackageId(""); setDeparture(""); setFilter("all"); setLimit(30);
+  }
+
+  return <div className="space-y-4 text-slate-800">
+    <header className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-widest text-[#2D3199]">Saudi Arabia</p>
+        <h1 className="mt-1 text-2xl font-black text-slate-900">Ground Staff</h1>
+      </div>
+      <button type="button" onClick={() => void roster.refetch()} disabled={roster.isFetching}
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 text-sm font-bold text-[#2D3199]">
+        <RefreshCw size={16} className={roster.isFetching ? "animate-spin" : ""} />Refresh
+      </button>
+      <p className="col-span-2 text-sm text-slate-600">Confirmed package bookings · Check rooms and requests before check-in.</p>
+    </header>
+    {roster.isError ? <p role="alert" className="rounded-xl bg-rose-50 p-4 text-rose-900">{roster.error.message}</p>
+      : !roster.isSuccess ? <p role="status">Loading confirmed bookings…</p> : <>
+      <section aria-label="Roster filters" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr]">
+          <div className="relative sm:col-span-2 lg:col-span-1">
+            <Search size={17} className="absolute left-3 top-3.5 text-slate-400" />
+            <input type="search" aria-label="Search confirmed bookings" placeholder="Name, ID tag, reference or request" className={field + " pl-10"}
+              value={search} onChange={event => { setSearch(event.target.value); setLimit(30); }} />
+          </div>
+          <select aria-label="Package" className={field} value={packageId}
+            onChange={event => { setPackageId(event.target.value); setDeparture(""); setLimit(30); }}>
+            <option value="">All packages</option>
+            {[...packages].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+          <select aria-label="Departure date" className={field} value={departure} onChange={event => { setDeparture(event.target.value); setLimit(30); }}>
+            <option value="">All departures</option>
+            <option value="now">Travelling now</option>
+            <option value="future">Upcoming departures</option>
+            {departures.map(day => <option key={day} value={day}>{displayDate(day)}</option>)}
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {tabs.map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-pressed={filter === key}
+            onClick={() => { setFilter(key); setLimit(30); }}
+            className={"grid min-h-12 grid-cols-[auto_1fr_auto] items-center gap-1.5 rounded-xl px-2 py-2 text-left text-xs font-bold sm:px-3 " +
+              (filter === key ? "bg-[#2D3199] text-white" : "bg-slate-50 text-slate-700 hover:bg-indigo-50")}>
+            <Icon size={16} /><span>{label}</span><span className="text-base">{key === "all" ? matches.length : matches.filter(item => item.rule[key]).length}</span>
+          </button>)}
+        </div>
+      </section>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600">
+        <p aria-live="polite">{visible.length} records · Updated {new Date(roster.dataUpdatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Riyadh", hour: "2-digit", minute: "2-digit" })} KSA</p>
+        <button type="button" className="py-1 font-bold text-[#2D3199]" onClick={reset}>Clear filters</button>
+      </div>
+      {visible.length === 0 && <p className="rounded-xl bg-white p-6 text-center">{entries.length ? "No bookings match these filters." : "No confirmed package bookings yet."}</p>}
+      {visible.slice(0, limit).map(item => <RosterCard key={item.row.id} {...item} />)}
+      {visible.length > limit && <button type="button" onClick={() => setLimit(limit + 30)}
+        className="w-full rounded-xl bg-white p-3 text-sm font-bold text-indigo-900">Show more bookings</button>}
+    </>}
+  </div>;
+}

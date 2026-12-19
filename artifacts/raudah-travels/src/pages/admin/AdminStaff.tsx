@@ -28,6 +28,7 @@ export const PAGE_PERMISSIONS = [
   { key: "bookings",          label: "Bookings",           desc: "View and manage bookings" },
   { key: "payments",          label: "Payments",           desc: "View and manage payments" },
   { key: "pilgrims",          label: "Pilgrims",           desc: "View and manage pilgrim records" },
+  { key: "ground_staff",      label: "Ground Staff",       desc: "View confirmed pilgrims, room upgrades and special requests in Saudi Arabia" },
   { key: "passports",         label: "Passports",          desc: "View and download passport documents" },
   { key: "register_pilgrim",  label: "Register Pilgrim",   desc: "Walk-in pilgrim booking" },
   { key: "analytics",         label: "Analytics",          desc: "Access analytics and reports" },
@@ -137,11 +138,12 @@ function StaffDialog({ open, onClose, member, onSaved }: StaffDialogProps) {
       setIsSaving(true);
       try {
         // Update permissions
-        await fetch(`/api/admin/staff/${member.id}/permissions`, {
+        const access = await fetch(`/api/admin/staff/${member.id}/permissions`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ permissions: Array.from(form.permissions) }),
         });
+        if (!access.ok) throw new Error("Could not update page permissions");
         // Update specialties
         await fetch(`/api/admin/staff/${member.id}/specialties`, {
           method: "PUT",

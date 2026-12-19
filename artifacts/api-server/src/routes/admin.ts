@@ -38,6 +38,7 @@ import { landingHeroSchema } from "../services/landingHero";
 import { packagePaystackMode, packageSalesModeAllowed, retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
 import { confirmPaidGroup, packageDependants } from "../services/payments/packageConfirmation";
 import { hasStaffGrant } from "../lib/bookingAccess";
+import { groundStaffRoster } from "../services/groundStaff";
 import {
   getSpecialRequestAddons,
   normalizeSpecialRequestAddons,
@@ -100,9 +101,14 @@ router.use("/admin/visa-stats", requireStaffGrant("visa_management"));
 router.use("/admin/visa-providers", requireStaffGrant("visa_management"));
 router.use("/admin/upload", requireStaffGrant("visa_management", "bookings"));
 
+router.get("/admin/ground-staff", requireStaffGrant("ground_staff"), async (_req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  return res.json(await groundStaffRoster());
+});
+
 // ── Users Management ──────────────────────────────────────────────────────────
 
-router.get("/admin/users", async (req, res) => {
+router.get("/admin/users", requireStaffGrant("staff_management"), async (req, res) => {
   const { role, status, search, page: pageStr = "1", limit: limitStr = "50" } = req.query as Record<string, string>;
   const page = Math.max(1, parseInt(pageStr) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(limitStr) || 50));
@@ -176,7 +182,7 @@ router.put("/admin/users/:id/status", requireAccountAdmin, async (req, res) => {
 
 // ── Delete User (Clerk + Neon atomic) ─────────────────────────────────────────
 
-router.delete("/admin/users/:id", async (req, res) => {
+router.delete("/admin/users/:id", requireAccountAdmin as any, async (req, res) => {
   try {
     const { userId: callerClerkId } = getAuth(req);
     if (!callerClerkId) return res.status(401).json({ error: "Unauthorized" });
@@ -1102,8 +1108,9 @@ router.get("/admin/packages/:id/stats", async (req, res) => {
   return res.json({ total, male, female, hasPassport, noPassport, paid, partial, unpaid });
 });
 
-router.get("/admin/packages/:id/pilgrims", async (req, res) => {
+router.get("/admin/packages/:id/pilgrims", requireStaffGrant("packages"), async (req, res) => {
   const packageId = req.params.id;
+  if (typeof packageId !== "string") return res.status(400).json({ error: "Invalid package ID" });
   const { filter, page: pageStr, limit: limitStr, exportAll } = req.query as Record<string, string>;
 
   const isExport = exportAll === "true";
@@ -1156,7 +1163,7 @@ router.get("/admin/packages/:id/pilgrims", async (req, res) => {
 
 // ── Staff ─────────────────────────────────────────────────────────────────────
 
-router.get("/admin/staff", async (req, res) => {
+router.get("/admin/staff", requireStaffGrant("staff_management", "passports"), async (req, res) => {
   const staff = await db.query.profilesTable.findMany({
     where: or(
       eq(profilesTable.role, "staff"),
@@ -1299,7 +1306,7 @@ router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
   }
 });
 
-router.delete("/admin/staff/:id", async (req, res) => {
+router.delete("/admin/staff/:id", requireAccountAdmin as any, async (req, res) => {
   try {
     const { userId: callerClerkId } = getAuth(req);
     if (!callerClerkId) return res.status(401).json({ error: "Unauthorized" });
@@ -1389,13 +1396,23 @@ router.put("/admin/staff/:id/permissions", requireAccountAdmin as any, async (re
     const { permissions } = req.body as { permissions: string[] };
     const userId = req.params.id;
 
-    await db.delete(staffPermissionsTable).where(eq(staffPermissionsTable.userId, userId));
-
-    if (permissions && permissions.length > 0) {
-      await db.insert(staffPermissionsTable).values(
-        permissions.map(p => ({ id: randomUUID(), userId, permission: p }))
-      );
+    if (!Array.isArray(permissions) || permissions.some(p => typeof p !== "string" || !p.trim())) {
+      return res.status(400).json({ error: "Invalid page permissions" });
     }
+    // Serialize replacements per profile, including the first assignment with no existing grants.
+    const found = await db.transaction(async tx => {
+      const [target] = await tx.select({ id: profilesTable.id }).from(profilesTable)
+        .where(eq(profilesTable.id, userId)).for("update");
+      if (!target) return false;
+      await tx.delete(staffPermissionsTable).where(eq(staffPermissionsTable.userId, userId));
+      if (permissions.length) {
+        await tx.insert(staffPermissionsTable).values(
+          [...new Set(permissions)].map(permission => ({ id: randomUUID(), userId, permission }))
+        );
+      }
+      return true;
+    });
+    if (!found) return res.status(404).json({ error: "Staff member not found" });
 
     // Activity log
     try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); const _t = await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, userId) }); if (_c) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "staff_permissions_updated", metadata: { actorName: _c.fullName, actorRole: _c.role, targetName: _t?.fullName || userId, permissions } }); } } catch (_) { /* non-blocking */ }
@@ -1407,7 +1424,7 @@ router.put("/admin/staff/:id/permissions", requireAccountAdmin as any, async (re
   }
 });
 
-router.put("/admin/staff/:id/specialties", async (req, res) => {
+router.put("/admin/staff/:id/specialties", requireAccountAdmin as any, async (req, res) => {
   try {
     const { specialties } = req.body as { specialties: string[] };
     const userId = req.params.id;

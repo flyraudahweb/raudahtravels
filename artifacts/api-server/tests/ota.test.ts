@@ -2113,6 +2113,58 @@ describe("package checkout consistency", () => {
     return id;
   }
 
+  it("limits the ground roster to authorized staff and confirmed, unarchived package details", async () => {
+    const packageId = await packageWithCapacity(10);
+    const staff = randomUUID();
+    await module.db.insert(module.profilesTable).values({
+      id: staff, clerkUserId: staff, email: "ground@example.test", fullName: "Saudi Staff", role: "staff",
+    });
+    const path = "/admin/ground-staff";
+    const roster = (user: string) => legacyRequest(path, user, undefined, "GET");
+    expect((await roster("user")).status).toBe(403);
+    expect((await roster(staff)).status).toBe(403);
+    const assign = (actor: string, permissions: string[]) =>
+      legacyRequest("/admin/staff/" + staff + "/permissions", actor, { permissions }, "PUT");
+    expect((await assign(staff, ["ground_staff"])).status).toBe(403);
+    expect((await assign("super", ["ground_staff"])).status).toBe(200);
+    const mine = await legacyRequest("/admin/staff/my-permissions", staff, undefined, "GET");
+    expect((await mine.json()).permissions).toEqual(["ground_staff"]);
+    const schedule = randomUUID();
+    await module.db.insert(module.packageDatesTable).values({
+      id: schedule, packageId, outbound: "2027-02-01", returnDate: "2027-02-07", outboundRoute: "LOS-JED",
+    });
+    const parent = randomUUID();
+    const base = { packageId, packageDateId: schedule, totalPrice: "700000", status: "confirmed" as const };
+    await module.db.insert(module.bookingsTable).values([
+      { ...base, id: parent, fullName: "Lead", roomPreference: "Quad", reference: "TEST-123",
+        passportNumber: "SECRET", notes: "SECRET", pilgrimDetails: JSON.stringify({ specialRequests: "Wheelchair", email: "SECRET" }),
+        specialRequestAddons: [{ id: "two_person_room", name: "2-Person Room Upgrade", price: 500000, category: "accommodation" }] },
+      { ...base, id: randomUUID(), parentBookingId: parent, pilgrimType: "child", firstName: "Junior", specialRequests: "Allergy",
+        pilgrimDetails: JSON.stringify({ specialRequests: "SECRET" }) },
+      { ...base, id: randomUUID(), isArchived: true }, { ...base, id: randomUUID(), status: "cancelled" },
+      { ...base, id: randomUUID(), status: "pending" }, { ...base, id: randomUUID(), status: "completed" },
+    ]);
+    expect((await roster("super")).status).toBe(200);
+    for (const route of ["/admin/bookings", "/admin/users", "/admin/staff", "/admin/packages/" + packageId + "/pilgrims"]) {
+      expect((await legacyRequest(route, staff, undefined, "GET")).status).toBe(403);
+    }
+    const response = await roster(staff);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const rows = await response.json();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual(expect.objectContaining({
+      name: "Lead", request: "Wheelchair", room: "Quad", departure: "2027-02-01", route: "LOS-JED",
+      addons: [{ id: "two_person_room", name: "2-Person Room Upgrade", category: "accommodation" }],
+    }));
+    expect(rows).toContainEqual(expect.objectContaining({
+      name: "Junior", request: "Allergy", lead: expect.objectContaining({ name: "Lead", request: "Wheelchair" }),
+    }));
+    expect(JSON.stringify(rows)).not.toMatch(/SECRET|price|passport|700000|500000/i);
+    expect((await assign("super", [])).status).toBe(200);
+    expect((await roster(staff)).status).toBe(403);
+  });
+
   it("reserves the last place only once and releases a cancelled reservation once", async () => {
     const packageId = await packageWithCapacity(1);
     const responses = await Promise.all(["user", "other"].map((owner) => legacyRequest("/bookings", owner, { packageId, fullName: "Guest" })));

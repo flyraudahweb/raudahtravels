@@ -420,6 +420,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             pilgrimCount: pilgrimCount,
             pilgrimDetails: JSON.stringify({ ...passportForm, ...personalForm, ...files, ...contactForm, departureCity, roomType, fullName, specialRequestAddonIds: selectedSpecialRequests }),
             notes: contactForm.specialRequests,
+            specialRequests: contactForm.specialRequests,
             specialRequestAddonIds: selectedSpecialRequests,
             fullName,
             // Passport fields (from passportForm)
