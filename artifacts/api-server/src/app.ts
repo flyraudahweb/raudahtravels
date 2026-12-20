@@ -122,7 +122,7 @@ if (process.env.NODE_ENV === "production") {
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' https: blob:",
     "object-src blob:",
-    "frame-src 'self' blob: https://www.youtube.com https://youtube.com https://player.vimeo.com https://challenges.cloudflare.com https://*.clerk.accounts.dev https://clerk.flyraudah.com.ng",
+    "frame-src 'self' blob: https://www.youtube.com https://youtube.com https://player.vimeo.com https://challenges.cloudflare.com https://*.clerk.accounts.dev https://clerk.flyraudah.com.ng https://checkout.paystack.com",
     "connect-src 'self' data: blob: https: wss:",
     "worker-src 'self' blob:",
   ].join("; ");
