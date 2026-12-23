@@ -5,6 +5,7 @@ import { useUser, UserButton } from "@clerk/react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useGetProfile, getGetProfileQueryKey } from "@workspace/api-client-react";
 import { Menu, Globe, Thermometer, MapPin, ChevronRight, Phone } from "lucide-react";
+import { useOtaVisibility } from "@/lib/otaVisibility";
 
 const NAV_LINKS = [
   { href: "/", label: "Home", exact: true },
@@ -15,16 +16,28 @@ const NAV_LINKS = [
   { href: "/contact", label: "Contact" },
 ];
 
-function NavLink({ href, label, exact }: { href: string; label: string; exact?: boolean }) {
+type VisibleNavLink = {
+  href: string;
+  label: string;
+  exact?: boolean;
+  badge?: string;
+};
+
+function NavLink({ href, label, exact, badge }: VisibleNavLink) {
   const [isActive] = useRoute(exact ? href : `${href}/*?`);
   return (
     <Link
       href={href}
-      className={`relative text-sm font-semibold transition-colors group ${
+      className={`relative inline-flex items-center gap-1.5 text-sm font-semibold transition-colors group ${
         isActive ? "text-[#2D3199]" : "text-[#334155] hover:text-[#2D3199]"
       }`}
     >
-      {label}
+      <span>{label}</span>
+      {badge && (
+        <span className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-amber-800">
+          {badge}
+        </span>
+      )}
       <span
         className={`absolute -bottom-1 left-0 h-0.5 rounded-full transition-all duration-300 ${
           isActive ? "w-full bg-[#FF3B00]" : "w-0 bg-[#2D3199] group-hover:w-full"
@@ -39,7 +52,21 @@ export function Navbar() {
   const { data: profile } = useGetProfile({
     query: { enabled: !!isSignedIn, queryKey: getGetProfileQueryKey() },
   });
+  const { flightsStatus, hotelsStatus } = useOtaVisibility();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const visibleNavLinks: VisibleNavLink[] = NAV_LINKS.filter((link) => {
+    if (link.href === "/flights" && flightsStatus === "disabled") return false;
+    if (link.href === "/hotels" && hotelsStatus === "disabled") return false;
+    return true;
+  }).map((link) => ({
+    ...link,
+    badge:
+      (link.href === "/flights" && flightsStatus === "coming_soon") ||
+      (link.href === "/hotels" && hotelsStatus === "coming_soon")
+        ? "Soon"
+        : undefined,
+  }));
 
   const getDashboardLink = () => portalFor(profile?.role ?? "") ?? "/auth/redirect";
 
@@ -58,7 +85,7 @@ export function Navbar() {
 
         {/* Desktop nav */}
         <nav className="hidden md:flex items-center gap-8">
-          {NAV_LINKS.map((link) => (
+          {visibleNavLinks.map((link) => (
             <NavLink key={link.href} {...link} />
           ))}
         </nav>
@@ -122,7 +149,7 @@ export function Navbar() {
             >
               <SheetTitle className="sr-only">Navigation menu</SheetTitle>
               <MobileDrawer
-                navLinks={NAV_LINKS}
+                navLinks={visibleNavLinks}
                 isLoaded={isLoaded}
                 isSignedIn={!!isSignedIn}
                 dashboardLink={getDashboardLink()}
@@ -143,7 +170,7 @@ function MobileDrawer({
   dashboardLink,
   onClose,
 }: {
-  navLinks: { href: string; label: string }[];
+  navLinks: VisibleNavLink[];
   isLoaded: boolean;
   isSignedIn: boolean;
   dashboardLink: string;
@@ -170,7 +197,14 @@ function MobileDrawer({
             onClick={onClose}
             className="flex items-center justify-between px-4 py-3.5 rounded-2xl text-white/75 hover:bg-white/10 hover:text-white transition-all font-semibold group"
           >
-            {link.label}
+            <span className="inline-flex items-center gap-2">
+              {link.label}
+              {link.badge && (
+                <span className="rounded-full border border-amber-300/40 bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-amber-200">
+                  {link.badge}
+                </span>
+              )}
+            </span>
             <ChevronRight className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
           </Link>
         ))}

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Clock } from "lucide-react";
 import { Link } from "wouter";
 import makkah from "@/assets/images/hero-kaaba.png";
 import madinah from "@/assets/images/medina-mosque.png";
 import { ota } from "@/lib/ota";
+import { useOtaVisibility } from "@/lib/otaVisibility";
 
 const destinations = [
   { city: 0, name: "Makkah", image: makkah, position: "50% 62%" },
@@ -21,6 +22,8 @@ type Availability = {
 };
 
 export default function FeaturedHotelDestinations() {
+  const { hotelsStatus, isLoading: visibilityLoading } = useOtaVisibility();
+  const isComingSoon = hotelsStatus === "coming_soon";
   const { data } = useQuery({
     queryKey: ["ota", "featured-hotel-destinations"],
     queryFn: ({ signal }) =>
@@ -30,10 +33,12 @@ export default function FeaturedHotelDestinations() {
         undefined,
         signal,
       ),
+    enabled: !visibilityLoading && hotelsStatus === "live",
     staleTime: 5 * 60000,
     retry: false,
   });
-  const availability = data?.availability;
+  if (hotelsStatus === "disabled") return null;
+  const availability = isComingSoon ? null : data?.availability;
   const dates =
     availability &&
     [availability.checkIn, availability.checkOut]
@@ -45,12 +50,20 @@ export default function FeaturedHotelDestinations() {
       className="mt-5 rounded-3xl border border-slate-200 bg-white p-4 sm:p-6"
     >
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-        <h2
-          id="featured-hotels-heading"
-          className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
-        >
-          Top hotel destinations
-        </h2>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2
+            id="featured-hotels-heading"
+            className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
+          >
+            Top hotel destinations
+          </h2>
+          {isComingSoon && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+              <Clock size={12} aria-hidden="true" />
+              Coming Soon
+            </span>
+          )}
+        </div>
         <Link
           href="/hotels"
           className="inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-[#2D3199] hover:underline"
@@ -71,7 +84,7 @@ export default function FeaturedHotelDestinations() {
           return (
             <Link
               key={city}
-              href={`/hotels/search?${params}`}
+              href={isComingSoon ? "/hotels" : `/hotels/search?${params}`}
               className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 transition-colors hover:border-indigo-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
             >
               <img
@@ -85,9 +98,11 @@ export default function FeaturedHotelDestinations() {
               <div className="flex flex-1 items-start justify-between gap-2 p-3 sm:p-4">
                 <div>
                   <p className="text-xs font-semibold text-[#2D3199]">
-                    {count
-                      ? `${count} ${count === 1 ? "hotel" : "hotels"} found`
-                      : "Browse stays"}
+                    {isComingSoon
+                      ? "Coming soon"
+                      : count
+                        ? `${count} ${count === 1 ? "hotel" : "hotels"} found`
+                        : "Browse stays"}
                   </p>
                   <h3 className="mt-1 text-lg font-bold text-slate-900 sm:text-xl">
                     {name}

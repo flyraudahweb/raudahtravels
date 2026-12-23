@@ -51,6 +51,20 @@ export async function checkOtaReadiness() {
       "unreadable: check database access, saved OTA settings and the hosting SETTINGS_ENCRYPTION_KEY; do not replace an existing encryption key";
     return results;
   }
+  const flightsPublicStatus = config.flightsPublicStatus ?? "live";
+  const hotelsPublicStatus = config.hotelsPublicStatus ?? "live";
+  if (flightsPublicStatus !== "live") {
+    results.flightsVisibility =
+      flightsPublicStatus === "coming_soon"
+        ? "coming soon: public flight search is paused while supplier settings remain saved"
+        : "disabled: public flight search is turned off while supplier settings remain saved";
+  }
+  if (hotelsPublicStatus !== "live") {
+    results.hotelsVisibility =
+      hotelsPublicStatus === "coming_soon"
+        ? "coming soon: public hotel search is paused while supplier settings remain saved"
+        : "disabled: public hotel search is turned off while supplier settings remain saved";
+  }
   results.flights = config.flightsEnabled
     ? "enabled"
     : "disabled in OTA settings";

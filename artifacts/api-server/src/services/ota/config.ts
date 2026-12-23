@@ -37,8 +37,22 @@ export const OTA_SECRET_FIELDS = [
   "webhookTestSecret",
   "webhookLiveSecret",
 ] as const;
+export const travelPublicStatusSchema = z.enum([
+  "live",
+  "coming_soon",
+  "disabled",
+]);
+export type TravelPublicStatus = z.infer<typeof travelPublicStatusSchema>;
+export const OTA_VISIBILITY_FIELDS = [
+  "flightsPublicStatus",
+  "hotelsPublicStatus",
+  "travelComingSoonMessage",
+] as const;
 export const configSchema = z
   .object({
+    flightsPublicStatus: travelPublicStatusSchema.default("live"),
+    hotelsPublicStatus: travelPublicStatusSchema.default("live"),
+    travelComingSoonMessage: z.string().trim().max(320).default(""),
     flightsEnabled: z.boolean().default(true),
     primaryFlightsEnabled: z.boolean().default(true),
     bilalFlightsEnabled: z.boolean().default(true),
@@ -343,7 +357,15 @@ export function safeConfig(c: OtaConfig) {
   return safe;
 }
 export async function saveOtaConfig(patch: unknown, actor: string) {
-  const parsed = configSchema.partial().parse(patch);
+  const rawParsed = configSchema.partial().parse(patch);
+  const parsed = Object.fromEntries(
+    Object.entries(rawParsed).filter(([, value]) => value !== undefined),
+  ) as Partial<OtaConfig>;
+  const visibilityOnly =
+    Object.keys(parsed).length > 0 &&
+    Object.keys(parsed).every((field) =>
+      (OTA_VISIBILITY_FIELDS as readonly string[]).includes(field),
+    );
   const previous = await db.query.siteSettingsTable.findFirst({
     where: eq(siteSettingsTable.key, OTA_CONFIG_KEY),
   });
@@ -358,189 +380,191 @@ export async function saveOtaConfig(patch: unknown, actor: string) {
   }
   const next = configSchema.parse({ ...current, ...parsed });
   next.duffelToken = duffelTokenForMode(next, next.mode);
-  if (next.duffelTestToken && !next.duffelTestToken.startsWith("duffel_test_"))
-    throw new OtaError("Enter a valid Duffel test token", 400);
-  if (next.duffelLiveToken && !next.duffelLiveToken.startsWith("duffel_live_"))
-    throw new OtaError("Enter a valid Duffel live token", 400);
-  if (
-    next.hotelsEnabled &&
-    !next.duffelToken.startsWith(`duffel_${next.mode}_`)
-  )
-    throw new OtaError("Duffel token must match the selected mode", 400);
-  if (
-    (next.bilalTestToken && !bilalTokenForMode(next, "test")) ||
-    (next.bilalLiveToken && !bilalTokenForMode(next, "live"))
-  )
-    throw new OtaError(
-      "Bilalsadasub credentials must be saved in the matching mode",
-      400,
-    );
-  if (
-    next.flightsEnabled &&
-    (next.primaryFlightsEnabled ||
-      next.bilalFlightsEnabled ||
-      next.nuiteeFlightsEnabled ||
-      next.travelportFlightsEnabled) &&
-    !primaryFlightSearchReady(next) &&
-    !bilalFlightSearchReady(next) &&
-    !nuiteeFlightSearchReady(next) &&
-    !travelportFlightSearchReady(next)
-  )
-    throw new OtaError(
-      "Enable a flight supplier with a key for the selected mode, or turn off flight search",
-      400,
-    );
-  if (
-    next.salesEnabled &&
-    !current.salesEnabled &&
-    !primaryFlightSearchReady(next) &&
-    !next.hotelsEnabled
-  )
-    throw new OtaError(
-      "Online sales require a supplier that supports checkout",
-      400,
-    );
-  if (next.rates.NGN !== 1) throw new OtaError("NGN rate must equal 1", 400);
-  const primarySalesActive =
-    next.salesEnabled && (primaryFlightSearchReady(next) || next.hotelsEnabled);
-  if (primarySalesActive && (!next.supportEmail || !otaAppOrigin()))
-    throw new OtaError("Sales require a support email and HTTPS APP_URL", 400);
-  if (primarySalesActive) {
-    const paymentSetting = await db.query.siteSettingsTable.findFirst({
-      where: eq(siteSettingsTable.key, "paystack_secret_key"),
-    });
-    const paymentKey = String(
-      paymentSetting?.value || process.env.PAYSTACK_SECRET_KEY || "",
-    );
-    if (!paymentKey.startsWith(`sk_${next.mode}_`))
-      throw new OtaError(
-        "Online sales cannot be enabled: the saved Paystack key must match the Duffel test/live mode. Existing Paystack settings have not been changed.",
-        400,
-      );
-    requireLiveWebhook(next);
-  }
-  if (next.bilalSalesEnabled) {
+  if (!visibilityOnly) {
+    if (next.duffelTestToken && !next.duffelTestToken.startsWith("duffel_test_"))
+      throw new OtaError("Enter a valid Duffel test token", 400);
+    if (next.duffelLiveToken && !next.duffelLiveToken.startsWith("duffel_live_"))
+      throw new OtaError("Enter a valid Duffel live token", 400);
     if (
-      !bilalFlightCheckoutReady(next) ||
-      !next.supportEmail ||
-      !otaAppOrigin() ||
-      !/^[a-f0-9]{64}$/i.test(process.env.SETTINGS_ENCRYPTION_KEY || "")
+      next.hotelsEnabled &&
+      !next.duffelToken.startsWith(`duffel_${next.mode}_`)
+    )
+      throw new OtaError("Duffel token must match the selected mode", 400);
+    if (
+      (next.bilalTestToken && !bilalTokenForMode(next, "test")) ||
+      (next.bilalLiveToken && !bilalTokenForMode(next, "live"))
     )
       throw new OtaError(
-        "Bilalsadasub sales require flight search, a matching supplier key, support email, HTTPS APP_URL and settings encryption",
+        "Bilalsadasub credentials must be saved in the matching mode",
         400,
       );
-    const { paystackKey } = await import("./booking");
-    await paystackKey(bilalMode(next), "bilalsadasub");
-  }
-  if (
-    (next.nuiteeTestToken && !nuiteeTokenForMode(next, "test")) ||
-    (next.nuiteeLiveToken && !nuiteeTokenForMode(next, "live"))
-  )
-    throw new OtaError(
-      "Save the Nuitee keys in their matching environments.",
-      400,
-    );
-  if (next.nuiteeHotelsEnabled && !nuiteeHotelSearchReady(next))
-    throw new OtaError(
-      "Nuitee hotel search requires a matching API key and settings encryption.",
-      400,
-    );
-  if (next.nuiteeFlightsEnabled && !nuiteeFlightSearchReady(next))
-    throw new OtaError(
-      "N flight search requires a matching API key and settings encryption.",
-      400,
-    );
-  if (next.nuiteeFlightSalesEnabled) {
     if (
-      !nuiteeFlightCheckoutReady(next) ||
-      !next.supportEmail ||
-      !otaAppOrigin()
+      next.flightsEnabled &&
+      (next.primaryFlightsEnabled ||
+        next.bilalFlightsEnabled ||
+        next.nuiteeFlightsEnabled ||
+        next.travelportFlightsEnabled) &&
+      !primaryFlightSearchReady(next) &&
+      !bilalFlightSearchReady(next) &&
+      !nuiteeFlightSearchReady(next) &&
+      !travelportFlightSearchReady(next)
     )
       throw new OtaError(
-        "N flight sales require flight search, a support email and HTTPS APP_URL.",
+        "Enable a flight supplier with a key for the selected mode, or turn off flight search",
         400,
       );
-    const { paystackKey } = await import("./booking");
-    await paystackKey(next.nuiteeFlightMode, "nuitee");
-  }
-  if (
-    next.nuiteeFlightsEnabled &&
-    (!current.nuiteeFlightsEnabled ||
-      next.nuiteeFlightMode !== current.nuiteeFlightMode ||
-      nuiteeTokenForMode(next, next.nuiteeFlightMode) !==
-        nuiteeTokenForMode(current, next.nuiteeFlightMode))
-  ) {
-    const { checkNuiteeFlights } = await import("./nuiteeFlights");
-    await checkNuiteeFlights(next, next.nuiteeFlightMode);
-  }
-  if (next.nuiteeSalesEnabled) {
     if (
-      !nuiteeHotelCheckoutReady(next) ||
-      !next.supportEmail ||
-      !otaAppOrigin()
+      next.salesEnabled &&
+      !current.salesEnabled &&
+      !primaryFlightSearchReady(next) &&
+      !next.hotelsEnabled
     )
       throw new OtaError(
-        "Nuitee sales require hotel search, a support email and HTTPS APP_URL.",
+        "Online sales require a supplier that supports checkout",
         400,
       );
-    const { paystackKey } = await import("./booking");
-    await paystackKey(next.nuiteeMode, "nuitee");
-  }
-  if (
-    next.nuiteeMode === "live" &&
-    next.nuiteeHotelsEnabled &&
-    (!current.nuiteeHotelsEnabled ||
-      current.nuiteeMode !== "live" ||
-      next.nuiteeLiveToken !== current.nuiteeLiveToken ||
-      (next.nuiteeSalesEnabled && !current.nuiteeSalesEnabled))
-  ) {
-    const { checkNuiteeConnection } = await import("./nuitee");
-    await checkNuiteeConnection(next, "live");
-  }
-  if (
-    (next.travelportTestPcc && !TRAVELPORT_PCC_REGEX.test(next.travelportTestPcc)) ||
-    (next.travelportLivePcc && !TRAVELPORT_PCC_REGEX.test(next.travelportLivePcc))
-  )
-    throw new OtaError(
-      "Enter a valid Travelport PCC (for example, 7K99_1G).",
-      400,
-    );
-  if (next.travelportFlightsEnabled && !travelportFlightSearchReady(next))
-    throw new OtaError(
-      "Travelport flight search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
-      400,
-    );
-  if (next.travelportSalesEnabled) {
+    if (next.rates.NGN !== 1) throw new OtaError("NGN rate must equal 1", 400);
+    const primarySalesActive =
+      next.salesEnabled && (primaryFlightSearchReady(next) || next.hotelsEnabled);
+    if (primarySalesActive && (!next.supportEmail || !otaAppOrigin()))
+      throw new OtaError("Sales require a support email and HTTPS APP_URL", 400);
+    if (primarySalesActive) {
+      const paymentSetting = await db.query.siteSettingsTable.findFirst({
+        where: eq(siteSettingsTable.key, "paystack_secret_key"),
+      });
+      const paymentKey = String(
+        paymentSetting?.value || process.env.PAYSTACK_SECRET_KEY || "",
+      );
+      if (!paymentKey.startsWith(`sk_${next.mode}_`))
+        throw new OtaError(
+          "Online sales cannot be enabled: the saved Paystack key must match the Duffel test/live mode. Existing Paystack settings have not been changed.",
+          400,
+        );
+      requireLiveWebhook(next);
+    }
+    if (next.bilalSalesEnabled) {
+      if (
+        !bilalFlightCheckoutReady(next) ||
+        !next.supportEmail ||
+        !otaAppOrigin() ||
+        !/^[a-f0-9]{64}$/i.test(process.env.SETTINGS_ENCRYPTION_KEY || "")
+      )
+        throw new OtaError(
+          "Bilalsadasub sales require flight search, a matching supplier key, support email, HTTPS APP_URL and settings encryption",
+          400,
+        );
+      const { paystackKey } = await import("./booking");
+      await paystackKey(bilalMode(next), "bilalsadasub");
+    }
     if (
-      !travelportFlightCheckoutReady(next) ||
-      !next.supportEmail ||
-      !otaAppOrigin()
+      (next.nuiteeTestToken && !nuiteeTokenForMode(next, "test")) ||
+      (next.nuiteeLiveToken && !nuiteeTokenForMode(next, "live"))
     )
       throw new OtaError(
-        "Travelport flight sales require flight search, a support email and HTTPS APP_URL.",
+        "Save the Nuitee keys in their matching environments.",
         400,
       );
-    const { paystackKey } = await import("./booking");
-    await paystackKey(next.travelportMode, "travelport");
-  }
-  if (next.travelportHotelsEnabled && !travelportHotelSearchReady(next))
-    throw new OtaError(
-      "Travelport hotel search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
-      400,
-    );
-  if (next.travelportHotelSalesEnabled) {
+    if (next.nuiteeHotelsEnabled && !nuiteeHotelSearchReady(next))
+      throw new OtaError(
+        "Nuitee hotel search requires a matching API key and settings encryption.",
+        400,
+      );
+    if (next.nuiteeFlightsEnabled && !nuiteeFlightSearchReady(next))
+      throw new OtaError(
+        "N flight search requires a matching API key and settings encryption.",
+        400,
+      );
+    if (next.nuiteeFlightSalesEnabled) {
+      if (
+        !nuiteeFlightCheckoutReady(next) ||
+        !next.supportEmail ||
+        !otaAppOrigin()
+      )
+        throw new OtaError(
+          "N flight sales require flight search, a support email and HTTPS APP_URL.",
+          400,
+        );
+      const { paystackKey } = await import("./booking");
+      await paystackKey(next.nuiteeFlightMode, "nuitee");
+    }
     if (
-      !travelportHotelCheckoutReady(next) ||
-      !next.supportEmail ||
-      !otaAppOrigin()
+      next.nuiteeFlightsEnabled &&
+      (!current.nuiteeFlightsEnabled ||
+        next.nuiteeFlightMode !== current.nuiteeFlightMode ||
+        nuiteeTokenForMode(next, next.nuiteeFlightMode) !==
+          nuiteeTokenForMode(current, next.nuiteeFlightMode))
+    ) {
+      const { checkNuiteeFlights } = await import("./nuiteeFlights");
+      await checkNuiteeFlights(next, next.nuiteeFlightMode);
+    }
+    if (next.nuiteeSalesEnabled) {
+      if (
+        !nuiteeHotelCheckoutReady(next) ||
+        !next.supportEmail ||
+        !otaAppOrigin()
+      )
+        throw new OtaError(
+          "Nuitee sales require hotel search, a support email and HTTPS APP_URL.",
+          400,
+        );
+      const { paystackKey } = await import("./booking");
+      await paystackKey(next.nuiteeMode, "nuitee");
+    }
+    if (
+      next.nuiteeMode === "live" &&
+      next.nuiteeHotelsEnabled &&
+      (!current.nuiteeHotelsEnabled ||
+        current.nuiteeMode !== "live" ||
+        next.nuiteeLiveToken !== current.nuiteeLiveToken ||
+        (next.nuiteeSalesEnabled && !current.nuiteeSalesEnabled))
+    ) {
+      const { checkNuiteeConnection } = await import("./nuitee");
+      await checkNuiteeConnection(next, "live");
+    }
+    if (
+      (next.travelportTestPcc && !TRAVELPORT_PCC_REGEX.test(next.travelportTestPcc)) ||
+      (next.travelportLivePcc && !TRAVELPORT_PCC_REGEX.test(next.travelportLivePcc))
     )
       throw new OtaError(
-        "Travelport hotel sales require hotel search, a support email and HTTPS APP_URL.",
+        "Enter a valid Travelport PCC (for example, 7K99_1G).",
         400,
       );
-    const { paystackKey } = await import("./booking");
-    await paystackKey(next.travelportMode, "travelport");
+    if (next.travelportFlightsEnabled && !travelportFlightSearchReady(next))
+      throw new OtaError(
+        "Travelport flight search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
+        400,
+      );
+    if (next.travelportSalesEnabled) {
+      if (
+        !travelportFlightCheckoutReady(next) ||
+        !next.supportEmail ||
+        !otaAppOrigin()
+      )
+        throw new OtaError(
+          "Travelport flight sales require flight search, a support email and HTTPS APP_URL.",
+          400,
+        );
+      const { paystackKey } = await import("./booking");
+      await paystackKey(next.travelportMode, "travelport");
+    }
+    if (next.travelportHotelsEnabled && !travelportHotelSearchReady(next))
+      throw new OtaError(
+        "Travelport hotel search requires credentials for the selected mode, a PCC or Access Group, and settings encryption.",
+        400,
+      );
+    if (next.travelportHotelSalesEnabled) {
+      if (
+        !travelportHotelCheckoutReady(next) ||
+        !next.supportEmail ||
+        !otaAppOrigin()
+      )
+        throw new OtaError(
+          "Travelport hotel sales require hotel search, a support email and HTTPS APP_URL.",
+          400,
+        );
+      const { paystackKey } = await import("./booking");
+      await paystackKey(next.travelportMode, "travelport");
+    }
   }
   const stored = { ...next };
   const previousValues = (previous?.value as Record<string, unknown>) || {};

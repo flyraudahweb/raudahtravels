@@ -415,6 +415,7 @@ const suppliers: FlightSupplier[] = [
 
 export function flightSearchReady(config: OtaConfig) {
   return (
+    (config.flightsPublicStatus ?? "live") === "live" &&
     config.flightsEnabled &&
     suppliers.some((supplier) => supplier.isEnabled(config))
   );
@@ -422,6 +423,7 @@ export function flightSearchReady(config: OtaConfig) {
 
 export function multiCityFlightSearchReady(config: OtaConfig) {
   return (
+    (config.flightsPublicStatus ?? "live") === "live" &&
     config.flightsEnabled &&
     suppliers.some((supplier) => supplier.supportsMultiCity && supplier.isEnabled(config))
   );

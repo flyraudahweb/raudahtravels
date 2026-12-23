@@ -36,6 +36,7 @@ import {
   saveOtaConfig,
   safeConfig,
   configSchema,
+  travelPublicStatusSchema,
   requireLiveWebhook,
   bilalMode,
   bilalFlightCheckoutReady,
@@ -45,6 +46,7 @@ import {
   travelportFlightCheckoutReady,
   travelportHotelSearchReady,
   travelportHotelCheckoutReady,
+  type OtaConfig,
 } from "../services/ota/config";
 import {
   duffelRequest,
@@ -174,6 +176,33 @@ import {
 // mixed-mode hotel inventory on the web until the mobile contract models it.
 const webHotelChannel = (req: Request) =>
   !/^\/api\/ota\/v1(?:\/|$)/i.test(req.originalUrl);
+
+function assertPublicTravelOpen(c: OtaConfig, kind: "flight" | "hotel") {
+  const status =
+    kind === "flight"
+      ? (c.flightsPublicStatus ?? "live")
+      : (c.hotelsPublicStatus ?? "live");
+  if (status === "coming_soon") {
+    throw new OtaError(
+      kind === "flight"
+        ? "Flight search is coming soon."
+        : "Hotel search is coming soon.",
+      503,
+      undefined,
+      "travel_coming_soon",
+    );
+  }
+  if (status === "disabled") {
+    throw new OtaError(
+      kind === "flight"
+        ? "Flight search is currently unavailable."
+        : "Hotel search is currently unavailable.",
+      503,
+      undefined,
+      "travel_disabled",
+    );
+  }
+}
 
 const router = Router();
 const endpoint =
@@ -355,17 +384,28 @@ router.get(
   "/ota/capabilities",
   endpoint(async (_req, res) => {
     const c = await getOtaConfig();
+    const flightsLive = (c.flightsPublicStatus ?? "live") === "live";
+    const hotelsLive = (c.hotelsPublicStatus ?? "live") === "live";
+    const onlineCheckout =
+      flightsLive && hotelsLive
+        ? c.salesEnabled ||
+          nuiteeFlightCheckoutReady(c) ||
+          travelportFlightCheckoutReady(c)
+        : flightsLive
+          ? (c.salesEnabled && c.flightsEnabled) ||
+            nuiteeFlightCheckoutReady(c) ||
+            travelportFlightCheckoutReady(c)
+          : hotelsLive
+            ? c.salesEnabled && c.hotelsEnabled
+            : false;
     res.json({
       apiVersion: "1",
       mode: c.mode,
       currency: "NGN",
       features: {
         flightSearch: flightSearchReady(c),
-        hotelSearch: c.hotelsEnabled,
-        onlineCheckout:
-          c.salesEnabled ||
-          nuiteeFlightCheckoutReady(c) ||
-          travelportFlightCheckoutReady(c),
+        hotelSearch: hotelsLive && c.hotelsEnabled,
+        onlineCheckout,
         bookingHistory: true,
         bookingUpdates: true,
         supportRequests: true,
@@ -543,25 +583,33 @@ router.get(
   "/ota/config",
   endpoint(async (req, res) => {
     const c = await getOtaConfig();
+    const flightsLive = (c.flightsPublicStatus ?? "live") === "live";
+    const hotelsLive = (c.hotelsPublicStatus ?? "live") === "live";
     res.json({
-      flightsEnabled: flightSearchReady(c),
-      multiCityFlightSearchEnabled: multiCityFlightSearchReady(c),
+      flightsPublicStatus: c.flightsPublicStatus,
+      hotelsPublicStatus: c.hotelsPublicStatus,
+      travelComingSoonMessage: c.travelComingSoonMessage,
+      flightsEnabled: flightsLive && flightSearchReady(c),
+      multiCityFlightSearchEnabled: flightsLive && multiCityFlightSearchReady(c),
       hotelsEnabled:
-        c.hotelsEnabled ||
-        (webHotelChannel(req) &&
-          (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c))),
+        hotelsLive &&
+        (c.hotelsEnabled ||
+          (webHotelChannel(req) &&
+            (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c)))),
       ...(webHotelChannel(req)
         ? {
-            nuiteeCheckoutEnabled: nuiteeHotelCheckoutReady(c),
+            nuiteeCheckoutEnabled: hotelsLive && nuiteeHotelCheckoutReady(c),
             nuiteeMode: c.nuiteeMode,
-            travelportHotelCheckoutEnabled: travelportHotelCheckoutReady(c),
+            travelportHotelCheckoutEnabled:
+              hotelsLive && travelportHotelCheckoutReady(c),
           }
         : {}),
-      salesEnabled: c.salesEnabled,
-      bilalCheckoutEnabled: bilalFlightCheckoutReady(c),
-      nuiteeFlightCheckoutEnabled: nuiteeFlightCheckoutReady(c),
+      salesEnabled: c.salesEnabled && (flightsLive || hotelsLive),
+      bilalCheckoutEnabled: flightsLive && bilalFlightCheckoutReady(c),
+      nuiteeFlightCheckoutEnabled: flightsLive && nuiteeFlightCheckoutReady(c),
       nuiteeFlightMode: c.nuiteeFlightMode,
-      travelportFlightCheckoutEnabled: travelportFlightCheckoutReady(c),
+      travelportFlightCheckoutEnabled:
+        flightsLive && travelportFlightCheckoutReady(c),
       travelportMode: c.travelportMode,
       bilalMode: bilalMode(c),
       mode: c.mode,
@@ -573,8 +621,9 @@ router.get(
 router.get(
   "/ota/places",
   endpoint(async (req, res) => {
-    const q = z.string().trim().min(2).max(80).parse(req.query.q);
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "flight");
+    const q = z.string().trim().min(2).max(80).parse(req.query.q);
     if (!c.flightsEnabled)
       throw new OtaError("Flight search is not enabled", 503);
     res.json({
@@ -585,6 +634,8 @@ router.get(
 router.post(
   "/ota/flights/search",
   endpoint(async (req, res) => {
+    const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "flight");
     const travellers = z.object({
       adults: z.number().int().min(1).max(9),
       childAges: z.array(z.number().int().min(2).max(11)).max(8).default([]),
@@ -620,7 +671,6 @@ router.post(
       throw new OtaError(
         "Choose different airports for each leg, put travel dates in order and check the traveller count.",
       );
-    const c = await getOtaConfig();
     if (!c.flightsEnabled)
       throw new OtaError("Flight search is not enabled", 503);
     res.json(
@@ -636,6 +686,7 @@ router.get(
   "/ota/flights/offers/:id",
   endpoint(async (req, res) => {
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "flight");
     const offerId = String(req.params.id);
     if (offerId.startsWith(NUITEE_FLIGHT_PREFIX)) {
       const { offer, pricing } = await verifyNuiteeFlight(c, offerId);
@@ -671,16 +722,20 @@ router.get(
 router.post(
   "/ota/flights/estimates/check",
   endpoint(async (req, res) => {
+    const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "flight");
     const { token } = z
       .object({ token: z.string().min(39).max(4096) })
       .strict()
       .parse(req.body);
-    res.json(await checkDomesticFare(await getOtaConfig(), token));
+    res.json(await checkDomesticFare(c, token));
   }),
 );
 router.post(
   "/ota/hotels/search",
   endpoint(async (req, res) => {
+    const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "hotel");
     const input = z
       .object({
         latitude: z.number().min(-90).max(90),
@@ -709,7 +764,6 @@ router.post(
       throw new OtaError(
         "Choose 1–99 nights, a check-in within 330 days, and at least one adult per room",
       );
-    const c = await getOtaConfig();
     if (
       webHotelChannel(req) &&
       (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c))
@@ -788,6 +842,7 @@ router.post(
   "/ota/hotels/rates/:id",
   endpoint(async (req, res) => {
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "hotel");
     const resultId = String(req.params.id);
     if (webHotelChannel(req) && resultId.startsWith("nst_")) {
       res.json({ result: await getNuiteeRates(c, resultId) });
@@ -823,8 +878,9 @@ router.post(
   "/ota/hotels/quotes",
   endpoint(async (req, res) => {
     const { userId } = await identity(req);
-    const input = z.object({ rateId: z.string() }).parse(req.body);
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "hotel");
+    const input = z.object({ rateId: z.string() }).parse(req.body);
     if (webHotelChannel(req) && input.rateId.startsWith("nrt_")) {
       res.json(await createNuiteeQuote(c, input.rateId, userId));
       return;
@@ -854,6 +910,7 @@ router.get(
   endpoint(async (req, res) => {
     const { userId } = await identity(req);
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, "hotel");
     const quoteId = String(req.params.id);
     if (webHotelChannel(req) && quoteId.startsWith("nqt_")) {
       const { quote, pricing } = await readNuiteeQuote(c, quoteId, userId);
@@ -909,6 +966,7 @@ router.post(
       )
       .parse(req.body);
     const c = await getOtaConfig();
+    assertPublicTravelOpen(c, input.kind);
     const domestic =
       input.kind === "flight" &&
       input.offerId.startsWith("bilal_") &&
@@ -2083,6 +2141,34 @@ router.put(
       fields: Object.keys(req.body).filter(
         (k) => !/Token|Secret|Password/.test(k),
       ),
+    });
+    res.json({ settings });
+  }),
+);
+router.put(
+  "/ota/admin/visibility",
+  endpoint(async (req, res) => {
+    const { profile, userId } = await identity(req, true);
+    const parsed = z
+      .object({
+        flightsPublicStatus: travelPublicStatusSchema.optional(),
+        hotelsPublicStatus: travelPublicStatusSchema.optional(),
+        travelComingSoonMessage: z.string().trim().max(320).optional(),
+      })
+      .strict()
+      .refine(
+        (value) =>
+          value.flightsPublicStatus !== undefined ||
+          value.hotelsPublicStatus !== undefined ||
+          value.travelComingSoonMessage !== undefined,
+        "Choose at least one travel visibility setting to update.",
+      )
+      .parse(req.body);
+    const settings = await saveOtaConfig(parsed, profile.id);
+    await audit(null, userId, "visibility_updated", {
+      fields: Object.keys(parsed),
+      flightsPublicStatus: settings.flightsPublicStatus,
+      hotelsPublicStatus: settings.hotelsPublicStatus,
     });
     res.json({ settings });
   }),

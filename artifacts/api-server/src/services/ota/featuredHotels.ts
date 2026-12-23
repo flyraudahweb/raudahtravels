@@ -25,6 +25,7 @@ let cache:
   | undefined;
 
 export function featuredHotelAvailability(config: OtaConfig) {
+  if ((config.hotelsPublicStatus ?? "live") !== "live") return null;
   const useNuitee =
     config.nuiteeMode === "live" && nuiteeHotelSearchReady(config);
   const useTravelport = travelportHotelSearchReady(config);

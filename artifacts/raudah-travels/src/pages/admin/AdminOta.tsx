@@ -10,12 +10,16 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { money, ota, travelButton, travelInput } from "@/lib/ota";
+import { normalizeTravelPublicStatus } from "@/lib/otaVisibility";
 import { ErrorMessage, Loading } from "@/components/ota/TravelSearchPage";
 import ExchangeRates from "@/components/ota/ExchangeRates";
 import DuffelSettings from "@/components/ota/DuffelSettings";
 import FlightSupplierSettings from "@/components/ota/FlightSupplierSettings";
 import NuiteeSettings from "@/components/ota/NuiteeSettings";
 import TravelportHotelSettings from "@/components/ota/TravelportHotelSettings";
+import TravelVisibilityControl, {
+  type TravelVisibilityPatch,
+} from "@/components/ota/TravelVisibilityControl";
 import PricingPreview from "@/components/ota/PricingPreview";
 import TravelUpdates from "@/components/ota/TravelUpdates";
 import OtaOperationsSummary from "@/components/ota/OtaOperationsSummary";
@@ -35,6 +39,8 @@ const diagnosticLabels: Record<string, string> = {
   travelportCheckout: "Travelport checkout",
   travelportHotels: "Travelport hotel search",
   travelportHotelCheckout: "Travelport hotel checkout",
+  flightsVisibility: "Flight public visibility",
+  hotelsVisibility: "Hotel public visibility",
 };
 
 export default function AdminOta() {
@@ -136,6 +142,52 @@ export default function AdminOta() {
       setBusy(false);
     }
   }
+  async function applyVisibility(patch: TravelVisibilityPatch, label: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await ota<{ settings: any }>(
+        "/admin/visibility",
+        patch,
+        "PUT",
+      );
+      const nextSettings = saved?.settings;
+      if (nextSettings) {
+        qc.setQueryData(["ota", "admin-settings"], (previous: any) =>
+          previous
+            ? { ...previous, settings: nextSettings }
+            : { settings: nextSettings },
+        );
+        setSettings((previous: any) =>
+          previous
+            ? {
+                ...previous,
+                flightsPublicStatus: nextSettings.flightsPublicStatus,
+                hotelsPublicStatus: nextSettings.hotelsPublicStatus,
+                travelComingSoonMessage: nextSettings.travelComingSoonMessage,
+              }
+            : nextSettings,
+        );
+      }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["ota", "public-config"] }),
+        qc.invalidateQueries({
+          queryKey: ["ota", "featured-hotel-destinations"],
+        }),
+      ]);
+      setNotice(label);
+    } catch (e: any) {
+      setError(
+        providerDisplay(
+          e?.message || "Could not update travel visibility.",
+          tab === "settings",
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   if (!profile) return <Loading />;
   if (!allowed)
     return (
@@ -194,6 +246,19 @@ export default function AdminOta() {
           </div>
         ))}
       </div>
+      {settings && (
+        <TravelVisibilityControl
+          flightsStatus={normalizeTravelPublicStatus(
+            settings.flightsPublicStatus,
+          )}
+          hotelsStatus={normalizeTravelPublicStatus(
+            settings.hotelsPublicStatus,
+          )}
+          comingSoonMessage={settings.travelComingSoonMessage || ""}
+          busy={busy}
+          onApply={applyVisibility}
+        />
+      )}
       <div className="flex flex-wrap gap-2 border-b pb-3">
         {["bookings", "earnings", "fare-changes", "wallet", "settings"].map((t) => (
           <button

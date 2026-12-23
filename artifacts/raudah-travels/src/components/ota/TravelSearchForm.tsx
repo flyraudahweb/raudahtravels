@@ -1,5 +1,4 @@
 import { useId, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import {
   Plane,
@@ -12,8 +11,10 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { ota, travelButton } from "@/lib/ota";
+import { travelButton } from "@/lib/ota";
+import { useOtaVisibility } from "@/lib/otaVisibility";
 import { cabinNames, dateKey, MAX_MULTI_CITY_LEGS, readDate, readMultiCityLegs } from "@/lib/travelSearch";
+import TravelComingSoonCard from "./TravelComingSoonCard";
 import {
   AirportPicker,
   DatePicker,
@@ -88,13 +89,14 @@ export default function TravelSearchForm({
   const [error, setError] = useState("");
   const hotel = kind === "hotel";
   const multiCity = !hotel && tripType === "multi_city";
-  const { data: otaConfig, isPending: loadingConfig } = useQuery({
-    queryKey: ["ota", "public-config"],
-    queryFn: () => ota<{ multiCityFlightSearchEnabled?: boolean }>("/config"),
-    enabled: !hotel,
-    staleTime: 30_000,
-    retry: false,
-  });
+  const {
+    flightsStatus,
+    hotelsStatus,
+    comingSoonMessage,
+    config: otaConfig,
+    isLoading: loadingConfig,
+  } = useOtaVisibility();
+  const activeStatus = hotel ? hotelsStatus : flightsStatus;
   const multiCityEnabled = otaConfig?.multiCityFlightSearchEnabled === true;
   const multiCityStatusId = useId();
   const flightGroupId = useId();
@@ -136,34 +138,58 @@ export default function TravelSearchForm({
         {landingLayout && <h2 className="sr-only">Book your next journey</h2>}
         {(
           [
-            ["flight", "Flights", Plane],
-            ["hotel", "Hotels", Building2],
+            ["flight", "Flights", Plane, flightsStatus],
+            ["hotel", "Hotels", Building2, hotelsStatus],
           ] as const
-        ).map(([key, label, Icon]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={kind === key}
-            onClick={() => {
-              setKind(key);
-              setError("");
-              if (key === "flight")
-                setAges((current) =>
-                  current
-                    .slice(0, 9 - adults)
-                    .map((age) => Math.min(11, Math.max(2, age))),
-                );
-            }}
-            className={
-              landingLayout
-                ? `${landingTabClass} ${kind === key ? "bg-white text-[#2D3199] shadow-sm ring-1 ring-slate-200/80" : inactiveLandingTabClass}`
-                : `flex items-center gap-2 font-semibold transition-colors ${compact ? "rounded-xl px-3 py-1.5 text-xs" : "rounded-xl px-3 py-2.5 text-sm sm:px-5"} ${kind === key ? "bg-[#2D3199] text-white shadow-sm" : "border-transparent text-slate-500 hover:bg-indigo-50 hover:text-[#2D3199]"}`
-            }
-          >
-            <Icon size={19} className={landingLayout ? "h-4 w-4 shrink-0 sm:h-5 sm:w-5" : undefined} aria-hidden="true" />
-            {label}
-          </button>
-        ))}
+        ).map(([key, label, Icon, tabStatus]) => {
+          const isSelected = kind === key;
+          const badgeLabel =
+            tabStatus === "coming_soon"
+              ? "Soon"
+              : tabStatus === "disabled"
+                ? "Off"
+                : null;
+          const badgeClass =
+            tabStatus === "coming_soon"
+              ? !landingLayout && isSelected
+                ? "bg-amber-300/25 text-amber-100 ring-1 ring-amber-200/40"
+                : "bg-amber-100 text-amber-800"
+              : !landingLayout && isSelected
+                ? "bg-white/15 text-white/85"
+                : "bg-slate-200/90 text-slate-600";
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => {
+                setKind(key);
+                setError("");
+                if (key === "flight")
+                  setAges((current) =>
+                    current
+                      .slice(0, 9 - adults)
+                      .map((age) => Math.min(11, Math.max(2, age))),
+                  );
+              }}
+              className={
+                landingLayout
+                  ? `${landingTabClass} ${isSelected ? "bg-white text-[#2D3199] shadow-sm ring-1 ring-slate-200/80" : inactiveLandingTabClass}`
+                  : `flex items-center gap-2 font-semibold transition-colors ${compact ? "rounded-xl px-3 py-1.5 text-xs" : "rounded-xl px-3 py-2.5 text-sm sm:px-5"} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : "border-transparent text-slate-500 hover:bg-indigo-50 hover:text-[#2D3199]"}`
+              }
+            >
+              <Icon size={19} className={landingLayout ? "h-4 w-4 shrink-0 sm:h-5 sm:w-5" : undefined} aria-hidden="true" />
+              <span className="truncate">{label}</span>
+              {badgeLabel && (
+                <span
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none tracking-wide sm:text-[10px] ${badgeClass}`}
+                >
+                  {badgeLabel}
+                </span>
+              )}
+            </button>
+          );
+        })}
         <Link
           href="/packages"
           title="Browse Hajj & Umrah packages"
@@ -199,6 +225,14 @@ export default function TravelSearchForm({
           Packages
         </Link>
       </div>
+      {activeStatus !== "live" ? (
+        <TravelComingSoonCard
+          kind={kind}
+          status={activeStatus}
+          message={comingSoonMessage}
+          compact
+        />
+      ) : (
       <form
         className={desktopBookingControls}
         onSubmit={(event) => {
@@ -501,6 +535,7 @@ export default function TravelSearchForm({
           </p>
         )}
       </form>
+      )}
     </div>
   );
 }

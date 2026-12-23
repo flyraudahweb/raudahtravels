@@ -1,10 +1,12 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useState,
   useRef,
   type ReactNode,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Link, useSearch, useLocation } from "wouter";
 import { SignInButton, useUser } from "@clerk/react";
 import {
@@ -21,6 +23,7 @@ import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { CancellationPolicy } from "@/components/CancellationPolicy";
 import TravelSearchForm from "./TravelSearchForm";
+import TravelComingSoonCard from "./TravelComingSoonCard";
 import ExchangeRates from "./ExchangeRates";
 import FlightResults, { SearchLoading } from "./FlightResults";
 import {
@@ -29,6 +32,11 @@ import {
 } from "./TravelPolicies";
 import { flightDurationLabel, flightLegLabel, hasTravelSearch, moveDate, readMultiCityLegs } from "@/lib/travelSearch";
 import { destinations, money, ota, travelButton, travelInput } from "@/lib/ota";
+import {
+  normalizeTravelPublicStatus,
+  useOtaVisibility,
+  type PublicOtaConfig,
+} from "@/lib/otaVisibility";
 
 export function TravelShell({ children }: { children: ReactNode }) {
   const [location] = useLocation();
@@ -316,6 +324,28 @@ export default function TravelSearchPage({
   const search = useSearch(),
     [, navigate] = useLocation(),
     { isSignedIn } = useUser();
+  const queryClient = useContext(QueryClientContext);
+  const {
+    flightsStatus,
+    hotelsStatus,
+    comingSoonMessage,
+    isLoading: visibilityLoading,
+  } = useOtaVisibility();
+  const cachedConfig = queryClient?.getQueryData<PublicOtaConfig>([
+    "ota",
+    "public-config",
+  ]);
+  const resolvedComingSoonMessage =
+    typeof cachedConfig?.travelComingSoonMessage === "string" &&
+    cachedConfig.travelComingSoonMessage.trim()
+      ? cachedConfig.travelComingSoonMessage.trim()
+      : comingSoonMessage;
+  const activeStatus = kind === "flight" ? flightsStatus : hotelsStatus;
+  const [blockedStatus, setBlockedStatus] = useState<
+    "coming_soon" | "disabled" | null
+  >(null);
+  const effectiveStatus =
+    activeStatus !== "live" ? activeStatus : (blockedStatus ?? "live");
   const [data, setData] = useState<any[]>([]),
     [loading, setLoading] = useState(() =>
       hasTravelSearch(kind, new URLSearchParams(search)),
@@ -354,13 +384,23 @@ export default function TravelSearchPage({
   const query = new URLSearchParams(search),
     hasSearch = hasTravelSearch(kind, query);
   useEffect(() => {
+    setBlockedStatus(null);
+  }, [kind, search, activeStatus]);
+  useEffect(() => {
     roomRequest.current?.abort();
     setRates(null);
     setBusy("");
-    setLoading(false);
     setPartialAvailability(false);
     revealResults.current = false;
+    if (effectiveStatus !== "live") {
+      searchRequest.current?.abort();
+      setError("");
+      setData([]);
+      setLoading(false);
+      return;
+    }
     if (!hasSearch) {
+      setLoading(false);
       setData([]);
       return;
     }
@@ -370,65 +410,101 @@ export default function TravelSearchPage({
     setError("");
     setData([]);
     setRates(null);
-    const q = new URLSearchParams(search),
-      childAges = q.get("childAges")
-        ? q.get("childAges")!.split(",").map(Number)
-        : [];
-    const city = destinations[Number(q.get("city") || 0)];
-    const body =
-      kind === "flight"
-        ? {
-            ...(q.has("leg") ? { legs: readMultiCityLegs(q) } : {
-              origin: q.get("origin"),
-              destination: q.get("destination"),
-              departureDate: q.get("departureDate"),
-              ...(q.get("returnDate") ? { returnDate: q.get("returnDate") } : {}),
-            }),
-            cabinClass: q.get("cabinClass") || "economy",
-            adults: Number(q.get("adults") || 1),
-            childAges,
-          }
-        : {
-            latitude: city?.lat,
-            longitude: city?.lng,
-            checkIn: q.get("checkIn"),
-            checkOut: q.get("checkOut"),
-            rooms: Number(q.get("rooms") || 1),
-            adults: Number(q.get("adults") || 1),
-            childAges,
-            guestNationality: q.get("guestNationality") || "NG",
-          };
-    ota(
-      `/${kind === "flight" ? "flights" : "hotels"}/search`,
-      body,
-      undefined,
-      abort.signal,
-    )
-      .then((result) => {
-        if (!abort.signal.aborted) {
-          revealResults.current = true;
-          setPartialAvailability(
-            kind === "flight" && result.partialAvailability === true,
-          );
-          setData(
-            kind === "flight"
-              ? [
-                  ...(result.offers || []),
-                  ...(result.estimatedFares || []).map(
-                    (estimate: any, index: number) => ({
-                      id: `estimate-${index}`,
-                      owner: { name: estimate.airline },
-                      pricing: { totalKobo: estimate.estimatedTotalKobo },
-                      estimate,
-                    }),
-                  ),
-                ]
-              : result.results || [],
-          );
+    const runSearch = async () => {
+      if (visibilityLoading && queryClient) {
+        const cfg = await queryClient
+          .ensureQueryData({
+            queryKey: ["ota", "public-config"],
+            queryFn: () => ota<PublicOtaConfig>("/config"),
+            staleTime: 30_000,
+            retry: false,
+          })
+          .catch(() => undefined);
+        if (abort.signal.aborted) return;
+        const resolvedStatus = normalizeTravelPublicStatus(
+          kind === "flight"
+            ? cfg?.flightsPublicStatus
+            : cfg?.hotelsPublicStatus,
+        );
+        if (resolvedStatus !== "live") {
+          setBlockedStatus(resolvedStatus);
+          setError("");
+          return;
         }
-      })
-      .catch((e) => {
+      }
+      const q = new URLSearchParams(search),
+        childAges = q.get("childAges")
+          ? q.get("childAges")!.split(",").map(Number)
+          : [];
+      const city = destinations[Number(q.get("city") || 0)];
+      const body =
+        kind === "flight"
+          ? {
+              ...(q.has("leg")
+                ? { legs: readMultiCityLegs(q) }
+                : {
+                    origin: q.get("origin"),
+                    destination: q.get("destination"),
+                    departureDate: q.get("departureDate"),
+                    ...(q.get("returnDate")
+                      ? { returnDate: q.get("returnDate") }
+                      : {}),
+                  }),
+              cabinClass: q.get("cabinClass") || "economy",
+              adults: Number(q.get("adults") || 1),
+              childAges,
+            }
+          : {
+              latitude: city?.lat,
+              longitude: city?.lng,
+              checkIn: q.get("checkIn"),
+              checkOut: q.get("checkOut"),
+              rooms: Number(q.get("rooms") || 1),
+              adults: Number(q.get("adults") || 1),
+              childAges,
+              guestNationality: q.get("guestNationality") || "NG",
+            };
+      const result = await ota(
+        `/${kind === "flight" ? "flights" : "hotels"}/search`,
+        body,
+        undefined,
+        abort.signal,
+      );
+      if (!abort.signal.aborted) {
+        revealResults.current = true;
+        setPartialAvailability(
+          kind === "flight" && result.partialAvailability === true,
+        );
+        setData(
+          kind === "flight"
+            ? [
+                ...(result.offers || []),
+                ...(result.estimatedFares || []).map(
+                  (estimate: any, index: number) => ({
+                    id: `estimate-${index}`,
+                    owner: { name: estimate.airline },
+                    pricing: { totalKobo: estimate.estimatedTotalKobo },
+                    estimate,
+                  }),
+                ),
+              ]
+            : result.results || [],
+        );
+      }
+    };
+    runSearch()
+      .catch((e: any) => {
         if (!abort.signal.aborted) {
+          if (e?.code === "travel_coming_soon") {
+            setBlockedStatus("coming_soon");
+            setError("");
+            return;
+          }
+          if (e?.code === "travel_disabled") {
+            setBlockedStatus("disabled");
+            setError("");
+            return;
+          }
           revealResults.current = true;
           setError(e.message);
         }
@@ -437,7 +513,7 @@ export default function TravelSearchPage({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [search, kind, hasSearch, attempt]);
+  }, [search, kind, hasSearch, attempt, effectiveStatus]);
   async function viewRates(resultId: string) {
     roomRequest.current?.abort();
     const controller = new AbortController();
@@ -453,7 +529,17 @@ export default function TravelSearchPage({
       );
       if (!controller.signal.aborted) setRates(data.result);
     } catch (e: any) {
-      if (!controller.signal.aborted) setError(e.message);
+      if (!controller.signal.aborted) {
+        if (e?.code === "travel_coming_soon") {
+          setBlockedStatus("coming_soon");
+          setError("");
+        } else if (e?.code === "travel_disabled") {
+          setBlockedStatus("disabled");
+          setError("");
+        } else {
+          setError(e.message);
+        }
+      }
     } finally {
       if (!controller.signal.aborted) setBusy("");
     }
@@ -473,7 +559,17 @@ export default function TravelSearchPage({
       );
       if (!controller.signal.aborted) navigate(`/hotels/checkout/${quote.id}`);
     } catch (e: any) {
-      if (!controller.signal.aborted) setError(e.message);
+      if (!controller.signal.aborted) {
+        if (e?.code === "travel_coming_soon") {
+          setBlockedStatus("coming_soon");
+          setError("");
+        } else if (e?.code === "travel_disabled") {
+          setBlockedStatus("disabled");
+          setError("");
+        } else {
+          setError(e.message);
+        }
+      }
     } finally {
       if (!controller.signal.aborted) setBusy("");
     }
@@ -483,6 +579,33 @@ export default function TravelSearchPage({
       ? a.pricing.totalKobo - b.pricing.totalKobo
       : (b.accommodation?.rating || 0) - (a.accommodation?.rating || 0),
   );
+  if (effectiveStatus !== "live") {
+    return (
+      <TravelShell>
+        <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="mb-2 text-xs font-bold uppercase tracking-[.2em] text-indigo-600">
+              Raudah / {kind === "flight" ? "Flights" : "Hotels"}
+            </p>
+            <h1 className="text-3xl font-black tracking-tight text-slate-900 md:text-4xl">
+              {kind === "flight" ? "Raudah Flights" : "Raudah Hotels"}
+            </h1>
+          </div>
+          <Link
+            href="/dashboard/my-trips"
+            className="text-sm font-bold text-indigo-700"
+          >
+            Manage my trips →
+          </Link>
+        </div>
+        <TravelComingSoonCard
+          kind={kind}
+          status={effectiveStatus}
+          message={resolvedComingSoonMessage}
+        />
+      </TravelShell>
+    );
+  }
   return (
     <TravelShell>
       <div

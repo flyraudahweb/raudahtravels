@@ -7,8 +7,10 @@ import {
   Smartphone,
 } from "lucide-react";
 import aircraft from "@/assets/images/hero-aircraft.jpg";
+import { useOtaVisibility } from "@/lib/otaVisibility";
 
 export default function AppSection() {
+  const { flightsStatus, hotelsStatus } = useOtaVisibility();
   return (
     <section
       aria-labelledby="raudah-app-heading"
@@ -78,6 +80,7 @@ export default function AppSection() {
               href: "/flights",
               cta: "Explore flights",
               icon: Plane,
+              status: flightsStatus,
             },
             {
               title: "Stay somewhere special",
@@ -85,6 +88,7 @@ export default function AppSection() {
               href: "/hotels",
               cta: "Discover hotels",
               icon: Building2,
+              status: hotelsStatus,
             },
             {
               title: "Every journey, together",
@@ -92,34 +96,55 @@ export default function AppSection() {
               href: "/dashboard/my-trips",
               cta: "Open my trips",
               icon: CheckCircle2,
+              status: "live" as const,
             },
-          ].map((item, index) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`group flex flex-col justify-between rounded-2xl bg-[#F8FAFC] p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${index === 0 ? "sm:col-span-2" : ""}`}
-            >
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <item.icon
-                    size={20}
-                    className="shrink-0 text-[#2D3199]"
-                    aria-hidden="true"
-                  />
-                  <h3 className="text-lg font-bold text-slate-900">
-                    {item.title}
-                  </h3>
+          ].map((item, index) => {
+            const isComingSoon = item.status === "coming_soon";
+            const isDisabled = item.status === "disabled";
+            const ctaText =
+              isComingSoon || isDisabled ? "View status" : item.cta;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`group flex flex-col justify-between rounded-2xl bg-[#F8FAFC] p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${index === 0 ? "sm:col-span-2" : ""}`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <item.icon
+                        size={20}
+                        className="shrink-0 text-[#2D3199]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="text-lg font-bold text-slate-900">
+                        {item.title}
+                      </h3>
+                    </div>
+                    {isComingSoon && (
+                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                        Coming soon
+                      </span>
+                    )}
+                    {isDisabled && (
+                      <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                        Unavailable
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                    {item.text}
+                  </p>
                 </div>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  {item.text}
+                <p
+                  className={`mt-3 flex items-center gap-1.5 text-sm font-semibold ${isDisabled ? "text-slate-500" : "text-[#2D3199]"}`}
+                >
+                  {ctaText}
+                  <ArrowRight size={15} aria-hidden="true" />
                 </p>
-              </div>
-              <p className="mt-3 flex items-center gap-1.5 text-sm font-semibold text-[#2D3199]">
-                {item.cta}
-                <ArrowRight size={15} aria-hidden="true" />
-              </p>
-            </Link>
-          ))}
+              </Link>
+            );
+          })}
         </div>
       </div>
     </section>
