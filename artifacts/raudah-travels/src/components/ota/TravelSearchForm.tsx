@@ -51,7 +51,9 @@ export default function TravelSearchForm({
   variant?: "website" | "app" | "landing";
 }) {
   const [, navigate] = useLocation(),
-    [kind, setKind] = useState(initialKind);
+    [kind, setKind] = useState<"packages" | "flight" | "hotel">(initialKind),
+    [tabTouched, setTabTouched] = useState(false),
+    [packageType, setPackageType] = useState<"all" | "hajj" | "umrah">("all");
   const [origin, setOrigin] = useState(initial?.get("origin") || "LOS"),
     [destination, setDestination] = useState(
       initial?.get("destination") || "JED",
@@ -87,8 +89,6 @@ export default function TravelSearchForm({
       (initial?.get("childAges") || "").split(",").filter(Boolean).map(Number),
     );
   const [error, setError] = useState("");
-  const hotel = kind === "hotel";
-  const multiCity = !hotel && tripType === "multi_city";
   const {
     flightsStatus,
     hotelsStatus,
@@ -96,14 +96,25 @@ export default function TravelSearchForm({
     config: otaConfig,
     isLoading: loadingConfig,
   } = useOtaVisibility();
+  const landingLayout = variant === "landing";
+  const effectiveKind: "packages" | "flight" | "hotel" =
+    landingLayout &&
+    !tabTouched &&
+    flightsStatus !== "live" &&
+    hotelsStatus !== "live"
+      ? "packages"
+      : kind;
+  const packagesTab = effectiveKind === "packages";
+  const hotel = effectiveKind === "hotel";
+  const multiCity = effectiveKind === "flight" && tripType === "multi_city";
   const activeStatus = hotel ? hotelsStatus : flightsStatus;
   const multiCityEnabled = otaConfig?.multiCityFlightSearchEnabled === true;
   const multiCityStatusId = useId();
   const flightGroupId = useId();
-  const multiCityUnavailable = !hotel && !loadingConfig && !multiCityEnabled;
+  const multiCityUnavailable =
+    effectiveKind === "flight" && !loadingConfig && !multiCityEnabled;
   const roundTrip = tripType === "round_trip";
   const appLayout = variant === "app";
-  const landingLayout = variant === "landing";
   const landingTabClass =
     "flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-xl px-1 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] focus-visible:ring-inset sm:gap-2 sm:px-5 sm:text-base";
   const inactiveLandingTabClass =
@@ -136,13 +147,63 @@ export default function TravelSearchForm({
         }
       >
         {landingLayout && <h2 className="sr-only">Book your next journey</h2>}
+        {landingLayout ? (
+          <button
+            type="button"
+            aria-pressed={packagesTab}
+            onClick={() => {
+              setTabTouched(true);
+              setKind("packages");
+              setError("");
+            }}
+            className={`${landingTabClass} ${packagesTab ? "bg-white text-[#2D3199] shadow-sm ring-1 ring-slate-200/80" : inactiveLandingTabClass}`}
+          >
+            <PackageIcon
+              size={19}
+              className="h-4 w-4 shrink-0 sm:h-5 sm:w-5"
+              aria-hidden="true"
+            />
+            <span className="truncate">Packages</span>
+          </button>
+        ) : (
+          <Link
+            href="/packages"
+            title="Browse Hajj & Umrah packages"
+            onClick={(event) => {
+              if (
+                !packagesSectionId ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              const section = document.getElementById(packagesSectionId);
+              if (!section) return;
+              event.preventDefault();
+              section.focus({ preventScroll: true });
+              section.scrollIntoView({
+                block: "start",
+                behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+                  .matches
+                  ? "instant"
+                  : "smooth",
+              });
+            }}
+            className={`flex items-center gap-2 rounded-xl font-bold text-slate-500 transition-colors hover:bg-indigo-50 hover:text-[#2D3199] ${compact ? "px-3 py-1.5 text-xs" : "px-3 py-2.5 text-sm sm:px-5"}`}
+          >
+            <PackageIcon size={19} aria-hidden="true" />
+            Packages
+          </Link>
+        )}
         {(
           [
             ["flight", "Flights", Plane, flightsStatus],
             ["hotel", "Hotels", Building2, hotelsStatus],
           ] as const
         ).map(([key, label, Icon, tabStatus]) => {
-          const isSelected = kind === key;
+          const isSelected = effectiveKind === key;
           const badgeLabel =
             tabStatus === "coming_soon"
               ? "Soon"
@@ -163,6 +224,7 @@ export default function TravelSearchForm({
               type="button"
               aria-pressed={isSelected}
               onClick={() => {
+                setTabTouched(true);
                 setKind(key);
                 setError("");
                 if (key === "flight")
@@ -190,44 +252,87 @@ export default function TravelSearchForm({
             </button>
           );
         })}
-        <Link
-          href="/packages"
-          title="Browse Hajj & Umrah packages"
-          onClick={(event) => {
-            if (
-              !packagesSectionId ||
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            const section = document.getElementById(packagesSectionId);
-            if (!section) return;
-            event.preventDefault();
-            section.focus({ preventScroll: true });
-            section.scrollIntoView({
-              block: "start",
-              behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-                .matches
-                ? "instant"
-                : "smooth",
-            });
-          }}
-          className={
-            landingLayout
-              ? `${landingTabClass} ${inactiveLandingTabClass} active:bg-white active:text-[#2D3199]`
-              : `flex items-center gap-2 rounded-xl font-bold text-slate-500 transition-colors hover:bg-indigo-50 hover:text-[#2D3199] ${compact ? "px-3 py-1.5 text-xs" : "px-3 py-2.5 text-sm sm:px-5"}`
-          }
-        >
-          <PackageIcon size={19} className={landingLayout ? "h-4 w-4 shrink-0 sm:h-5 sm:w-5" : undefined} aria-hidden="true" />
-          Packages
-        </Link>
       </div>
-      {activeStatus !== "live" ? (
+      {packagesTab ? (
+        <div
+          data-testid="landing-packages-panel"
+          className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-lg font-extrabold tracking-tight text-[#1C1F66] sm:text-xl">
+                Hajj &amp; Umrah Packages
+              </h3>
+              <p className="mt-1 text-sm text-slate-600">
+                Choose your pilgrimage type to browse upcoming departures and reserve your seat.
+              </p>
+            </div>
+            <div
+              role="group"
+              aria-label="Package type filter"
+              className="flex flex-wrap gap-2"
+            >
+              {(
+                [
+                  ["all", "All Packages"],
+                  ["hajj", "Hajj"],
+                  ["umrah", "Umrah"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={packageType === value}
+                  onClick={() => setPackageType(value)}
+                  className={`min-h-10 rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${
+                    packageType === value
+                      ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-[#2D3199]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
+            <Link
+              href={
+                packageType === "all"
+                  ? "/packages"
+                  : `/packages?type=${packageType}`
+              }
+              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#FF4E00] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#E04400] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF4E00] focus-visible:ring-offset-2"
+            >
+              <Search size={17} aria-hidden="true" />
+              Explore Packages
+            </Link>
+            {packagesSectionId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const section = document.getElementById(packagesSectionId);
+                  if (!section) return;
+                  section.focus({ preventScroll: true });
+                  section.scrollIntoView({
+                    block: "start",
+                    behavior: window.matchMedia(
+                      "(prefers-reduced-motion: reduce)",
+                    ).matches
+                      ? "instant"
+                      : "smooth",
+                  });
+                }}
+                className="inline-flex min-h-12 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-[#1C1F66] transition-colors hover:border-[#2D3199] hover:text-[#2D3199]"
+              >
+                Featured Below
+              </button>
+            )}
+          </div>
+        </div>
+      ) : activeStatus !== "live" ? (
         <TravelComingSoonCard
-          kind={kind}
+          kind={effectiveKind}
           status={activeStatus}
           message={comingSoonMessage}
           compact
@@ -500,7 +605,7 @@ export default function TravelSearchForm({
           />}
           <div className={multiCity ? "col-span-2 min-w-0 lg:col-span-1 lg:col-start-5" : "contents"}>
             <TravellerPicker
-              kind={kind}
+              kind={hotel ? "hotel" : "flight"}
               adults={adults}
               ages={ages}
               rooms={rooms}

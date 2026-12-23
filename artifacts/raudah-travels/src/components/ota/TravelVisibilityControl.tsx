@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { travelInput } from "@/lib/ota";
 import {
-  DEFAULT_COMING_SOON_MESSAGE,
   normalizeTravelPublicStatus,
   type TravelPublicStatus,
 } from "@/lib/otaVisibility";
@@ -374,7 +373,7 @@ export default function TravelVisibilityControl({
             )}
           </button>
           <span className="text-xs text-slate-500">
-            {savedMessage ? "Custom message active" : "Using default message"}
+            {savedMessage ? "Custom message active" : "No custom message"}
           </span>
         </div>
 
@@ -390,14 +389,14 @@ export default function TravelVisibilityControl({
                 maxLength={MAX_MESSAGE_LENGTH}
                 value={draftMessage}
                 onChange={(event) => setDraftMessage(event.target.value)}
-                placeholder={DEFAULT_COMING_SOON_MESSAGE}
+                placeholder="Optional short note shown to visitors (leave blank to show no extra text)"
                 className={`${travelInput} mt-1.5 min-h-24 resize-y font-normal`}
               />
             </label>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
               <span>
-                Shown to visitors when Flight or Hotel Search is set to Coming
-                Soon. Leave blank to use the default message.
+                Optional message shown when Flight or Hotel Search is set to
+                Coming Soon. Leave blank to keep it clean with no extra text.
               </span>
               <span className="font-mono">
                 {draftMessage.length}/{MAX_MESSAGE_LENGTH}

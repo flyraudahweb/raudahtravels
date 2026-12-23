@@ -26,8 +26,7 @@ export interface PublicOtaConfig {
   supportPhone?: string;
 }
 
-export const DEFAULT_COMING_SOON_MESSAGE =
-  "We’re completing verification with our global airline and hotel partners to bring you live fares and instant booking. Explore our Hajj & Umrah packages or contact our travel desk in the meantime.";
+export const DEFAULT_COMING_SOON_MESSAGE = "";
 
 export function normalizeTravelPublicStatus(
   value: unknown,

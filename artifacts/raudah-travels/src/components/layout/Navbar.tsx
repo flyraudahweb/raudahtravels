@@ -9,9 +9,9 @@ import { useOtaVisibility } from "@/lib/otaVisibility";
 
 const NAV_LINKS = [
   { href: "/", label: "Home", exact: true },
+  { href: "/packages", label: "Packages" },
   { href: "/flights", label: "Flights" },
   { href: "/hotels", label: "Hotels" },
-  { href: "/packages", label: "Packages" },
   { href: "/about", label: "About" },
   { href: "/contact", label: "Contact" },
 ];

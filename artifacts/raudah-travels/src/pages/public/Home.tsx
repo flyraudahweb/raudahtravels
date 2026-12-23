@@ -178,31 +178,6 @@ export default function Home() {
               packagesSectionId="featured-packages"
               variant="landing"
             />
-            <FeaturedHotelDestinations />
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm">
-              <div>
-                <p className="font-bold text-slate-900">
-                  Already have a booking?
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Track confirmation, view travel documents or request help.
-                </p>
-              </div>
-              <Link
-                href="/dashboard/my-trips"
-                className="inline-flex items-center gap-2 font-bold text-indigo-700"
-              >
-                Manage my trips <ArrowRight size={16} />
-              </Link>
-            </div>
-            <details className="mt-3 rounded-2xl border border-slate-200 bg-white px-5 py-3">
-              <summary className="cursor-pointer text-xs font-semibold text-slate-600">
-                Currency reference rates
-              </summary>
-              <div className="mt-3">
-                <ExchangeRates />
-              </div>
-            </details>
           </div>
         </div>
         <section
@@ -296,6 +271,33 @@ export default function Home() {
             )}
           </div>
         </section>
+        <div className="mx-auto w-full max-w-7xl px-4 pb-10 md:px-8">
+          <FeaturedHotelDestinations />
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm">
+            <div>
+              <p className="font-bold text-slate-900">
+                Already have a booking?
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Track confirmation, view travel documents or request help.
+              </p>
+            </div>
+            <Link
+              href="/dashboard/my-trips"
+              className="inline-flex items-center gap-2 font-bold text-indigo-700"
+            >
+              Manage my trips <ArrowRight size={16} />
+            </Link>
+          </div>
+          <details className="mt-3 rounded-2xl border border-slate-200 bg-white px-5 py-3">
+            <summary className="cursor-pointer text-xs font-semibold text-slate-600">
+              Currency reference rates
+            </summary>
+            <div className="mt-3">
+              <ExchangeRates />
+            </div>
+          </details>
+        </div>
 
         {/* ── INTERACTIVE ROUTE & FLIGHT EXPLORER (Trip.com style) ── */}
         <section

@@ -9,7 +9,6 @@ import {
   Plane,
   Sparkles,
 } from "lucide-react";
-import { DEFAULT_COMING_SOON_MESSAGE } from "@/lib/otaVisibility";
 
 export interface TravelComingSoonCardProps {
   kind: "flight" | "hotel";
@@ -38,10 +37,10 @@ export function TravelComingSoonCard({
       : "Raudah Hotels — Currently Unavailable";
 
   const bodyText = isComingSoon
-    ? message?.trim() || DEFAULT_COMING_SOON_MESSAGE
+    ? message?.trim() || ""
     : isFlight
-      ? "Online flight search is currently unavailable. Explore our Hajj & Umrah packages or contact our travel desk for booking assistance."
-      : "Online hotel search is currently unavailable. Explore our Hajj & Umrah packages or contact our travel desk for accommodation assistance.";
+      ? "Online flight search is currently unavailable."
+      : "Online hotel search is currently unavailable.";
 
   if (compact) {
     return (
@@ -87,9 +86,11 @@ export function TravelComingSoonCard({
               >
                 {headline}
               </h3>
-              <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-600">
-                {bodyText}
-              </p>
+              {bodyText && (
+                <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-600">
+                  {bodyText}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -169,9 +170,11 @@ export function TravelComingSoonCard({
           >
             {headline}
           </h2>
-          <p className="mt-3 text-base leading-relaxed text-slate-600">
-            {bodyText}
-          </p>
+          {bodyText && (
+            <p className="mt-3 text-base leading-relaxed text-slate-600">
+              {bodyText}
+            </p>
+          )}
 
           {isComingSoon && (
             <div className="mt-6 grid gap-3 sm:grid-cols-3">

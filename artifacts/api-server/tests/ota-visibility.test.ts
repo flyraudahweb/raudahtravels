@@ -773,21 +773,37 @@ describe("Public & Admin visibility UI components", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Coming Soon card and Soon badges in TravelSearchForm and restores live form when live", async () => {
+  it("puts Packages first on landing when Coming Soon, renders Coming Soon cards on Flights/Hotels, and restores live form when live", async () => {
     client.setQueryData(["ota", "public-config"], {
       flightsPublicStatus: "coming_soon",
       hotelsPublicStatus: "coming_soon",
-      travelComingSoonMessage: "Partner verification almost complete.",
+      travelComingSoonMessage: "",
       multiCityFlightSearchEnabled: false,
     });
 
     await render(h(TravelSearchForm, { variant: "landing" }));
 
+    const packagesTab = findButton("Packages");
     const flightTab = findButton("Flights");
     const hotelTab = findButton("Hotels");
+    expect(packagesTab).toBeTruthy();
     expect(flightTab?.textContent).toContain("Soon");
     expect(hotelTab?.textContent).toContain("Soon");
+    // Packages tab comes first before Flights and Hotels
+    expect(
+      Boolean(
+        packagesTab!.compareDocumentPosition(flightTab!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    // Defaults to Packages panel on landing when both Flights & Hotels are coming soon
+    expect(
+      container.querySelector('[data-testid="landing-packages-panel"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('a[href="/packages"]')).not.toBeNull();
 
+    // Clicking Flights tab shows clean Coming Soon card with no default partner-verification paragraph
+    await act(async () => flightTab!.click());
     const card = container.querySelector(
       '[data-testid="travel-coming-soon-card"]',
     );
@@ -795,9 +811,7 @@ describe("Public & Admin visibility UI components", () => {
     expect(card?.getAttribute("data-kind")).toBe("flight");
     expect(card?.getAttribute("data-status")).toBe("coming_soon");
     expect(container.textContent).toContain("Raudah Flights — Coming Soon");
-    expect(container.textContent).toContain(
-      "Partner verification almost complete.",
-    );
+    expect(container.textContent).not.toContain("completing verification");
     expect(container.querySelector('a[href="/packages"]')).not.toBeNull();
     expect(container.querySelector('a[href="/contact"]')).not.toBeNull();
     expect(container.querySelector("form")).toBeNull();
@@ -890,7 +904,7 @@ describe("Public & Admin visibility UI components", () => {
     });
     await render(h(TravelSearchPage, { kind: "hotel" }));
     expect(container.textContent).toContain("Raudah Hotels — Coming Soon");
-    expect(container.textContent).toContain(DEFAULT_COMING_SOON_MESSAGE);
+    expect(container.textContent).not.toContain("completing verification");
     expect(
       state.api.mock.calls.filter(([path]) => path === "/hotels/search"),
     ).toHaveLength(0);
@@ -995,6 +1009,12 @@ describe("Public & Admin visibility UI components", () => {
 
     await render(h("div", {}, h(Navbar), h(AppSection)));
     const nav = container.querySelector("header nav")!;
+    const navHrefs = Array.from(nav.querySelectorAll("a")).map((a) =>
+      a.getAttribute("href"),
+    );
+    expect(navHrefs.indexOf("/packages")).toBeLessThan(
+      navHrefs.indexOf("/flights"),
+    );
     const flightsNav = nav.querySelector('a[href="/flights"]');
     const hotelsNav = nav.querySelector('a[href="/hotels"]');
     expect(flightsNav?.textContent).toContain("Flights");
