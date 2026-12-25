@@ -2818,6 +2818,9 @@ describe("dashboard reconciliation", () => {
     const saves = await Promise.all(["first", "second"].map(notes =>
       legacyRequest(`/admin/visa/${visa.id}`, "super", { updatedAt: visa.updatedAt, notes }, "PUT")));
     expect(saves.map(r => r.status).sort()).toEqual([200, 409]);
+    const unpaid = await legacyRequest("/admin/visa/bulk-approve", "super", { ids: [visa.id] });
+    expect(await unpaid.json()).toMatchObject({ count: 0 });
+    await module.db.update(module.bookingsTable).set({ status: "confirmed", amountPaid: "200000" }).where(eq(module.bookingsTable.id, bookingId));
     const bulk = await legacyRequest("/admin/visa/bulk-approve", "super", { ids: [...rows.map(v => v.id), visa.id, randomUUID()] });
     expect(await bulk.json()).toMatchObject({ count: 1, skipped: 4 });
     expect((await module.db.query.visaApplicationsTable.findFirst({ where: eq(module.visaApplicationsTable.id, rows[1]!.id) }))?.status).toBe("rejected");
