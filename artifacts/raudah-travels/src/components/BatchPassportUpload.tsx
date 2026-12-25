@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isRegistrationField, type FieldCfgFn } from "@/hooks/useFormFieldConfig";
+import FlightSchedulePicker from "@/components/FlightSchedulePicker";
 import { uploadFile } from "@/lib/upload";
 
 export interface BatchPilgrim {
@@ -54,6 +55,7 @@ interface Props {
   onCancel: () => void;
   formConfig?: FieldCfgFn;
   packageDates?: any[];
+  defaultPackageDateId?: string;
 }
 
 const GENDERS = ["male", "female"];
@@ -94,7 +96,7 @@ function getBase64Size(base64Str: string) {
   return Math.ceil((base64Len * 3) / 4);
 }
 
-export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, onCancel, formConfig, packageDates }: Props) {
+export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, onCancel, formConfig, packageDates, defaultPackageDateId }: Props) {
   const [pilgrims, setPilgrims] = useState<BatchPilgrim[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [selectedPilgrim, setSelectedPilgrim] = useState<string | null>(null);
@@ -486,18 +488,10 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
               </div>
             )}
             {packageDates && packageDates.length > 0 && (
-              <div className="col-span-2">
-                <Label className="text-[10px] font-bold text-[#64748B] uppercase">Flight Schedule</Label>
-                <Select value={selected.packageDateId} onValueChange={v => updatePilgrim(selected.id, { packageDateId: v })}>
-                  <SelectTrigger className="rounded-xl h-10 text-sm"><SelectValue placeholder="Select flight schedule" /></SelectTrigger>
-                  <SelectContent>
-                    {[...packageDates].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map(d => (
-                      <SelectItem key={d.id} value={d.id}>
-                        {new Date(d.outbound).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })} - {new Date(d.returnDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })} ({d.outboundRoute} | {d.returnRoute}) via {d.airline}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              <div className="col-span-2 min-w-0">
+                <FlightSchedulePicker key={selected.id} dates={packageDates}
+                  value={selected.packageDateId || defaultPackageDateId}
+                  onChange={id => updatePilgrim(selected.id, { packageDateId: id })} />
               </div>
             )}
             

@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import FlightSchedulePicker from "../../raudah-travels/src/components/FlightSchedulePicker";
+
+const dates = [
+  { id: "later", outbound: "2031-01-03", outboundRoute: "KANO-JEDDAH", airline: "January" },
+  { id: "other", outbound: "2030-12-30", outboundRoute: "ABUJA-MADINAH", airline: "Other city" },
+  { id: "first", outbound: "2030-12-28", outboundRoute: "KANO-JEDDAH", returnDate: "2031-01-03", returnRoute: "MADINAH-KANO", airline: "First" },
+  { id: "same", outbound: "2030-12-28", outboundRoute: "KANO-JEDDAH", airline: "Same day" },
+];
+let root: Root;
+const onChange = vi.fn();
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  onChange.mockReset();
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+const render = async (value = "", flights = dates, optional = false) => {
+  await act(async () => root.render(h(FlightSchedulePicker, { dates: flights, value, onChange, optional })));
+};
+const buttons = () => Array.from(document.querySelectorAll("button"));
+const click = async (text: string) => {
+  const button = buttons().find(b => b.textContent?.includes(text));
+  expect(button, text).toBeDefined();
+  await act(async () => button!.click());
+};
+const filter = async (index: number, value: string) => {
+  const select = document.querySelectorAll("select")[index];
+  select.value = value;
+  await act(async () => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+};
+
+it("orders flights, shows three initially and distinguishes identical departures by ID", async () => {
+  await render();
+  expect(buttons()[0].textContent).toMatch(/First.*6 nights.*28 Dec 2030.*Kano → Jeddah.*3 Jan 2031.*Madinah → Kano/);
+  expect(buttons()[1].textContent).toContain("Same day");
+  expect(buttons().some(b => b.textContent?.includes("January"))).toBe(false);
+  await click("Show more flights");
+  expect(buttons()[3].textContent).toContain("January");
+  await click("Same day");
+  expect(onChange.mock.calls).toEqual([["same"]]);
+});
+
+it("resets incompatible months when changing origin and never books a filter choice", async () => {
+  await render();
+  await filter(1, "2031-01");
+  expect(buttons()).toHaveLength(1);
+  expect(buttons()[0].textContent).toContain("January");
+  await filter(0, "ABUJA");
+  expect(document.querySelectorAll("select")).toHaveLength(1);
+  expect(buttons()[0].textContent).toContain("Other city");
+  expect(onChange).not.toHaveBeenCalled();
+  await click("Other city");
+  expect(onChange).toHaveBeenCalledWith("other");
+});
+
+it("keeps a saved departure until a replacement is chosen", async () => {
+  await render("later");
+  expect(document.body.textContent).toContain("January");
+  await click("Change flight");
+  await click("Keep selected flight");
+  expect(onChange).not.toHaveBeenCalled();
+  expect(buttons()).toHaveLength(1);
+  await click("Change flight");
+  await click("First");
+  expect(onChange.mock.calls).toEqual([["first"]]);
+  await render("first");
+  expect(document.body.textContent).not.toContain("January");
+});
+
+it("shows a single flight without extra controls and warns when a draft becomes unavailable", async () => {
+  await render("expired", dates.slice(0, 1));
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
+  expect(document.querySelector("select")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/undefined|Invalid Date|null/);
+  await click("January");
+  expect(onChange).toHaveBeenCalledWith("later");
+  await render("later", []);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("No upcoming flights");
+  expect(buttons()).toHaveLength(0);
+});
+
+it("allows removing a selection only on an optional package change", async () => {
+  await render("first", dates, true);
+  await click("Clear selection");
+  expect(onChange).toHaveBeenCalledWith("");
+  await render("first");
+  expect(document.body.textContent).not.toContain("Clear selection");
+});

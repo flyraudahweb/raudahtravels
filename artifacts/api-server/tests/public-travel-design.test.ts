@@ -240,20 +240,11 @@ it("collects package departure and room choices once and carries them into check
     outboundRoute: "KANO-JEDDAH", airline: "Example Airline",
   }];
   await render(h(BookingWizard));
-  const select = async (id: string, text: string) => {
-    await act(async () => container.querySelector(`#${id}`)!.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-    ));
-    const option = Array.from(document.querySelectorAll('[role="option"]'))
-      .find((item) => item.textContent?.includes(text))!;
-    await act(async () => option.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-    ));
-  };
-
   expect(container.querySelector("#packageDepartureCity")).toBeNull();
-  await act(async () => button("✈ KANO").click());
-  await select("packageDateId", "KANO-JEDDAH");
+  const flight = container.querySelector<HTMLButtonElement>("fieldset button")!;
+  expect(flight.textContent).toMatch(/Example Airline.*10 nights.*Departure.*10 Jan 2030.*Kano → Jeddah.*Return.*20 Jan 2030/);
+  await act(async () => flight.click());
+  expect(container.textContent).toContain("Selected flight");
   const room = (size: number) => container.querySelector<HTMLInputElement>(`input[type="radio"][value="${size}"]`)!;
   expect(room(4).checked).toBe(true);
   expect(container.textContent).toContain("Speed Train");
@@ -272,6 +263,8 @@ it("collects package departure and room choices once and carries them into check
 
   await act(async () => button("Continue").click());
   expect(container.textContent).toContain("2-Person Room Upgrade");
+  expect(container.textContent?.match(/Departure/g)).toHaveLength(1);
+  expect(container.textContent).toMatch(/Departure.*10 Jan 2030.*Return.*20 Jan 2030/);
   expect(container.textContent).not.toContain("Room surcharge");
   expect(container.textContent).not.toContain("Bank Transfer");
   expect(container.textContent).not.toContain("Cash at Office");
@@ -332,9 +325,11 @@ it("excludes past and closed flights and keeps same-day departures selectable", 
     { id: "today", outbound: new Date().toISOString().slice(0, 10), outboundRoute: "KANO-JED" },
   ];
   await render(h(BookingWizard));
-  expect(button("✈ KANO")).toBeDefined();
-  expect(button("✈ PAST")).toBeUndefined();
-  expect(button("✈ CLOSED")).toBeUndefined();
+  const flight = container.querySelector<HTMLButtonElement>("fieldset button")!;
+  expect(flight.textContent).toContain("Kano → JED");
+  expect(container.textContent).not.toMatch(/Past →|Closed →/i);
+  await act(async () => flight.click());
+  expect(container.textContent).toContain("Selected flight");
 });
 
 it("opens Paystack to pay an existing package balance and keeps historical payment records visible", async () => {

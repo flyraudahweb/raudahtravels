@@ -1,3 +1,5 @@
+import FlightSchedulePicker from "@/components/FlightSchedulePicker";
+import { bookingSchedule } from "@/lib/package-registration";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
@@ -270,7 +272,6 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   // Package upgrade state
   const [showPackageUpgrade, setShowPackageUpgrade] = useState(false);
   const [availablePackages, setAvailablePackages] = useState<any[]>([]);
-  const [packageDatesForUpgrade, setPackageDatesForUpgrade] = useState<any[]>([]);
   const [selectedNewPkg, setSelectedNewPkg] = useState<string>("");
   const [selectedNewDate, setSelectedNewDate] = useState<string>("");
   const [isUpgrading, setIsUpgrading] = useState(false);
@@ -488,19 +489,13 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
     finally { setLoadingPkgs(false); }
   };
 
-  const handleSelectNewPackage = async (pkgId: string) => {
-    setSelectedNewPkg(pkgId); setSelectedNewDate("");
-    // packageDates are already embedded in the package response from GET /packages
-    const cached = availablePackages.find((p: any) => p.id === pkgId);
-    if (cached?.packageDates?.length) {
-      setPackageDatesForUpgrade(cached.packageDates);
-      return;
-    }
-    try {
-      const res = await fetch(`/api/packages/${pkgId}`, { credentials: "include" });
-      const data = await res.json();
-      setPackageDatesForUpgrade(data.packageDates || []);
-    } catch { setPackageDatesForUpgrade([]); }
+  // Use the dates embedded in the selected package. A late response from a
+  // previous selection must never replace the current package's flights.
+  const upgradeSchedule = bookingSchedule(availablePackages.find(p => p.id === selectedNewPkg));
+  const handleSelectNewPackage = (pkgId: string) => {
+    if (pkgId === selectedNewPkg) return;
+    setSelectedNewPkg(pkgId);
+    setSelectedNewDate("");
   };
 
   const handleUpgradeConfirm = async () => {
@@ -1380,28 +1375,11 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             )}
 
             {/* Date selection for selected package */}
-            {selectedNewPkg && packageDatesForUpgrade.length > 0 && (
-              <div className="mt-4 p-4 rounded-2xl bg-[#F8F9FF] border border-[#E2E8F0]">
-                <p className="text-xs font-black text-[#94A3B8] uppercase tracking-widest mb-3">Select Flight Date (Optional)</p>
-                <div className="space-y-2">
-                  <button onClick={() => setSelectedNewDate("")}
-                    className={`w-full text-left p-3 rounded-xl border transition-all text-sm ${
-                      !selectedNewDate ? "border-[#2D3199] bg-[#EEF0FF] font-bold text-[#2D3199]" : "border-[#DCE3F0] hover:border-[#B8C0E8]"
-                    }`}>
-                    Keep current flight date / No specific date
-                  </button>
-                  {packageDatesForUpgrade.map((d: any) => (
-                    <button key={d.id} onClick={() => setSelectedNewDate(d.id)}
-                      className={`w-full text-left p-3 rounded-xl border transition-all text-sm ${
-                        selectedNewDate === d.id ? "border-[#2D3199] bg-[#EEF0FF] font-bold text-[#2D3199]" : "border-[#DCE3F0] hover:border-[#B8C0E8]"
-                      }`}>
-                      <div className="flex justify-between items-center">
-                        <span>{d.airline} · {d.outboundRoute}</span>
-                        <span className="text-xs text-[#64748B]">{new Date(d.outbound).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+            {selectedNewPkg && upgradeSchedule.required && (
+              <div className="mt-4 rounded-2xl border border-[#E2E8F0] bg-[#F8F9FF] p-4">
+                <FlightSchedulePicker key={selectedNewPkg} dates={upgradeSchedule.available} value={selectedNewDate}
+                  onChange={setSelectedNewDate} optional />
+                {!selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
               </div>
             )}
 

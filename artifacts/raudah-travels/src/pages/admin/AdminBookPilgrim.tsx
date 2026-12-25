@@ -1,3 +1,4 @@
+import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 import { uploadScannedImage } from "@/lib/upload";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -17,7 +18,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { batchDetailsIssue, bookingSchedule, flightOrigin, childCategory, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, bookingSchedule, childCategory, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
@@ -48,18 +49,6 @@ interface PackageOption {
   packageDates?: any[];
   pricingOverrides?: { childPrice?: number; infantPrice?: number };
 }
-
-const formatDate = (dateStr: string) => {
-  try {
-    return new Date(dateStr).toLocaleDateString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    });
-  } catch (e) {
-    return dateStr;
-  }
-};
 
 const STEPS = [
   { id: 1, label: "Package",  icon: Package },
@@ -341,7 +330,6 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
 
   const [packageId, setPackageId] = useState("");
   const [packageDateId, setPackageDateId] = useState("");
-  const [departureCityFilter, setDepartureCityFilter] = useState("");
   const [pilgrim, setPilgrim]     = useState<PilgrimState>(DEFAULT_PILGRIM);
   const [travel, setTravel]       = useState({
     departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] as string[],
@@ -474,8 +462,6 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
   const schedule = bookingSchedule(selectedPkg);
-  const currentCity = schedule.available.find(d => d.id === packageDateId);
-  const displayedCity = currentCity ? flightOrigin(currentCity) : departureCityFilter;
   const specialRequestAddons = useMemo(
     () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type),
     [pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type],
@@ -759,7 +745,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     setAiFields([]);
     setPaidIds([]);
     try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
-    setStep(1); setResult(null); setPackageId(""); setPackageDateId(""); setDepartureCityFilter("");
+    setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
     setSelectedAgentId(""); setCustomCommission(""); setWaitForAgent(false);
     setPilgrim(DEFAULT_PILGRIM);
     setTravel({ departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] });
@@ -959,7 +945,12 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 ) : (
                   <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
                     {visiblePackages.map(pkg => (
-                      <div key={pkg.id} onClick={() => { setPackageId(pkg.id); setPackageDateId(""); setDepartureCityFilter(""); setTravel(t => ({ ...t, departureCity: "" })); }}
+                      <div key={pkg.id} onClick={() => {
+                        if (packageId === pkg.id) return;
+                        setPackageId(pkg.id);
+                        setPackageDateId("");
+                        setTravel(t => ({ ...t, departureCity: "" }));
+                      }}
                         className={`cursor-pointer rounded-2xl border-2 p-4 transition-all ${packageId === pkg.id ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] hover:border-[#2D3199]/30"}`}>
                         <div className="flex items-center justify-between">
                           <div className="min-w-0 flex-1">
@@ -967,7 +958,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                               <span className="font-black text-[#0F172A] truncate">{pkg.name}</span>
                               <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${pkg.type === "hajj" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700"}`}>{pkg.type}</span>
                             </div>
-                            <p className="text-xs text-[#64748B]">Departs: {pkg.departureDate} · {pkg.capacity - pkg.currentBookings} slots left</p>
+                            <p className="text-xs text-[#64748B]">
+                              {bookingSchedule(pkg).required ? "Choose a flight below" : "Departs " + pkg.departureDate} · {pkg.capacity - pkg.currentBookings} slots left
+                            </p>
                           </div>
                           <div className="text-right shrink-0 ml-3">
                             <p className="font-black text-[#2D3199] text-lg">₦{Number(pkg.price).toLocaleString()}</p>
@@ -979,54 +972,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                   </div>
                 )}
 
-                {schedule.required && (() => {
-                  if (!schedule.available.length) return <p role="alert" className="text-sm text-amber-800">No upcoming flights are available. Choose another package.</p>;
-                  const departureCities = [...new Set(schedule.available.map(flightOrigin))];
-                  const filteredDates = displayedCity
-                    ? schedule.available.filter(d => flightOrigin(d) === displayedCity)
-                    : [];
-                  return (
-                    <div className="space-y-3 mt-4 border-t pt-4">
-                      <div>
-                        <Label className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Departure City <span className="text-red-500">*</span></Label>
-                        <div className="flex gap-2 mt-1.5">
-                          {departureCities.map((city: string) => (
-                            <button key={city} type="button"
-                              onClick={() => { setDepartureCityFilter(displayedCity === city ? "" : city); setPackageDateId(""); }}
-                              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all border-2 ${
-                                displayedCity === city
-                                  ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]"
-                                  : "border-[#DCE3F0] bg-white text-[#64748B] hover:border-[#2D3199]/40"
-                              }`}>
-                              ✈ {city}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      {displayedCity ? (
-                        <div>
-                          <Label htmlFor="packageDateId" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Flight Schedule <span className="text-red-500">*</span></Label>
-                          <Select value={packageDateId} onValueChange={setPackageDateId}>
-                            <SelectTrigger id="packageDateId" className="w-full rounded-xl border-[#E2E8F0] h-14 bg-white text-base">
-                              <SelectValue placeholder={`Select a ${displayedCity} flight...`} />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {[...filteredDates]
-                                .sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime())
-                                .map((d: any) => (
-                                  <SelectItem key={d.id} value={d.id} className="text-xs">
-                                    {formatDate(d.outbound)} - {formatDate(d.returnDate)} ({d.outboundRoute} → {d.returnRoute}) via {d.airline}
-                                  </SelectItem>
-                                ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      ) : (
-                        <p className="text-xs text-amber-600 bg-amber-50 px-3 py-2 rounded-lg">👆 Please select a departure city first to see available flight dates.</p>
-                      )}
-                    </div>
-                  );
-                })()}
+                {schedule.required && (
+                  <div className="mt-4 border-t pt-4">
+                    <FlightSchedulePicker key={packageId} dates={schedule.available} value={packageDateId} onChange={setPackageDateId} />
+                  </div>
+                )}
               </>
             )}
 
@@ -1083,6 +1033,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 maxPilgrims={10}
                 formConfig={cfg}
                 packageDates={schedule.available}
+                defaultPackageDateId={packageDateId}
                 onBatchReady={(pilgrims) => {
                   setBatchPilgrims(pilgrims.map(p => ({
                     ...p,
@@ -1252,18 +1203,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                           />
                         </div>
                         {schedule.required && (
-                          <div className="col-span-2">
-                            <label className="text-[10px] font-bold text-[#64748B] uppercase">Flight Schedule *</label>
-                            <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm font-semibold text-[#0F172A]"
-                              value={ap.packageDateId || ""}
-                              onChange={e => updateAP({ packageDateId: e.target.value || undefined })}>
-                              <option value="">Select a flight schedule…</option>
-                              {[...schedule.available].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
-                                <option key={d.id} value={d.id}>
-                                  {formatDate(d.outbound)} - {formatDate(d.returnDate)} ({d.outboundRoute} | {d.returnRoute}) via {d.airline}
-                                </option>
-                              ))}
-                            </select>
+                          <div className="col-span-2 min-w-0">
+                            <FlightSchedulePicker key={ap.id} dates={schedule.available} value={ap.packageDateId}
+                              onChange={id => updateAP({ packageDateId: id })} />
                           </div>
                         )}
                         {show("underCover") && (
@@ -1920,17 +1862,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                     ))}
                   </div>
                 )}
-                {packageDateId && (() => {
-                  const selectedDate = selectedPkg.packageDates?.find((d: any) => d.id === packageDateId);
-                  if (!selectedDate) return null;
-                  return (
-                    <div className="mt-3 text-xs font-medium text-emerald-800 bg-emerald-100/50 p-2.5 rounded-xl border border-emerald-200/65">
-                      <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700">Flight Schedule</span>
-                      {formatDate(selectedDate.outbound)} - {formatDate(selectedDate.returnDate)}
-                      <span className="block text-[10px] text-[#64748B] font-normal">({selectedDate.outboundRoute} | {selectedDate.returnRoute}) via {selectedDate.airline}</span>
-                    </div>
-                  );
-                })()}
+                <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />
               </div>
             )}
             <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm">

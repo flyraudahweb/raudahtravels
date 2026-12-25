@@ -307,8 +307,12 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
   if (staff) {
     localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({ packageId: "package1", packageDateId: "a" }));
     await render(h(AdminBookPilgrim, { canTakePayment: true, staffId: "desk" }));
+    expect(document.body.textContent).toContain("Kano → Jeddah");
   } else {
+    client.setQueryData(["packages-active"], client.getQueryData(["packages-for-booking"]));
     await render(h(AgentClients));
+    const flight = Array.from(document.querySelectorAll("fieldset button")).find(b => b.textContent?.includes("Kano → Jeddah"));
+    await act(async () => (flight as HTMLButtonElement).click());
   }
   const batch = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Batch"))!;
   await act(async () => batch.click());
@@ -316,7 +320,9 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
   await click("Finish scans");
   expect(document.body.textContent).not.toMatch(omitted);
   expect(document.body.textContent).not.toContain("Departure City");
+  expect(document.body.textContent).toContain("Kano → Jeddah");
   await click("Next →");
+  expect(document.body.textContent).toContain("Lagos → Medina");
   await click("Continue to Payment →");
   expect(document.body.textContent).not.toMatch(omitted);
   if (!staff) {
@@ -328,6 +334,7 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
   expect(document.body.textContent).toContain("REF-b");
   const payloads = request.mock.calls.filter(([url]) => url === path).map(([, options]) => JSON.parse(options.body));
   expect(payloads.map(body => body.paymentMethod)).toEqual([staff ? "paystack" : "wallet", "paystack"]);
-  if (staff) expect(payloads.map(body => body.departureCity)).toEqual(["KANO", "LAGOS"]);
+  expect(payloads.map(body => body.departureCity)).toEqual(["KANO", "LAGOS"]);
+  expect(payloads.map(body => body.packageDateId)).toEqual(["a", "b"]);
   expect(request.mock.calls.some(([url]) => url === "/api/payments/paystack/initialize")).toBe(false);
 });

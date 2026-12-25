@@ -1,4 +1,5 @@
-import { bookingSchedule, flightOrigin, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
+import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
+import { bookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -153,18 +154,6 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const { toast } = useToast();
   const { user } = useUser();
   const checkoutStorageKey = "package-checkout:" + user?.id + ":" + packageId;
-
-  const formatDate = (dateStr: string) => {
-    try {
-      return new Date(dateStr).toLocaleDateString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      });
-    } catch (e) {
-      return dateStr;
-    }
-  };
 
   const { data: pkg, isLoading, isFetching, error, refetch } = useGetPackage(packageId, {
     query: { enabled: !!packageId, queryKey: getGetPackageQueryKey(packageId), staleTime: 0 },
@@ -713,54 +702,11 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                   </SelectContent>
                 </Select>
               </div>
-              {hasFlightSchedule && (() => {
-                const dates = schedule.available;
-                if (!dates.length) return <p role="alert" className="text-sm text-amber-800">No upcoming flights are available. Choose another package.</p>;
-                const departureCities = [...new Set(dates.map(d => flightOrigin(d)).filter(Boolean))];
-                const filteredDates = dates.filter(d => flightOrigin(d) === departureCity);
-                return (
-                  <div className="space-y-3 mt-4 border-t pt-4">
-                    <div>
-                      <Label className="text-sm font-semibold text-primary">Departure City <span className="text-red-500">*</span></Label>
-                      <div className="flex flex-wrap gap-2 mt-1.5">
-                        {departureCities.map((city: string) => (
-                          <button key={city} type="button"
-                            onClick={() => { setDepartureCity(departureCity === city ? "" : city); setPackageDateId(""); }}
-                            aria-pressed={departureCity === city}
-                            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all border-2 ${
-                              departureCity === city
-                                ? "border-primary bg-primary/10 text-primary"
-                                : "border-muted bg-muted/30 text-muted-foreground hover:border-primary/40"
-                            }`}>
-                            ✈ {city}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    {departureCity ? (
-                      <div>
-                        <Label htmlFor="packageDateId" className="text-sm font-semibold text-primary">Flight Schedule *</Label>
-                        <Select value={packageDateId} onValueChange={setPackageDateId}>
-                          <SelectTrigger id="packageDateId" className="w-full">
-                            <SelectValue placeholder={`Select a ${departureCity} flight...`} />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {[...filteredDates]
-                              .sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime())
-                              .map((d: any) => (
-                                <SelectItem key={d.id} value={d.id} className="text-xs">
-                                  {formatDate(d.outbound)} - {formatDate(d.returnDate)} ({d.outboundRoute} → {d.returnRoute}) via {d.airline}
-                                </SelectItem>
-                              ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-amber-600 bg-amber-50 px-3 py-2 rounded-lg">👆 Please select a departure city first to see available flight dates.</p>
-                    )}
-                  </div>
-                );
-              })()}
+              {hasFlightSchedule && (
+                <div className="mt-4 border-t pt-4">
+                  <FlightSchedulePicker key={packageId} dates={schedule.available} value={packageDateId} onChange={setPackageDateId} />
+                </div>
+              )}
               {!hasFlightSchedule && show("departureCity") && (
                 <div>
                   <Label htmlFor="packageDepartureCity">Departure City</Label>
@@ -1235,20 +1181,11 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                 <div className="flex justify-between"><span className="text-muted-foreground">Package</span><span className="font-medium">{pkg.name}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Name</span><span>{fullName || "—"}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Pilgrims</span><span>{pilgrimCount}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Departure</span><span>{new Date(pkg.departureDate).toLocaleDateString()}</span></div>
-                {packageDateId && (() => {
-                  const selectedDate = pkg.packageDates?.find((d: any) => d.id === packageDateId);
-                  if (!selectedDate) return null;
-                  return (
-                    <div className="flex justify-between text-emerald-700 bg-emerald-50/50 p-2 rounded border border-emerald-100 my-1">
-                      <span className="text-muted-foreground">Flight Schedule</span>
-                      <span className="font-medium text-right text-xs">
-                        {formatDate(selectedDate.outbound as string)} - {formatDate(selectedDate.returnDate as string)}<br />
-                        <span className="text-[10px] text-muted-foreground">({selectedDate.outboundRoute} | {selectedDate.returnRoute}) via {selectedDate.airline}</span>
-                      </span>
-                    </div>
-                  );
-                })()}
+                {hasFlightSchedule ? (
+                  <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />
+                ) : (
+                  <div className="flex justify-between"><span className="text-muted-foreground">Departure</span><span>{new Date(pkg.departureDate).toLocaleDateString()}</span></div>
+                )}
                 <div className="flex justify-between"><span className="text-muted-foreground">Price per person</span>
                   {isFetching ? <Skeleton className="h-5 w-28" /> : <span>₦{pkg.price.toLocaleString()}</span>}
                 </div>
