@@ -25,10 +25,8 @@ export interface ChannelPaystackCheckout {
 }
 
 export interface ChannelPaymentLinkOptions {
-  /** Force generating a brand-new Paystack checkout link (retiring any unpaid active link). */
+  /** Force generating a brand-new full-amount Paystack checkout link (retiring any unpaid active link). */
   regenerate?: boolean;
-  /** Optional custom amount in NGN (defaults to full remaining booking balance). */
-  amountNgn?: number;
 }
 
 export interface ActiveBookingPaymentLink {
@@ -60,12 +58,13 @@ type ChannelBookingSummary = Pick<
 };
 
 /**
- * Generates (or reuses) a canonical Paystack checkout payment link for a booking,
- * bound to the exact `payments` table schema that `/api/payments/paystack/webhook`
- * and `/api/payments/paystack/channel-return` automatically verify and settle.
+ * Generates (or reuses) a canonical **full-amount** Paystack checkout payment link
+ * for a booking, bound to the exact `payments` table schema that
+ * `/api/payments/paystack/webhook` and `/api/payments/paystack/channel-return`
+ * automatically verify and settle.
  *
- * Throws `ChannelPaystackError` with an operator-readable message when Paystack
- * cannot or should not issue a link (already paid, Paystack disabled, etc.).
+ * Always charges 100% of the remaining booking balance — partial payment links are
+ * intentionally disallowed so pilgrims complete full payment in one checkout.
  */
 export async function createChannelPaystackPaymentLink(
   booking: ChannelBookingSummary,
@@ -75,31 +74,9 @@ export async function createChannelPaystackPaymentLink(
     throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
   }
 
-  const balanceKobo = packageBalanceKobo(booking);
-  if (balanceKobo <= 0) {
-    throw new ChannelPaystackError("This booking is already fully paid.", 409);
-  }
-
-  let requestedKobo = balanceKobo;
-  if (options.amountNgn !== undefined) {
-    const parsedKobo = Math.round(options.amountNgn * 100);
-    if (!Number.isSafeInteger(parsedKobo) || parsedKobo <= 0) {
-      throw new ChannelPaystackError("Enter a valid payment amount in Naira.", 400);
-    }
-    const minKobo = Math.min(balanceKobo, 100_000); // ₦1,000 minimum unless remaining balance is smaller
-    if (parsedKobo < minKobo) {
-      throw new ChannelPaystackError(
-        `Minimum payment link amount is ₦${(minKobo / 100).toLocaleString("en-NG")}.`,
-        400,
-      );
-    }
-    if (parsedKobo > balanceKobo) {
-      throw new ChannelPaystackError(
-        `Amount cannot exceed the remaining balance of ₦${(balanceKobo / 100).toLocaleString("en-NG")}.`,
-        400,
-      );
-    }
-    requestedKobo = parsedKobo;
+  const initialBalanceKobo = packageBalanceKobo(booking);
+  if (initialBalanceKobo <= 0) {
+    throw new ChannelPaystackError("This booking is already paid in full.", 409);
   }
 
   const { enabled, secretKey } = await getPackagePaystackKeys();
@@ -118,9 +95,8 @@ export async function createChannelPaystackPaymentLink(
   }
 
   const fingerprint = paystackKeyFingerprint(secretKey);
-  const amountNgn = Number((requestedKobo / 100).toFixed(2));
 
-  // Step 1: Under a booking lock, either reuse an active matching link or inspect an existing one
+  // Step 1: Under a booking lock, compute the authoritative full balance and check for an existing active link
   const prep = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${booking.id} FOR UPDATE`);
     const freshBooking = await tx.query.bookingsTable.findFirst({
@@ -131,16 +107,11 @@ export async function createChannelPaystackPaymentLink(
     if (freshBooking.status === "cancelled" || freshBooking.isArchived) {
       throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
     }
-    const freshBalanceKobo = packageBalanceKobo(freshBooking);
-    if (freshBalanceKobo <= 0) {
-      throw new ChannelPaystackError("This booking is already fully paid.", 409);
+    const fullBalanceKobo = packageBalanceKobo(freshBooking);
+    if (fullBalanceKobo <= 0) {
+      throw new ChannelPaystackError("This booking is already paid in full.", 409);
     }
-    if (requestedKobo > freshBalanceKobo) {
-      throw new ChannelPaystackError(
-        `Amount exceeds remaining balance of ₦${(freshBalanceKobo / 100).toLocaleString("en-NG")}.`,
-        400,
-      );
-    }
+    const fullAmountNgn = Number((fullBalanceKobo / 100).toFixed(2));
 
     const active = await tx.query.paymentsTable.findFirst({
       where: and(
@@ -160,15 +131,20 @@ export async function createChannelPaystackPaymentLink(
         (!active.checkoutExpiresAt || active.checkoutExpiresAt.getTime() > Date.now() + 60_000);
       const sameMode = !active.checkoutMode || active.checkoutMode === mode;
 
-      if (!options.regenerate && stillValid && existingKobo === requestedKobo && sameMode) {
+      // Only reuse when the active link matches the exact full remaining balance
+      if (!options.regenerate && stillValid && existingKobo === fullBalanceKobo && sameMode) {
         return {
           action: "reuse" as const,
           payment: active,
+          fullBalanceKobo,
+          fullAmountNgn,
         };
       }
       return {
         action: "replace" as const,
         existing: active,
+        fullBalanceKobo,
+        fullAmountNgn,
       };
     }
 
@@ -181,19 +157,21 @@ export async function createChannelPaystackPaymentLink(
         id: paymentId,
         bookingId: booking.id,
         userId: booking.userId,
-        amount: amountNgn.toFixed(2),
+        amount: fullAmountNgn.toFixed(2),
         method: "paystack",
         status: "pending",
         reference,
         checkoutInitializedAt: initializedAt,
         checkoutMode: mode,
         checkoutKeyFingerprint: fingerprint,
-        notes: "Paystack payment link initialized from AI registration",
+        notes: "Full-amount Paystack payment link initialized from AI registration",
       })
       .returning();
     return {
       action: "initialize" as const,
       payment: created,
+      fullBalanceKobo,
+      fullAmountNgn,
     };
   });
 
@@ -208,9 +186,10 @@ export async function createChannelPaystackPaymentLink(
     };
   }
 
+  const { fullBalanceKobo, fullAmountNgn } = prep;
   let draftPayment = prep.action === "initialize" ? prep.payment : null;
 
-  // Step 2: If replacing an active checkout, verify it wasn't paid on Paystack before retiring
+  // Step 2: If replacing an active checkout, verify it wasn't already paid on Paystack before retiring
   if (prep.action === "replace") {
     const existing = prep.existing;
     const ref = existing.reference || existing.paystackReference;
@@ -226,19 +205,22 @@ export async function createChannelPaystackPaymentLink(
               409,
             );
           }
-          // If not regenerating and not expired, check whether Paystack thinks it's active in an ambiguous state
-          if (!options.regenerate && existing.status === "pending" && gateway && !["abandoned", "failed", "timeout"].includes(gateway.status)) {
+          if (
+            !options.regenerate &&
+            existing.status === "pending" &&
+            gateway &&
+            !["abandoned", "failed", "timeout"].includes(gateway.status)
+          ) {
             const timeout = await getPaystackSessionTimeout(verifyKey).catch(() => 1800);
             if (!expiredUnpaidPaystackSession(gateway, verifyMode, timeout, existing.checkoutExpiresAt, existing.createdAt)) {
               throw new ChannelPaystackError(
-                "A previous Paystack checkout is currently in progress. Wait a moment or check 'Generate a fresh link' after confirming unpaid.",
+                "A previous Paystack checkout is currently in progress. Wait a moment or choose 'Replace with a fresh link' once confirmed unpaid.",
                 409,
               );
             }
           }
         } catch (err) {
           if (err instanceof ChannelPaystackError) throw err;
-          // If Paystack verify timed out while regenerating an obviously expired/empty attempt, allow retirement only if locally expired or empty
           const locallyExpired =
             existing.status === "rejected" ||
             !existing.checkoutUrl ||
@@ -274,14 +256,14 @@ export async function createChannelPaystackPaymentLink(
           id: paymentId,
           bookingId: booking.id,
           userId: booking.userId,
-          amount: amountNgn.toFixed(2),
+          amount: fullAmountNgn.toFixed(2),
           method: "paystack",
           status: "pending",
           reference,
           checkoutInitializedAt: new Date(),
           checkoutMode: mode,
           checkoutKeyFingerprint: fingerprint,
-          notes: "Paystack payment link initialized from AI registration",
+          notes: "Full-amount Paystack payment link initialized from AI registration",
         })
         .returning();
       return created;
@@ -315,12 +297,13 @@ export async function createChannelPaystackPaymentLink(
       },
       body: JSON.stringify({
         email: payerEmail,
-        amount: requestedKobo,
+        amount: fullBalanceKobo,
         currency: "NGN",
         reference: draftPayment.reference,
         callback_url: `${appUrl}/api/payments/paystack/channel-return`,
         metadata: {
           type: "package_booking",
+          paymentMode: "full",
           bookingId: booking.id,
           userId: booking.userId,
           packagePaymentId: draftPayment.id,
@@ -345,7 +328,6 @@ export async function createChannelPaystackPaymentLink(
     checkoutUrl = payload.data.authorization_url;
     accessCode = payload.data.access_code || null;
   } catch (err) {
-    // Retire unpublished draft so retries aren't blocked by payments_active_online_checkout
     await db
       .update(paymentsTable)
       .set({ checkoutRetiredAt: new Date() })
@@ -367,7 +349,7 @@ export async function createChannelPaystackPaymentLink(
   return {
     checkoutUrl,
     reference: draftPayment.reference,
-    amountNgn,
+    amountNgn: fullAmountNgn,
     expiresAt: expiresAt ? expiresAt.toISOString() : null,
     reused: false,
     mode,
@@ -421,7 +403,6 @@ export async function getLatestBookingPaymentLinks(
   const now = Date.now();
   for (const row of rows) {
     if (!row.checkoutUrl || result.has(row.bookingId)) continue;
-    // Prefer unretired/active link; if only retired exists, still skip retired pending unless nothing else
     if (row.checkoutRetiredAt && row.status !== "verified") continue;
     result.set(row.bookingId, {
       checkoutUrl: row.checkoutUrl,

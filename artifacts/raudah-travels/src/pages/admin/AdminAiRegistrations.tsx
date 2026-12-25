@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   CheckCircle2, XCircle, Clock, Bot, ChevronDown, ChevronUp,
   MessageCircle, Send, RefreshCw, ShieldAlert, Crop as CropIcon, Check, RotateCcw,
-  Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye,
+  Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye, Lock, Sparkles,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
@@ -39,6 +39,7 @@ interface BookingPaymentSummary {
   amountPaid: number;
   balanceNgn: number;
   packageId: string;
+  packageName?: string | null;
   isArchived?: boolean;
 }
 
@@ -73,6 +74,7 @@ interface AiSubmission {
   actorName?: string | null;
   agentId?: string | null;
   agentName?: string | null;
+  packageName?: string | null;
   booking?: BookingPaymentSummary | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
 }
@@ -287,7 +289,7 @@ const retryExtraction = (id: string) => retryAiRegistrationExtraction(id);
 
 async function requestPaymentLink(
   id: string,
-  payload: { sendToChat: boolean; regenerate?: boolean; amountNgn?: number; customMessage?: string },
+  payload: { sendToChat: boolean; regenerate?: boolean; customMessage?: string },
 ): Promise<{
   paymentCheckout: ActivePaymentLinkSummary;
   sentToChat: boolean;
@@ -305,17 +307,45 @@ async function requestPaymentLink(
   return data;
 }
 
+const PAYMENT_NOTE_PRESETS = [
+  {
+    label: "Seat Confirmation",
+    text: "Please complete your full payment via Paystack to confirm and lock in your seat.",
+  },
+  {
+    label: "Friendly Reminder",
+    text: "Friendly reminder to complete your full package payment so we can begin your visa processing immediately.",
+  },
+  {
+    label: "Urgent Cutoff",
+    text: "Slots for this departure are filling fast — kindly complete your full payment today to secure your allocation.",
+  },
+] as const;
+
 function formatNgn(amount: number | string | null | undefined): string {
   const n = Number(amount || 0);
   return `₦${(Number.isFinite(n) ? n : 0).toLocaleString("en-NG")}`;
 }
 
-function buildManualWhatsAppShareUrl(phone: string | null | undefined, pilgrimName: string, bookingRef: string, amountNgn: number, checkoutUrl: string, customMessage?: string): string | null {
+function buildManualWhatsAppShareUrl(
+  phone: string | null | undefined,
+  pilgrimName: string,
+  bookingRef: string,
+  amountNgn: number,
+  checkoutUrl: string,
+  packageName?: string | null,
+  customMessage?: string,
+): string | null {
   const digits = String(phone || "").replace(/\D/g, "");
   if (digits.length < 7) return null;
   const intl = digits.startsWith("0") && digits.length === 11 ? `234${digits.slice(1)}` : digits;
-  const note = customMessage?.trim() ? `${customMessage.trim()}\n\n` : "";
-  const msg = `${note}Assalamu Alaikum ${pilgrimName || "Pilgrim"}, your FlyRaudah registration (${bookingRef}) is approved.\n\nPlease complete your payment of ${formatNgn(amountNgn)} via Paystack:\n${checkoutUrl}`;
+  const details = [
+    `• Booking Ref: ${bookingRef}`,
+    ...(packageName ? [`• Package: ${packageName}`] : []),
+    `• Full Amount Due: ${formatNgn(amountNgn)}`,
+  ].join("\n");
+  const note = customMessage?.trim() ? `\n\n${customMessage.trim()}` : "";
+  const msg = `Assalamu Alaikum ${pilgrimName || "Pilgrim"},\n\nYour FlyRaudah registration is approved and ready for full payment:\n\n${details}${note}\n\nComplete your secure payment via Paystack:\n${checkoutUrl}`;
   return `https://wa.me/${intl}?text=${encodeURIComponent(msg)}`;
 }
 
@@ -347,12 +377,12 @@ export default function AdminAiRegistrations() {
     paymentCheckoutError?: string | null;
   } | null>(null);
 
-  // Dedicated Paystack Payment Link modal state (for Approved submissions)
+  // Dedicated Paystack Payment Link modal state (for Approved submissions — strictly full payment)
   const [paymentModalSub, setPaymentModalSub] = useState<AiSubmission | null>(null);
-  const [payAmountInput, setPayAmountInput] = useState("");
   const [payCustomMessage, setPayCustomMessage] = useState("");
   const [payRegenerate, setPayRegenerate] = useState(false);
   const [generatedLink, setGeneratedLink] = useState<ActivePaymentLinkSummary | null>(null);
+  const [lastSentSuccess, setLastSentSuccess] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
   // Auto-crop & staff confirmation state
@@ -457,6 +487,7 @@ export default function AdminAiRegistrations() {
           amountPaid,
           balanceNgn,
           packageId: b?.packageId || "",
+          packageName: b?.packageName || packages.find((p) => p.id === b?.packageId)?.name || null,
         },
         paymentCheckout: result.paymentCheckout || null,
         paymentCheckoutError: result.paymentCheckoutError || null,
@@ -484,13 +515,19 @@ export default function AdminAiRegistrations() {
       payload,
     }: {
       id: string;
-      payload: { sendToChat: boolean; regenerate?: boolean; amountNgn?: number; customMessage?: string };
+      payload: { sendToChat: boolean; regenerate?: boolean; customMessage?: string };
     }) => requestPaymentLink(id, payload),
     onSuccess: (result, variables) => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       setGeneratedLink(result.paymentCheckout);
       setPayRegenerate(false);
+      const channelLabel = result.channel === "whatsapp" ? "WhatsApp" : "Telegram";
+      setLastSentSuccess(
+        result.sentToChat
+          ? `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) queued for ${channelLabel}.`
+          : `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) is ready to copy or share.`,
+      );
       if (approvedOutcome && approvedOutcome.submissionId === variables.id) {
         setApprovedOutcome((prev) =>
           prev
@@ -514,12 +551,11 @@ export default function AdminAiRegistrations() {
             : prev,
         );
       }
-      const channelLabel = result.channel === "whatsapp" ? "WhatsApp" : "Telegram";
       toast({
         title: result.sentToChat ? `Paystack link sent to ${channelLabel}` : "Paystack payment link ready",
         description: result.sentToChat
-          ? `${formatNgn(result.paymentCheckout.amountNgn)} checkout link queued for the pilgrim on ${channelLabel}.`
-          : `${formatNgn(result.paymentCheckout.amountNgn)} checkout link generated — ready to copy or share.`,
+          ? `${formatNgn(result.paymentCheckout.amountNgn)} full-payment link queued for the pilgrim on ${channelLabel}.`
+          : `${formatNgn(result.paymentCheckout.amountNgn)} full-payment link generated — ready to copy or share.`,
       });
     },
     onError: (e: any) => {
@@ -602,18 +638,17 @@ export default function AdminAiRegistrations() {
 
   function openPaymentModal(sub: AiSubmission) {
     setPaymentModalSub(sub);
-    const bal = sub.booking?.balanceNgn;
-    setPayAmountInput(typeof bal === "number" && bal > 0 ? String(bal) : "");
     setPayCustomMessage("");
-    setPayRegenerate(Boolean(sub.activePaymentLink?.expired));
+    setPayRegenerate(false);
+    setLastSentSuccess(null);
     setGeneratedLink(sub.activePaymentLink && !sub.activePaymentLink.expired ? sub.activePaymentLink : null);
   }
 
   function closePaymentModal() {
     setPaymentModalSub(null);
-    setPayAmountInput("");
     setPayCustomMessage("");
     setPayRegenerate(false);
+    setLastSentSuccess(null);
     setGeneratedLink(null);
   }
 
@@ -630,24 +665,12 @@ export default function AdminAiRegistrations() {
 
   function handleTriggerPaymentLink(sendToChat: boolean) {
     if (!paymentModalSub) return;
-    const trimmedAmt = payAmountInput.trim();
-    let amountNgn: number | undefined;
-    if (trimmedAmt) {
-      const parsed = Number(trimmedAmt.replace(/,/g, ""));
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        toast({ title: "Enter a valid Naira amount", variant: "destructive" });
-        return;
-      }
-      if (paymentModalSub.booking && Math.abs(parsed - paymentModalSub.booking.balanceNgn) > 0.009) {
-        amountNgn = parsed;
-      }
-    }
+    const isPreviousExpired = Boolean(paymentModalSub.activePaymentLink?.expired);
     paymentLinkMutation.mutate({
       id: paymentModalSub.id,
       payload: {
         sendToChat,
-        regenerate: payRegenerate || undefined,
-        amountNgn,
+        regenerate: payRegenerate || isPreviousExpired || undefined,
         customMessage: payCustomMessage.trim() || undefined,
       },
     });
@@ -929,10 +952,10 @@ export default function AdminAiRegistrations() {
                           }`}
                         >
                           {isPaid
-                            ? "Paid"
+                            ? "Paid in Full"
                             : isPartiallyPaid
-                              ? `Partial · ${formatNgn(booking.balanceNgn)} left`
-                              : `Awaiting Payment · ${formatNgn(booking.balanceNgn)}`}
+                              ? `Balance Due · ${formatNgn(booking.balanceNgn)}`
+                              : `Awaiting Full Payment · ${formatNgn(booking.balanceNgn)}`}
                         </span>
                       )}
                       {dupCfg && s.status === "pending_review" && (
@@ -941,7 +964,9 @@ export default function AdminAiRegistrations() {
                     </div>
                     <p className="text-xs text-[#64748B] flex items-center gap-1.5 flex-wrap">
                       <MessageCircle className="w-3 h-3" />
-                      {s.channel === "whatsapp" ? "WhatsApp" : "Telegram"} · {s.reviewData?.phone || s.snapshot?.phone || s.phone || "—"} · {formatDistanceToNow(new Date(s.createdAt), { addSuffix: true })}
+                      {s.channel === "whatsapp" ? "WhatsApp" : "Telegram"} · {s.reviewData?.phone || s.snapshot?.phone || s.phone || "—"}
+                      {(booking?.packageName || s.packageName) && <> · <span className="text-[#334155] font-medium">{booking?.packageName || s.packageName}</span></>}
+                      {" "}· {formatDistanceToNow(new Date(s.createdAt), { addSuffix: true })}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
@@ -987,7 +1012,11 @@ export default function AdminAiRegistrations() {
                       .map(([field, value]) => (
                         <div key={field} className="grid grid-cols-3 gap-3 text-sm">
                           <span className="text-[#64748B] font-semibold">{FIELD_LABELS[field]}</span>
-                          <span className="col-span-2 text-[#0F172A] truncate">{String(value || "—")}</span>
+                          <span className="col-span-2 text-[#0F172A] truncate">
+                            {field === "packageId"
+                              ? String(booking?.packageName || s.packageName || value || "—")
+                              : String(value || "—")}
+                          </span>
                         </div>
                       ))}
                     {s.status === "approved" && booking && (
@@ -1085,12 +1114,19 @@ export default function AdminAiRegistrations() {
           {mode === "approved_done" && approvedOutcome ? (
             <div className="space-y-4 mt-2">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-1.5">
-                <div className="flex items-center gap-2 text-emerald-800 font-black text-sm">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  Booking {approvedOutcome.booking.reference} Created
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-emerald-800 font-black text-sm">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Booking {approvedOutcome.booking.reference} Created
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-white text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    <Lock className="w-2.5 h-2.5" /> Full Payment
+                  </span>
                 </div>
                 <p className="text-xs text-emerald-900/90">
-                  {approvedOutcome.pilgrimName} has been approved. Total due: <strong>{formatNgn(approvedOutcome.booking.balanceNgn)}</strong>.
+                  <strong>{approvedOutcome.pilgrimName}</strong>
+                  {approvedOutcome.booking.packageName ? ` · ${approvedOutcome.booking.packageName}` : ""} · Full amount due:{" "}
+                  <strong>{formatNgn(approvedOutcome.booking.balanceNgn)}</strong>.
                 </p>
               </div>
 
@@ -1154,6 +1190,7 @@ export default function AdminAiRegistrations() {
                         approvedOutcome.booking.reference,
                         approvedOutcome.paymentCheckout.amountNgn,
                         approvedOutcome.paymentCheckout.checkoutUrl,
+                        approvedOutcome.booking.packageName,
                       );
                       return waUrl ? (
                         <a
@@ -1296,7 +1333,11 @@ export default function AdminAiRegistrations() {
                 {Object.keys(FIELD_LABELS).map((field) => (
                   <div key={field} className="grid grid-cols-3 gap-3 text-sm">
                     <span className="text-[#64748B] font-semibold text-xs">{FIELD_LABELS[field]}</span>
-                    <span className="col-span-2 text-[#0F172A] text-xs">{String(mergedData[field] || "—")}</span>
+                    <span className="col-span-2 text-[#0F172A] text-xs">
+                      {field === "packageId"
+                        ? String(detail.booking?.packageName || packages.find((p) => p.id === mergedData.packageId)?.name || mergedData[field] || "—")
+                        : String(mergedData[field] || "—")}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -1639,14 +1680,22 @@ export default function AdminAiRegistrations() {
         </DialogContent>
       </Dialog>
 
-      {/* Dedicated Paystack Payment Link Modal for Approved Registrations */}
+      {/* Dedicated Full-Amount Paystack Payment Link Modal for Approved Registrations */}
       <Dialog open={!!paymentModalSub} onOpenChange={(o) => { if (!o) closePaymentModal(); }}>
-        <DialogContent className="sm:max-w-lg rounded-2xl max-h-[88vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-xl rounded-2xl max-h-[90vh] overflow-y-auto p-6">
           <DialogHeader>
-            <DialogTitle className="font-black text-[#0F172A] flex items-center gap-2">
-              <CreditCard className="w-5 h-5 text-emerald-600" />
-              Paystack Payment Link
-            </DialogTitle>
+            <div className="flex items-center justify-between gap-2 pr-6">
+              <DialogTitle className="font-black text-[#0F172A] flex items-center gap-2 text-lg">
+                <span className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+                  <CreditCard className="w-4 h-4" />
+                </span>
+                Send Paystack Payment Link
+              </DialogTitle>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#EEF0FF] border border-[#C7CCF5] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#2D3199]">
+                <Lock className="w-2.5 h-2.5" />
+                Full Payment Only
+              </span>
+            </div>
           </DialogHeader>
 
           {paymentModalSub && (() => {
@@ -1661,51 +1710,100 @@ export default function AdminAiRegistrations() {
               paymentModalSub.phone ||
               "";
             const booking = paymentModalSub.booking;
-            const channelLabel = paymentModalSub.channel === "whatsapp" ? "WhatsApp" : "Telegram";
-            const activeLink = generatedLink || (paymentModalSub.activePaymentLink && !paymentModalSub.activePaymentLink.expired ? paymentModalSub.activePaymentLink : null);
-            const waShareUrl = activeLink && booking
-              ? buildManualWhatsAppShareUrl(
-                  pilgrimPhone,
-                  pilgrimName,
-                  booking.reference,
-                  activeLink.amountNgn,
-                  activeLink.checkoutUrl,
-                  payCustomMessage,
-                )
-              : null;
+            const packageName = booking?.packageName || paymentModalSub.packageName || null;
+            const isWhatsApp = paymentModalSub.channel === "whatsapp";
+            const channelLabel = isWhatsApp ? "WhatsApp" : "Telegram";
+            const isExpiredLink = Boolean(!generatedLink && paymentModalSub.activePaymentLink?.expired);
+            const activeLink =
+              generatedLink ||
+              (paymentModalSub.activePaymentLink && !paymentModalSub.activePaymentLink.expired
+                ? paymentModalSub.activePaymentLink
+                : null);
+            const fullAmount = booking?.balanceNgn ?? activeLink?.amountNgn ?? 0;
+            const waShareUrl =
+              activeLink && booking
+                ? buildManualWhatsAppShareUrl(
+                    pilgrimPhone,
+                    pilgrimName,
+                    booking.reference,
+                    fullAmount,
+                    activeLink.checkoutUrl,
+                    packageName,
+                    payCustomMessage,
+                  )
+                : null;
+
+            const previewText = [
+              `Assalamu Alaikum ${pilgrimName},`,
+              "",
+              "Your FlyRaudah registration is approved and ready for full payment:",
+              "",
+              `• Booking Ref: ${booking?.reference || "—"}`,
+              ...(packageName ? [`• Package: ${packageName}`] : []),
+              `• Full Amount Due: ${formatNgn(fullAmount)}`,
+              ...(payCustomMessage.trim() ? ["", payCustomMessage.trim()] : []),
+              "",
+              isWhatsApp
+                ? `Complete your secure payment via Paystack:\n${activeLink?.checkoutUrl || "https://checkout.paystack.com/..."}`
+                : "[Tap '💳 Pay Full Amount' button to open Paystack checkout]",
+            ].join("\n");
 
             return (
               <div className="space-y-4 mt-1">
-                <div className="rounded-xl bg-[#F8FAFF] border border-[#DCE3F0] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <p className="text-sm font-black text-[#0F172A]">{pilgrimName}</p>
-                      <p className="text-xs text-[#64748B]">
-                        {channelLabel} · {pilgrimPhone || "No phone"} {booking ? `· ${booking.reference}` : ""}
+                {/* 1. Pilgrim + Full Amount Hero Card */}
+                <div className="rounded-2xl bg-gradient-to-br from-[#161A63] to-[#283099] text-white p-4 shadow-sm space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-base font-black truncate">{pilgrimName}</p>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isWhatsApp ? "bg-emerald-400/20 text-emerald-100 border border-emerald-300/30" : "bg-sky-400/20 text-sky-100 border border-sky-300/30"
+                          }`}
+                        >
+                          <MessageCircle className="w-2.5 h-2.5" />
+                          {channelLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-white/75 mt-0.5">
+                        {pilgrimPhone || "No phone"}
+                        {booking ? ` · Ref ${booking.reference}` : ""}
                       </p>
+                      {packageName && (
+                        <p className="text-xs font-semibold text-white/90 mt-1">{packageName}</p>
+                      )}
                     </div>
-                    {booking && (
-                      <span className="text-xs font-bold rounded-full bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-0.5">
-                        Balance: {formatNgn(booking.balanceNgn)}
-                      </span>
-                    )}
+                    <div className="text-right shrink-0">
+                      <p className="text-[10px] uppercase tracking-wider font-bold text-white/70">Full Amount Due</p>
+                      <p className="text-2xl font-black tracking-tight">{formatNgn(fullAmount)}</p>
+                    </div>
                   </div>
-                  {booking && (
-                    <div className="flex items-center gap-4 text-xs text-[#475569] pt-1 border-t border-[#E2E8F0]">
-                      <span>Total: <strong>{formatNgn(booking.totalPrice)}</strong></span>
-                      <span>Paid: <strong className="text-emerald-700">{formatNgn(booking.amountPaid)}</strong></span>
+                  {booking && booking.amountPaid > 0 && (
+                    <div className="flex items-center justify-between text-[11px] text-white/80 pt-2 border-t border-white/15">
+                      <span>Package Total: <strong>{formatNgn(booking.totalPrice)}</strong></span>
+                      <span>Already Paid: <strong>{formatNgn(booking.amountPaid)}</strong></span>
                     </div>
                   )}
                 </div>
 
-                {activeLink && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-emerald-900">
-                        Active Paystack Link ({formatNgn(activeLink.amountNgn)})
+                {/* 2. Live Confirmation Banner (after sending/generating) */}
+                {lastSentSuccess && (
+                  <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{lastSentSuccess}</span>
+                  </div>
+                )}
+
+                {/* 3. Active Paystack Link Status Box */}
+                {activeLink ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        Active Full-Payment Link ({formatNgn(activeLink.amountNgn)})
                       </span>
                       {activeLink.expiresAt && (
-                        <span className="text-[11px] text-emerald-700">
+                        <span className="text-[11px] font-medium text-emerald-700">
                           Expires {formatDistanceToNow(new Date(activeLink.expiresAt), { addSuffix: true })}
                         </span>
                       )}
@@ -1715,17 +1813,20 @@ export default function AdminAiRegistrations() {
                         readOnly
                         aria-label="Paystack payment link URL"
                         value={activeLink.checkoutUrl}
-                        className="h-8 text-xs font-mono bg-white"
+                        className="h-9 text-xs font-mono bg-white border-emerald-200/80"
                       />
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="h-8 px-2.5 rounded-lg shrink-0 gap-1"
+                        className="h-9 px-3 rounded-xl shrink-0 gap-1.5 bg-white"
                         onClick={() => copyLinkToClipboard(activeLink.checkoutUrl)}
                       >
-                        <Copy className="w-3.5 h-3.5" />
-                        {copiedUrl === activeLink.checkoutUrl ? "Copied" : "Copy"}
+                        {copiedUrl === activeLink.checkoutUrl ? (
+                          <><Check className="w-3.5 h-3.5 text-emerald-600" /> Copied</>
+                        ) : (
+                          <><Copy className="w-3.5 h-3.5" /> Copy</>
+                        )}
                       </Button>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -1733,89 +1834,122 @@ export default function AdminAiRegistrations() {
                         href={activeLink.checkoutUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors"
                       >
-                        <ExternalLink className="w-3 h-3" /> Open Checkout
+                        <ExternalLink className="w-3.5 h-3.5" /> Open Checkout
                       </a>
                       {waShareUrl && (
                         <a
                           href={waShareUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#25D366] hover:bg-[#20BD5A] px-2.5 py-1 text-xs font-bold text-white"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#25D366] hover:bg-[#20BD5A] px-3 py-1.5 text-xs font-bold text-white transition-colors"
                         >
-                          <MessageCircle className="w-3 h-3" /> Share via WhatsApp Web
+                          <MessageCircle className="w-3.5 h-3.5" /> Share via WhatsApp Web
                         </a>
                       )}
                     </div>
                   </div>
+                ) : isExpiredLink ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      The previous Paystack payment link expired. Clicking below will automatically generate a fresh{" "}
+                      <strong>{formatNgn(fullAmount)}</strong> full-payment link.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs text-[#64748B] flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#2D3199] shrink-0" />
+                    <span>
+                      No active link yet. Generate a secure Paystack checkout for the full{" "}
+                      <strong className="text-[#0F172A]">{formatNgn(fullAmount)}</strong> balance and deliver it directly to{" "}
+                      <strong className="text-[#0F172A]">{channelLabel}</strong>.
+                    </span>
+                  </div>
                 )}
 
-                <div className="space-y-3">
-                  <div>
-                    <label htmlFor="paystack-link-amount" className="text-xs font-bold text-[#475569] block mb-1">
-                      Amount to Charge (₦) — defaults to full remaining balance
+                {/* 4. Optional Personal Note + Quick Presets */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label htmlFor="paystack-link-note" className="text-xs font-bold text-[#334155]">
+                      Optional Message to Pilgrim
                     </label>
-                    <Input
-                      id="paystack-link-amount"
-                      type="number"
-                      min={1000}
-                      max={booking?.balanceNgn || undefined}
-                      step="100"
-                      value={payAmountInput}
-                      onChange={(e) => setPayAmountInput(e.target.value)}
-                      placeholder={booking ? String(booking.balanceNgn) : "Enter amount"}
-                      className="h-9 text-sm rounded-xl"
-                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {PAYMENT_NOTE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setPayCustomMessage(preset.text)}
+                          className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full border border-[#DCE3F0] bg-[#F8FAFF] text-[#2D3199] hover:bg-[#EEF0FF] transition-colors"
+                        >
+                          + {preset.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  <Textarea
+                    id="paystack-link-note"
+                    value={payCustomMessage}
+                    onChange={(e) => setPayCustomMessage(e.target.value)}
+                    placeholder={`Optional note shown above the Paystack link in ${channelLabel}…`}
+                    rows={2}
+                    maxLength={500}
+                    className="rounded-xl text-sm resize-none border-[#DCE3F0]"
+                  />
+                </div>
 
-                  <div>
-                    <label htmlFor="paystack-link-note" className="text-xs font-bold text-[#475569] block mb-1">
-                      Optional Note to Pilgrim (included in the {channelLabel} message)
-                    </label>
-                    <Textarea
-                      id="paystack-link-note"
-                      value={payCustomMessage}
-                      onChange={(e) => setPayCustomMessage(e.target.value)}
-                      placeholder="e.g. Assalamu Alaikum, please complete payment to confirm your Umrah seat."
-                      rows={2}
-                      maxLength={500}
-                      className="rounded-xl text-sm resize-none"
-                    />
-                  </div>
+                {/* 5. Live Pilgrim Chat Message Preview */}
+                <details className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+                  <summary className="text-xs font-bold text-[#475569] cursor-pointer select-none">
+                    Preview {channelLabel} message
+                  </summary>
+                  <pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#334155] bg-white border border-[#E2E8F0] rounded-lg p-3">
+                    {previewText}
+                  </pre>
+                </details>
 
-                  <label className="flex items-center gap-2 text-xs text-[#475569] cursor-pointer select-none">
+                {/* 6. Subtle Regenerate option (only shown when an unexpired active link already exists) */}
+                {activeLink && (
+                  <label className="flex items-center gap-2 text-xs text-[#64748B] cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={payRegenerate}
                       onChange={(e) => setPayRegenerate(e.target.checked)}
                       className="rounded border-[#CBD5E1]"
                     />
-                    Generate a fresh Paystack link (replaces any previous unpaid link)
+                    Replace existing active link with a brand-new Paystack URL
                   </label>
-                </div>
+                )}
 
-                <div className="flex flex-wrap gap-2 pt-1">
+                {/* 7. Primary & Secondary Actions */}
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                   <Button
                     type="button"
                     variant="outline"
                     disabled={paymentLinkMutation.isPending}
                     onClick={() => handleTriggerPaymentLink(false)}
-                    className="rounded-xl text-xs gap-1.5"
+                    className="rounded-xl text-xs h-10 px-4 gap-1.5 border-[#DCE3F0]"
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    Generate Link Only
+                    {activeLink && !payRegenerate ? "Refresh Link Only" : "Generate Link Only"}
                   </Button>
                   <Button
                     type="button"
                     disabled={paymentLinkMutation.isPending}
                     onClick={() => handleTriggerPaymentLink(true)}
-                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs gap-1.5"
+                    className={`flex-1 text-white rounded-xl text-xs font-bold h-10 px-4 gap-1.5 shadow-sm ${
+                      isWhatsApp
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-[#2D3199] hover:bg-[#1C1F66]"
+                    }`}
                   >
                     <Send className="w-3.5 h-3.5" />
                     {paymentLinkMutation.isPending
-                      ? "Sending…"
-                      : `Generate & Send to ${channelLabel}`}
+                      ? `Sending to ${channelLabel}…`
+                      : activeLink && !payRegenerate
+                        ? `Send Full Payment Link via ${channelLabel}`
+                        : `Generate & Send via ${channelLabel}`}
                   </Button>
                 </div>
               </div>

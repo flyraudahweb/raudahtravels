@@ -7,7 +7,7 @@ import { enqueueReply, rowsOf } from "../services/channels/ChannelQueue";
 import { purgeRetainedMedia } from "../services/registration/RetentionService";
 import { randomUUID } from "node:crypto";
 import {
-  profilesTable, staffPermissionsTable, userActivityTable, bookingsTable,
+  profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable,
   aiRegistrationSessionsTable, aiRegistrationSubmissionsTable, aiRegistrationAuditTable,
 } from "@workspace/db";
 import { eq, and, desc, ilike, sql, or, inArray } from "drizzle-orm";
@@ -133,12 +133,36 @@ router.get(
         : Promise.resolve([]),
       getLatestBookingPaymentLinks(bookingIds).catch(() => new Map()),
     ]);
-    const bookingMap = new Map(bookingRows.map((b) => [b.id, summarizeBooking(b)]));
+    const packageIds = [
+      ...new Set(
+        [
+          ...bookingRows.map((b) => b.packageId),
+          ...rows.map((r) => {
+            const rd = (r.submission.reviewData as Record<string, unknown> | null) || {};
+            const sn = (r.submission.snapshot as Record<string, unknown> | null) || {};
+            return String(rd.packageId || sn.packageId || "");
+          }),
+        ].filter(Boolean),
+      ),
+    ];
+    const packageRows = packageIds.length
+      ? await db
+          .select({ id: packagesTable.id, name: packagesTable.name })
+          .from(packagesTable)
+          .where(inArray(packagesTable.id, packageIds))
+      : [];
+    const packageNameMap = new Map(packageRows.map((p) => [p.id, p.name]));
+    const bookingMap = new Map(
+      bookingRows.map((b) => [b.id, summarizeBooking(b, packageNameMap.get(b.packageId) ?? null)]),
+    );
 
     return res.json({
       submissions: rows.map((r) => {
         const snap = (r.submission.snapshot as Record<string, unknown>) || {};
+        const rev = (r.submission.reviewData as Record<string, unknown> | null) || {};
         const bookingId = r.submission.bookingId;
+        const bookingSummary = bookingId ? (bookingMap.get(bookingId) ?? null) : null;
+        const pkgId = String(bookingSummary?.packageId || rev.packageId || snap.packageId || "");
         return {
           ...r.submission,
           channel: r.session.channel,
@@ -148,7 +172,8 @@ router.get(
           actorName: typeof snap.actorName === "string" ? snap.actorName : null,
           agentId: typeof snap.agentId === "string" ? snap.agentId : null,
           agentName: typeof snap.agentName === "string" ? snap.agentName : null,
-          booking: bookingId ? (bookingMap.get(bookingId) ?? null) : null,
+          packageName: pkgId ? (packageNameMap.get(pkgId) ?? null) : null,
+          booking: bookingSummary,
           activePaymentLink: bookingId ? (paymentLinks.get(bookingId) ?? null) : null,
         };
       }),
@@ -281,7 +306,15 @@ router.get(
         }),
         getLatestBookingPaymentLinks([submission.bookingId]).catch(() => new Map()),
       ]);
-      if (bookingRow) bookingSummary = summarizeBooking(bookingRow);
+      if (bookingRow) {
+        const pkg = bookingRow.packageId
+          ? await db.query.packagesTable.findFirst({
+              where: eq(packagesTable.id, bookingRow.packageId),
+              columns: { name: true },
+            })
+          : null;
+        bookingSummary = summarizeBooking(bookingRow, pkg?.name ?? null);
+      }
       activePaymentLink = linksMap.get(submission.bookingId) ?? null;
     }
 
@@ -457,11 +490,20 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
     });
     let paymentCheckout: ChannelPaystackCheckout | null = null;
     let paymentCheckoutError: string | null = null;
+    let approvedPackageName: string | null = null;
     try {
+      const pkg = result.booking.packageId
+        ? await db.query.packagesTable.findFirst({
+            where: eq(packagesTable.id, result.booking.packageId),
+            columns: { name: true },
+          })
+        : null;
+      approvedPackageName = pkg?.name ?? null;
       paymentCheckout = await createChannelPaystackPaymentLink(result.booking);
       if (paymentCheckout) {
         await enqueueChannelPaymentLink(result.session, result.booking, paymentCheckout, {
           dedupeKey: `paystack_link:${result.booking.id}`,
+          packageName: approvedPackageName,
         });
       }
     } catch (err) {
@@ -473,26 +515,25 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
     }
     return res.json({
       submission: result.submission,
-      booking: result.booking,
+      booking: { ...result.booking, packageName: approvedPackageName },
       paymentCheckout,
       paymentCheckoutError,
     });
   } catch (err) { return reviewError(req, res, err); }
 });
 
-/* ── POST /admin/ai-registrations/:id/payment-link — generate & send Paystack link ── */
+/* ── POST /admin/ai-registrations/:id/payment-link — generate & send full-amount Paystack link ── */
 
 const paymentLinkRequestSchema = z.object({
   sendToChat: z.boolean().default(true),
   regenerate: z.boolean().default(false),
-  amountNgn: z.number().finite().positive().optional(),
   customMessage: z.string().trim().max(500).optional(),
 }).strict();
 
 router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = paymentLinkRequestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    return res.status(400).json({ error: "Invalid payment link options", fields: parsed.error.flatten() });
+    return res.status(400).json({ error: "Invalid payment link options. Full payment is required.", fields: parsed.error.flatten() });
   }
   try {
     const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({
@@ -510,14 +551,22 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
     if (!booking) return res.status(404).json({ error: "Linked booking not found" });
     if (!session) return res.status(404).json({ error: "Registration session not found" });
 
+    const pkg = booking.packageId
+      ? await db.query.packagesTable.findFirst({
+          where: eq(packagesTable.id, booking.packageId),
+          columns: { name: true },
+        })
+      : null;
+    const packageName = pkg?.name ?? null;
+
     const paymentCheckout = await createChannelPaystackPaymentLink(booking, {
       regenerate: parsed.data.regenerate,
-      amountNgn: parsed.data.amountNgn,
     });
 
     if (parsed.data.sendToChat) {
       await enqueueChannelPaymentLink(session, booking, paymentCheckout, {
         customMessage: parsed.data.customMessage,
+        packageName,
         dedupeKey: `paystack_link:${booking.id}:${paymentCheckout.reference}:${randomUUID().slice(0, 8)}`,
       });
     }
@@ -553,7 +602,7 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
       paymentCheckout,
       sentToChat: parsed.data.sendToChat,
       channel: session.channel,
-      booking: summarizeBooking(booking),
+      booking: summarizeBooking(booking, packageName),
     });
   } catch (err) {
     if (err instanceof ChannelPaystackError) {
@@ -613,15 +662,18 @@ function reviewError(req: Request, res: Response, err: unknown) {
   req.log.error("AI registration review failed");
   return res.status(500).json({ error: "Review failed. Please retry." });
 }
-function summarizeBooking(b: {
-  id: string;
-  reference: string | null;
-  status: string;
-  totalPrice: string;
-  amountPaid: string;
-  packageId: string;
-  isArchived?: boolean;
-}) {
+function summarizeBooking(
+  b: {
+    id: string;
+    reference: string | null;
+    status: string;
+    totalPrice: string;
+    amountPaid: string;
+    packageId: string;
+    isArchived?: boolean;
+  },
+  packageName: string | null = null,
+) {
   const balanceNgn = Math.max(0, Number((packageBalanceKobo(b) / 100).toFixed(2)));
   return {
     id: b.id,
@@ -631,6 +683,7 @@ function summarizeBooking(b: {
     amountPaid: Number(b.amountPaid || 0),
     balanceNgn,
     packageId: b.packageId,
+    packageName,
     isArchived: Boolean(b.isArchived),
   };
 }
@@ -639,10 +692,11 @@ async function enqueueChannelPaymentLink(
   session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string },
   booking: { id: string; reference: string | null; fullName?: string | null },
   paymentCheckout: ChannelPaystackCheckout,
-  options: { dedupeKey: string; customMessage?: string },
+  options: { dedupeKey: string; customMessage?: string; packageName?: string | null },
 ) {
   const formattedAmt = `₦${paymentCheckout.amountNgn.toLocaleString("en-NG")}`;
   const bookingRef = booking.reference || booking.id.slice(0, 8);
+  const pilgrimName = booking.fullName?.trim() || "";
   const regConfig = await getRegistrationConfig().catch(() => null);
   const useTwilioTemplate =
     !options.customMessage &&
@@ -660,17 +714,26 @@ async function enqueueChannelPaymentLink(
         },
       }
     : undefined;
-  const noteBlock = options.customMessage ? `${options.customMessage}\n\n` : "";
+
+  const greeting = pilgrimName ? `Assalamu Alaikum ${pilgrimName},` : "Assalamu Alaikum,";
+  const detailsLines = [
+    `• Booking Ref: ${bookingRef}`,
+    ...(options.packageName ? [`• Package: ${options.packageName}`] : []),
+    `• Full Amount Due: ${formattedAmt}`,
+  ].join("\n");
+  const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
+
   const payText = session.channel === "telegram"
-    ? `${noteBlock}Ready to complete payment for booking ${bookingRef} (${formattedAmt})?\n\nTap the button below to open Paystack checkout. Your confirmation receipt will arrive right here in Telegram automatically.`
-    : `${noteBlock}Ready to complete payment for booking ${bookingRef} (${formattedAmt})?\n\nPay securely via Paystack:\n${paymentCheckout.checkoutUrl}\n\nYour confirmation receipt will arrive here automatically once paid.`;
+    ? `${greeting}\n\nYour FlyRaudah registration is approved and ready for full payment:\n\n${detailsLines}${noteBlock}\n\nTap the button below to complete your secure Paystack payment. Your confirmed receipt will arrive right here in Telegram immediately.`
+    : `${greeting}\n\nYour FlyRaudah registration is approved and ready for full payment:\n\n${detailsLines}${noteBlock}\n\nComplete your secure payment via Paystack:\n${paymentCheckout.checkoutUrl}\n\nYour confirmed receipt will arrive right here automatically once payment is completed.`;
+
   await enqueueReply(
     session.channel,
     session.channelUserId,
     {
       text: payText,
       buttons: session.channel === "telegram"
-        ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} with Paystack`, url: paymentCheckout.checkoutUrl }]
+        ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} (Full Payment)`, url: paymentCheckout.checkoutUrl }]
         : undefined,
       ...(twilioContent ? { twilioContent } : {}),
     },

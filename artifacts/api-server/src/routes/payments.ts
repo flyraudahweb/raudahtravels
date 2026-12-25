@@ -1373,10 +1373,11 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
 
   const safeRef = ref.replace(/[<>&"']/g, "");
   const safeBookingRef = bookingRef.replace(/[<>&"']/g, "");
+  const safePaid = paidDisplay.replace(/[<>&"']/g, "");
   const title = confirmed ? "Payment Confirmed" : "Payment Received";
   const subtitle = confirmed
-    ? `Your payment${paidDisplay ? ` of ${paidDisplay}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been confirmed! A receipt has been sent to your chat.`
-    : "Thank you! We are confirming your payment with Paystack and will send your receipt directly in your chat shortly.";
+    ? `Your full payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been verified! Your official receipt has been sent straight to your chat.`
+    : "Thank you! We are confirming your payment with Paystack and will send your official receipt directly to your chat shortly.";
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader(
     "Content-Security-Policy",
@@ -1389,22 +1390,37 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>${title} — Raudah Travels</title>
   <style>
-    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0F172A;padding:24px;}
-    .card{max-width:420px;width:100%;background:#fff;border:1px solid #E2E8F0;border-radius:20px;padding:32px 24px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,.06);}
-    .icon{width:56px;height:56px;border-radius:16px;margin:0 auto 16px;display:flex;align-items:center;justify-content:center;background:${confirmed ? "#ECFDF5" : "#EFF6FF"};color:${confirmed ? "#059669" : "#2D3199"};font-size:28px;font-weight:700;}
-    h1{margin:0 0 8px;font-size:22px;font-weight:800;}
-    p{margin:0 0 20px;font-size:14px;line-height:1.55;color:#475569;}
-    .ref{font-size:12px;color:#64748B;background:#F1F5F9;border-radius:10px;padding:8px 12px;margin-bottom:20px;word-break:break-all;}
-    .btn{display:inline-block;background:${btnBg};color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:12px;}
+    *{box-sizing:border-box;}
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#F5F7FF 0%,#EEF2FF 100%);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0F172A;padding:20px;}
+    .card{max-width:440px;width:100%;background:#fff;border:1px solid #DCE3F0;border-radius:24px;padding:32px 26px;text-align:center;box-shadow:0 18px 42px rgba(28,33,114,.09);}
+    .brand{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#2D3199;background:#EEF0FF;border:1px solid #C7CCF5;padding:5px 12px;border-radius:999px;margin-bottom:18px;}
+    .icon{width:64px;height:64px;border-radius:20px;margin:0 auto 16px;display:flex;align-items:center;justify-content:center;background:${confirmed ? "#ECFDF5" : "#EFF6FF"};color:${confirmed ? "#059669" : "#2D3199"};font-size:32px;font-weight:800;border:1px solid ${confirmed ? "#A7F3D0" : "#BFDBFE"};}
+    h1{margin:0 0 8px;font-size:23px;font-weight:800;letter-spacing:-.02em;}
+    p{margin:0 0 20px;font-size:14px;line-height:1.58;color:#475569;}
+    .summary{text-align:left;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;padding:12px 14px;margin-bottom:22px;}
+    .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;font-size:12.5px;border-bottom:1px solid #EDF2F7;}
+    .row:last-child{border-bottom:none;}
+    .label{color:#64748B;font-weight:600;}
+    .val{color:#0F172A;font-weight:700;text-align:right;word-break:break-all;}
+    .val-ok{color:#059669;}
+    .btn{display:block;width:100%;background:${btnBg};color:#fff;text-decoration:none;font-weight:700;font-size:14.5px;padding:13px 24px;border-radius:14px;box-shadow:0 6px 16px rgba(15,23,42,.12);}
+    .foot{margin-top:14px;font-size:11.5px;color:#94A3B8;}
   </style>
 </head>
 <body>
   <div class="card">
+    <div class="brand">FlyRaudah · Secured by Paystack</div>
     <div class="icon">${confirmed ? "✓" : "⏳"}</div>
     <h1>${title}</h1>
     <p>${subtitle}</p>
-    ${safeRef ? `<div class="ref">Reference: ${safeRef}</div>` : ""}
+    ${(safeBookingRef || safePaid || safeRef) ? `<div class="summary">
+      ${safeBookingRef ? `<div class="row"><span class="label">Booking Ref</span><span class="val">${safeBookingRef}</span></div>` : ""}
+      ${safePaid ? `<div class="row"><span class="label">Amount Paid</span><span class="val val-ok">${safePaid}</span></div>` : ""}
+      ${safeRef ? `<div class="row"><span class="label">Paystack Ref</span><span class="val">${safeRef}</span></div>` : ""}
+      <div class="row"><span class="label">Status</span><span class="val ${confirmed ? "val-ok" : ""}">${confirmed ? "Confirmed & Paid" : "Verifying with Paystack"}</span></div>
+    </div>` : ""}
     ${returnHref ? `<a class="btn" href="${returnHref}">${returnLabel}</a>` : ""}
+    <div class="foot">Raudah Travels &amp; Tours · You can safely close this tab after returning to chat.</div>
   </div>
 </body>
 </html>`);

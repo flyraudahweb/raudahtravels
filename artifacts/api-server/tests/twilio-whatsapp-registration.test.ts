@@ -1559,17 +1559,25 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(approveBody.paymentCheckout?.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
       expect(approveBody.paymentCheckoutError).toBeNull();
 
-      // 4. GET /admin/ai-registrations returns enriched booking & activePaymentLink
+      // 4. GET /admin/ai-registrations returns enriched booking (with packageName) & activePaymentLink
       const listRes = await api("/admin/ai-registrations?status=approved");
       expect(listRes.status).toBe(200);
       const listBody = await listRes.json();
       expect(listBody.submissions[0].booking).toMatchObject({
         reference: approveBody.booking.reference,
+        packageName: "Umrah Tier 1",
         balanceNgn: 150_000,
       });
       expect(listBody.submissions[0].activePaymentLink?.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
 
-      // 5. Re-sending with default amount reuses the active link and sends a fresh WhatsApp message with custom note
+      // 5. Partial / custom amountNgn is strictly rejected (400 — full payment only)
+      const partialRejectRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
+        sendToChat: true,
+        amountNgn: 50_000,
+      });
+      expect(partialRejectRes.status).toBe(400);
+
+      // 6. Re-sending reuses the active full-amount link and sends a clear WhatsApp message with pilgrim/package/ref/note
       const resendRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
         sendToChat: true,
         customMessage: "Assalamu Alaikum Sadiq, please pay before Friday to lock your seat.",
@@ -1577,6 +1585,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(resendRes.status).toBe(200);
       const resendBody = await resendRes.json();
       expect(resendBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
+      expect(resendBody.paymentCheckout.amountNgn).toBe(150_000);
       expect(resendBody.paymentCheckout.reused).toBe(true);
       expect(resendBody.sentToChat).toBe(true);
       expect(resendBody.channel).toBe("whatsapp");
@@ -1585,29 +1594,37 @@ describe("real PostgreSQL + Express E2E layer", () => {
       const { processNextJob } = await import("../src/services/channels/ChannelQueue");
       while (await processNextJob()) {}
       const sentTexts = mocks.twilioSend.mock.calls.map((c: any[]) => String(c[1]?.text || ""));
-      expect(sentTexts.some((t) => t.includes("Assalamu Alaikum Sadiq") && t.includes("https://checkout.paystack.com/link-1"))).toBe(true);
+      expect(
+        sentTexts.some(
+          (t) =>
+            t.includes("Assalamu Alaikum Sadiq") &&
+            t.includes("Umrah Tier 1") &&
+            t.includes("Full Amount Due: ₦150,000") &&
+            t.includes("https://checkout.paystack.com/link-1"),
+        ),
+      ).toBe(true);
 
-      // 6. Regenerate with custom partial deposit (₦50,000) retires old checkout and creates a new Paystack link
-      const partialRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
+      // 7. Regenerate retires old checkout and creates a fresh full-balance Paystack link (₦150,000 = 15,000,000 kobo)
+      const regenRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
         sendToChat: false,
         regenerate: true,
-        amountNgn: 50_000,
       });
-      expect(partialRes.status).toBe(200);
-      const partialBody = await partialRes.json();
-      expect(partialBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-2");
-      expect(partialBody.paymentCheckout.amountNgn).toBe(50_000);
-      expect(partialBody.paymentCheckout.reused).toBe(false);
-      expect(partialBody.sentToChat).toBe(false);
-      expect(paystackCalls[1].body.amount).toBe(5_000_000);
+      expect(regenRes.status).toBe(200);
+      const regenBody = await regenRes.json();
+      expect(regenBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-2");
+      expect(regenBody.paymentCheckout.amountNgn).toBe(150_000);
+      expect(regenBody.paymentCheckout.reused).toBe(false);
+      expect(regenBody.sentToChat).toBe(false);
+      expect(paystackCalls[1].body.amount).toBe(15_000_000);
+      expect(paystackCalls[1].body.metadata.paymentMode).toBe("full");
 
-      // 7. Rejects payment link once booking is fully paid (409)
+      // 8. Rejects payment link once booking is fully paid (409)
       await dbModule.pool.query("UPDATE bookings SET amount_paid = total_price, status = 'confirmed' WHERE id = $1", [
         approveBody.booking.id,
       ]);
       const paidRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", { sendToChat: true });
       expect(paidRes.status).toBe(409);
-      expect((await paidRes.json()).error).toContain("already fully paid");
+      expect((await paidRes.json()).error).toContain("paid in full");
     } finally {
       vi.unstubAllGlobals();
     }
