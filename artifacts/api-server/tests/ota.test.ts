@@ -2490,6 +2490,10 @@ describe("package checkout consistency", () => {
     expect(Number((await module.db.query.agentWalletsTable.findFirst())?.balance)).toBe(500000);
     expect((await submit(schedule)).map(r => r.status)).toEqual([201, 201, 201, 201]);
     expect((await module.db.query.bookingsTable.findMany()).map(row => row.packageDateId)).toEqual(Array(4).fill(schedule));
+    const booked = await module.db.query.bookingsTable.findFirst();
+    const expiredChange = await legacyRequest("/admin/bookings/" + booked!.id + "/upgrade-package", "admin",
+      { newPackageId: otherPackage, newPackageDateId: past });
+    expect((await expiredChange.json()).error).toMatch(/flight schedule is no longer available/i);
   });
 
   it("saves exactly one staff booking on concurrent registration retries and rejects changed input", async () => {

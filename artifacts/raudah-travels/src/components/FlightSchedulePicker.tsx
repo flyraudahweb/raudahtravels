@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, PlaneLanding, PlaneTakeoff } from "lucide-react";
 import { flightOrigin } from "@/lib/package-registration";
 
@@ -98,7 +98,7 @@ function FlightChoices({ dates, choose }: { dates: Flight[]; choose: (id: string
   const filterStyle = "mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white p-2.5 text-sm font-medium text-slate-900";
   return (
     <div className="space-y-2">
-      {(cities.length > 1 || months.length > 1) && (
+      {dates.length > pageSize && (cities.length > 1 || months.length > 1) && (
         <div className="flex flex-wrap gap-2 text-xs font-semibold text-slate-600">
           {cities.length > 1 && (
             <label className="min-w-0 flex-[1_1_9rem]">Flying from
@@ -149,6 +149,10 @@ export default function FlightSchedulePicker({ dates, value, onChange, optional 
   const group = useRef<HTMLFieldSetElement>(null);
   const [changing, setChanging] = useState(false);
   const selected = dates.find(d => d.id === value);
+  const onlyFlight = !optional && !value && dates.length === 1 ? dates[0].id : undefined;
+  useEffect(() => {
+    if (onlyFlight) onChange(onlyFlight);
+  }, [onlyFlight, onChange]);
   const alternatives = dates.filter(d => d.id !== value);
   const choose = (id: string) => {
     setChanging(false);
@@ -156,13 +160,19 @@ export default function FlightSchedulePicker({ dates, value, onChange, optional 
     // The clicked button is removed. Keep keyboard focus at this traveller.
     group.current?.focus();
   };
+  if (optional && value && !selected) return (
+    <div role="alert" className="text-sm text-amber-800">
+      This flight is no longer available.
+      <button type="button" className="ml-2 font-bold underline" onClick={() => choose("")}>Clear selection</button>
+    </div>
+  );
   if (!dates.length) return (
     <p role="alert" className="text-sm text-amber-800">No upcoming flights are available.{!optional && " Choose another package."}</p>
   );
   return (
     <fieldset ref={group} tabIndex={-1} className="min-w-0 space-y-2 rounded-xl focus-visible:outline-indigo-600">
-      <legend className="text-sm font-bold text-[#1C1F66]">
-        {selected ? "Selected flight" : "Choose a flight"}{optional ? " (optional)" : " *"}
+      <legend className={selected ? "sr-only" : "text-sm font-bold text-[#1C1F66]"}>
+        {selected ? "Selected flight" : "Choose a flight"}{optional ? " (optional)" : ""}
       </legend>
       {value && !selected && <p role="alert" className="text-sm text-amber-800">Your previous flight is no longer available. Choose a new flight.</p>}
       {selected && (

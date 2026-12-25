@@ -1,5 +1,5 @@
 import FlightSchedulePicker from "@/components/FlightSchedulePicker";
-import { bookingSchedule } from "@/lib/package-registration";
+import { useBookingSchedule } from "@/lib/package-registration";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
@@ -491,15 +491,16 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
 
   // Use the dates embedded in the selected package. A late response from a
   // previous selection must never replace the current package's flights.
-  const upgradeSchedule = bookingSchedule(availablePackages.find(p => p.id === selectedNewPkg));
+  const upgradeSchedule = useBookingSchedule(availablePackages.find(p => p.id === selectedNewPkg));
   const handleSelectNewPackage = (pkgId: string) => {
     if (pkgId === selectedNewPkg) return;
     setSelectedNewPkg(pkgId);
     setSelectedNewDate("");
   };
 
+  const invalidUpgradeFlight = !!selectedNewDate && !upgradeSchedule.valid(selectedNewDate);
   const handleUpgradeConfirm = async () => {
-    if (!selectedNewPkg || isUpgrading) return;
+    if (!selectedNewPkg || isUpgrading || invalidUpgradeFlight) return;
     setIsUpgrading(true);
     try {
       const res = await fetch(`/api/admin/bookings/${pilgrim.id}/upgrade-package`, {
@@ -1421,7 +1422,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             <button onClick={() => setShowPackageUpgrade(false)}
               className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors">Cancel</button>
             <button onClick={handleUpgradeConfirm}
-              disabled={!selectedNewPkg || isUpgrading || selectedNewPkg === pilgrim.package?.id}
+              disabled={!selectedNewPkg || isUpgrading || invalidUpgradeFlight || selectedNewPkg === pilgrim.package?.id}
               className="flex-1 py-2.5 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-sm font-bold transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
               {isUpgrading ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</> : <><ArrowLeftRight className="w-4 h-4" /> Confirm Change</>}
             </button>

@@ -1,5 +1,5 @@
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
-import { bookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
+import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -251,7 +251,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const [departureCity, setDepartureCity] = useState("");
   const [requestedIds, setSelectedSpecialRequests] = useState<string[]>([]);
   const selectedSpecialRequests = requestedIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
-  const schedule = bookingSchedule(pkg);
+  const schedule = useBookingSchedule(pkg);
   const hasFlightSchedule = schedule.required;
   const seatsLeft = pkg && pkg.maxCapacity > 0 ? Math.max(0, pkg.maxCapacity - pkg.currentBookings) : Infinity;
   const groupTooLarge = pilgrimCount + childEntries.length > seatsLeft;

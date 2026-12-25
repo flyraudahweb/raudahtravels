@@ -23,7 +23,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { batchDetailsIssue, bookingSchedule, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, useBookingSchedule, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -279,7 +279,7 @@ export default function AgentClients() {
     setDialogOpen(true);
   }, [searchStr, packages]);
   const selectedPkg = packages.find(p => p.id === form.packageId);
-  const schedule = bookingSchedule(selectedPkg);
+  const schedule = useBookingSchedule(selectedPkg);
   const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type);
   const selectedSingleAddons = form.specialRequestAddonIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
 

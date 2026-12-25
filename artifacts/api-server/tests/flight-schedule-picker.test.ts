@@ -3,6 +3,7 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import FlightSchedulePicker from "../../raudah-travels/src/components/FlightSchedulePicker";
+import { bookingSchedule, useBookingSchedule } from "../../raudah-travels/src/lib/package-registration";
 
 const dates = [
   { id: "later", outbound: "2031-01-03", outboundRoute: "KANO-JEDDAH", airline: "January" },
@@ -18,9 +19,42 @@ beforeEach(() => {
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => root.unmount());
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+});
+
+it("removes yesterday at Nigerian midnight even if the booking stays open", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2030-12-28T22:59:59Z"));
+  function Preview() {
+    const schedule = useBookingSchedule({ type: "umrah", packageDates: dates });
+    return h(FlightSchedulePicker, { dates: schedule.available, value: "first", onChange });
+  }
+  await act(async () => root.render(h(Preview)));
+  expect(document.body.textContent).toContain("Kano → Jeddah");
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(document.body.textContent).toContain("no longer available");
+  expect(document.body.textContent).not.toContain("28 Dec");
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("rejects missing, invalid and reversed dates without turning off required selection", () => {
+  const result = bookingSchedule({ type: "umrah", packageDates: [
+    { id: "missing" }, { id: "invalid", outbound: "2031-02-29" },
+    { id: "reversed", outbound: "2031-02-10", returnDate: "2031-02-09" },
+  ] }, "2030-01-01");
+  expect(result.available).toEqual([]);
+  expect(result.valid()).toBe(false);
+});
+
+it("preselects a sole flight only when mandatory and there is no previous choice", async () => {
+  await render("", dates.slice(0, 1), true);
+  await render("expired", dates.slice(0, 1));
+  expect(onChange).not.toHaveBeenCalled();
+  await render("", dates.slice(0, 1));
+  expect(onChange.mock.calls).toEqual([["later"]]);
 });
 const render = async (value = "", flights = dates, optional = false) => {
   await act(async () => root.render(h(FlightSchedulePicker, { dates: flights, value, onChange, optional })));

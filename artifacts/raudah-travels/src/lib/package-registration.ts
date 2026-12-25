@@ -1,4 +1,5 @@
 import { type FieldCfgFn, validateRequiredFields } from "@/hooks/useFormFieldConfig";
+import { useEffect, useState } from "react";
 
 // Public settings can contain a legacy JSON string or a JSON object.
 export function childPricing(value: unknown): { childPrice?: number; infantPrice?: number } {
@@ -16,16 +17,45 @@ export function detectPilgrimType(dob?: string, today = new Date().toISOString()
   return years < 2 ? "infant" : years < 12 ? "child" : "adult";
 }
 
-type FlightDate = { id: string; outbound?: string; outboundRoute?: string | null; status?: string };
+type FlightDate = { id: string; outbound?: string; returnDate?: string | null; outboundRoute?: string | null; status?: string };
+type ScheduledPackage<T> = { type: string; packageDates?: T[] | null };
+const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
+export const departureToday = () => calendar.format(new Date());
 
-export function bookingSchedule<T extends FlightDate>(pkg?: { type: string; packageDates?: T[] | null }, today = new Date().toISOString().slice(0, 10)) {
+function validDay(day?: string | null): day is string {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const date = new Date(day);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
+export function bookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>, today = departureToday()) {
   const dates = pkg?.type === "umrah" ? pkg.packageDates ?? [] : [];
-  const available = dates.filter(d => (!d.status || d.status === "open") && (!d.outbound || d.outbound >= today));
+  const available = dates.filter(d => d.id && (d.status === undefined || d.status === "open") &&
+    validDay(d.outbound) && d.outbound >= today &&
+    (d.returnDate == null || (validDay(d.returnDate) && d.returnDate >= d.outbound)));
   const required = dates.length > 0;
   return {
     available, required,
     valid: (id?: string) => id ? available.some(date => date.id === id) : !required,
   };
+}
+
+export function useBookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>) {
+  const [today, setToday] = useState(departureToday);
+  useEffect(() => {
+    // Refresh at midnight in Nigeria (UTC+1), including tabs suspended overnight.
+    const refresh = () => setToday(departureToday());
+    const midnight = Date.parse(today + "T00:00:00+01:00") + 86_400_000;
+    const timer = window.setTimeout(refresh, Math.max(0, midnight - Date.now()));
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [today]);
+  return bookingSchedule(pkg, today);
 }
 
 export function flightOrigin(date: FlightDate) {

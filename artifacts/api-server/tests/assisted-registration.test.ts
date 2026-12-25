@@ -29,8 +29,8 @@ vi.mock("@/lib/upload", () => ({ uploadScannedImage: async (value: string) => va
 vi.mock("@/lib/package-payment", () => ({ openAgentPackagePayment: async () => false }));
 
 const schedule = [
-  { id: "a", outboundRoute: "KANO-JEDDAH" },
-  { id: "b", outboundRoute: "LAGOS - MEDINA" },
+  { id: "a", outbound: "2099-01-02", outboundRoute: "KANO-JEDDAH" },
+  { id: "b", outbound: "2099-01-03", outboundRoute: "LAGOS - MEDINA" },
 ];
 const fields = ["passportExpiry", "passportIssuingAuthority", "civility", "placeOfBirth",
   "ethnicGroup", "levelOfStudy", "underCover", "observation", "roomPreference", "occupation"];

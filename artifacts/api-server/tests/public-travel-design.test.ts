@@ -241,9 +241,9 @@ it("collects package departure and room choices once and carries them into check
   }];
   await render(h(BookingWizard));
   expect(container.querySelector("#packageDepartureCity")).toBeNull();
-  const flight = container.querySelector<HTMLButtonElement>("fieldset button")!;
+  const flight = container.querySelector("fieldset")!;
   expect(flight.textContent).toMatch(/Example Airline.*10 nights.*Departure.*10 Jan 2030.*Kano → Jeddah.*Return.*20 Jan 2030/);
-  await act(async () => flight.click());
+  expect(flight.querySelector("button")).toBeNull();
   expect(container.textContent).toContain("Selected flight");
   const room = (size: number) => container.querySelector<HTMLInputElement>(`input[type="radio"][value="${size}"]`)!;
   expect(room(4).checked).toBe(true);
@@ -322,13 +322,13 @@ it("excludes past and closed flights and keeps same-day departures selectable", 
   state.packages[0].packageDates = [
     { id: "old", outbound: "2000-01-01", outboundRoute: "PAST-JED" },
     { id: "closed", outbound: "2099-01-01", status: "closed", outboundRoute: "CLOSED-JED" },
-    { id: "today", outbound: new Date().toISOString().slice(0, 10), outboundRoute: "KANO-JED" },
+    { id: "today", outbound: new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" }).format(new Date()), outboundRoute: "KANO-JED" },
   ];
   await render(h(BookingWizard));
-  const flight = container.querySelector<HTMLButtonElement>("fieldset button")!;
+  const flight = container.querySelector("fieldset")!;
   expect(flight.textContent).toContain("Kano → JED");
   expect(container.textContent).not.toMatch(/Past →|Closed →/i);
-  await act(async () => flight.click());
+  expect(flight.querySelector("button")).toBeNull();
   expect(container.textContent).toContain("Selected flight");
 });
 

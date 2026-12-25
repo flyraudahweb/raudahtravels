@@ -18,7 +18,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { batchDetailsIssue, bookingSchedule, childCategory, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, useBookingSchedule, childCategory, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
@@ -461,7 +461,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   }, []);
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
-  const schedule = bookingSchedule(selectedPkg);
+  const schedule = useBookingSchedule(selectedPkg);
   const specialRequestAddons = useMemo(
     () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type),
     [pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type],
@@ -959,7 +959,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                               <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${pkg.type === "hajj" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700"}`}>{pkg.type}</span>
                             </div>
                             <p className="text-xs text-[#64748B]">
-                              {bookingSchedule(pkg).required ? "Choose a flight below" : "Departs " + pkg.departureDate} · {pkg.capacity - pkg.currentBookings} slots left
+                              {pkg.type === "umrah" && pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate} · {pkg.capacity - pkg.currentBookings} slots left
                             </p>
                           </div>
                           <div className="text-right shrink-0 ml-3">
