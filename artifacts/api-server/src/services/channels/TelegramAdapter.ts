@@ -142,6 +142,9 @@ export const TelegramAdapter: ChannelAdapter = {
 
   async fetchMedia({ mediaId }) {
     const { telegramBotToken: BOT_TOKEN } = await getRegistrationConfig();
+    if (!BOT_TOKEN) {
+      throw new Error("Telegram is not configured");
+    }
     const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
     const fileRes = await fetch(`${API_BASE}/getFile?file_id=${encodeURIComponent(mediaId)}`, {
       signal: AbortSignal.timeout(15000),
@@ -185,6 +188,9 @@ export const TelegramAdapter: ChannelAdapter = {
 
 async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promise<void> {
   const { telegramBotToken: BOT_TOKEN } = await getRegistrationConfig();
+  if (!BOT_TOKEN) {
+    throw new Error("Telegram is not configured");
+  }
   const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
 
   let res: Response;

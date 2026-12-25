@@ -594,11 +594,9 @@ export default function AdminAiRegistrations() {
   };
 
   useEffect(() => {
-    const parsed = parseWorkspaceParams(routeSearch || (typeof window !== "undefined" ? window.location.search : ""));
-    if (routeSearch) {
-      setWorkspaceTab(parsed.tab);
-      if (parsed.sessionId) setSelectedConversationId(parsed.sessionId);
-    }
+    const parsed = parseWorkspaceParams(routeSearch);
+    setWorkspaceTab(parsed.tab);
+    setSelectedConversationId(parsed.sessionId);
   }, [routeSearch]);
 
   const handleWorkspaceTabChange = (nextTab: "registrations" | "conversations") => {
@@ -719,6 +717,7 @@ export default function AdminAiRegistrations() {
     mutationFn: (id: string) => skipAiRegistrationJob(id, { reason: "Staff skipped failed message from the review queue" }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["ai-registration-failed-jobs"] });
+      qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
       toast({ title: "Failed message skipped; conversation can continue" });
     },
     onError: () => toast({ title: "Message could not be skipped", variant: "destructive" }),
@@ -915,8 +914,10 @@ export default function AdminAiRegistrations() {
 
   const reject = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) => rejectSubmission(id, reason),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+      qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       toast({ title: "Registration rejected" });
       closeDialog();
     },
@@ -1358,7 +1359,7 @@ export default function AdminAiRegistrations() {
             <SelectItem value="no_duplicate_detected">No duplicate</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+        <Select value={statusFilter} onValueChange={(value) => { setSpotCheckOnly(false); setStatusFilter(value); setPage(1); }}>
           <SelectTrigger className="w-48 rounded-xl border-[#DCE3F0]">
             <SelectValue placeholder="Filter by status" />
           </SelectTrigger>
@@ -2000,9 +2001,9 @@ export default function AdminAiRegistrations() {
                         onClick={() => {
                           const subForPay: AiSubmission = {
                             ...detail.submission,
-                            channel: detail.session.channel as "whatsapp" | "telegram",
-                            displayName: detail.session.displayName,
-                            phone: detail.session.phone,
+                            channel: (detail.session?.channel as "whatsapp" | "telegram" | undefined) ?? detail.submission.channel,
+                            displayName: detail.session?.displayName,
+                            phone: detail.session?.phone,
                             booking: detail.booking,
                             activePaymentLink: detail.activePaymentLink,
                             walletApproval: detailWalletApproval,
@@ -2120,7 +2121,7 @@ export default function AdminAiRegistrations() {
                               entry.type === "handoff"
                                 ? `Handoff → ${DEPT_LABELS[entry.targetDepartment || ""] || entry.targetDepartment || "Dept"}`
                                 : entry.type === "visa"
-                                  ? `Visa: ${entry.status || "updated"}`
+                                  ? `Visa: ${(entry.status || "updated").replace(/_/g, " ")}`
                                   : entry.type === "passport"
                                     ? `Passport: ${(entry.status || "updated").replace(/_/g, " ")}`
                                     : "Dept Note";
@@ -2612,7 +2613,7 @@ export default function AdminAiRegistrations() {
                         </span>
                       </div>
                       <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
-                        Sends the full-amount Paystack link right into {detail.session.channel === "whatsapp" ? "WhatsApp" : "Telegram"}.
+                        Sends the full-amount Paystack link right into {detail.session?.channel === "whatsapp" ? "WhatsApp" : "Telegram"}.
                       </p>
                     </button>
 

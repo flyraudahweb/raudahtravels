@@ -363,14 +363,35 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     }
 
     const authHeader = `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`;
-    const res = await fetch(parsed.toString(), {
-      headers: { Authorization: authHeader },
-      signal: AbortSignal.timeout(15000),
-      redirect: "manual",
-    });
+    const maxHops = 3;
+    let currentUrl = parsed.toString();
+    let res: Response | undefined;
 
-    if (TWILIO_REDIRECT_STATUSES.has(res.status)) {
+    for (let hop = 0; hop <= maxHops; hop++) {
+      // Forward Twilio Basic credentials on hop 0 only; never send credentials on CDN/S3 hops.
+      res = await fetch(
+        currentUrl,
+        hop === 0
+          ? {
+              headers: { Authorization: authHeader },
+              signal: AbortSignal.timeout(15000),
+              redirect: "manual",
+            }
+          : {
+              signal: AbortSignal.timeout(15000),
+              redirect: "manual",
+            },
+      );
+
+      if (!TWILIO_REDIRECT_STATUSES.has(res.status)) {
+        break;
+      }
+
       await res.body?.cancel().catch(() => undefined);
+      if (hop === maxHops) {
+        throw new Error("Too many Twilio media redirects");
+      }
+
       const location = res.headers.get("location");
       if (!location || !location.startsWith("https://")) {
         throw new Error("Disallowed Twilio media redirect");
@@ -384,20 +405,11 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
       if (!isAllowedTwilioRedirectUrl(redirectUrl)) {
         throw new Error("Disallowed Twilio media redirect host");
       }
-
-      // Fetch signed CDN/S3 media URL without forwarding Twilio Basic credentials.
-      const finalRes = await fetch(redirectUrl.toString(), {
-        signal: AbortSignal.timeout(15000),
-        redirect: "error",
-      });
-      if (!finalRes.ok) {
-        throw new Error(`Twilio media download failed: HTTP ${finalRes.status}`);
-      }
-      return downloadImage(finalRes);
+      currentUrl = redirectUrl.toString();
     }
 
-    if (!res.ok) {
-      throw new Error(`Twilio media download failed: HTTP ${res.status}`);
+    if (!res || !res.ok) {
+      throw new Error(`Twilio media download failed: HTTP ${res?.status ?? 0}`);
     }
     return downloadImage(res);
   },

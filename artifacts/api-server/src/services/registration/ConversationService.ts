@@ -51,6 +51,17 @@ export async function getOrCreateSession(
   startNextPilgrim = false,
 ): Promise<AiRegistrationSession> {
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${channel}:${channelUserId}`}, 0))`);
+  if (!startNextPilgrim) {
+    const activeTakeover = await db.query.aiRegistrationSessionsTable.findFirst({
+      where: and(
+        eq(aiRegistrationSessionsTable.channel, channel),
+        eq(aiRegistrationSessionsTable.channelUserId, channelUserId),
+        eq(aiRegistrationSessionsTable.humanTakeover, true),
+      ),
+      orderBy: desc(aiRegistrationSessionsTable.createdAt),
+    });
+    if (activeTakeover) return activeTakeover;
+  }
   const previous = await db.query.aiRegistrationSessionsTable.findFirst({
     where: and(eq(aiRegistrationSessionsTable.channel, channel), eq(aiRegistrationSessionsTable.channelUserId, channelUserId)),
     orderBy: desc(aiRegistrationSessionsTable.createdAt),
@@ -344,6 +355,7 @@ export async function clearSessionAssistance(
   const patch: Record<string, unknown> = {
     needsAssistance: false,
     assistanceReason: null,
+    assistanceRequestedAt: null,
     updatedAt: now,
   };
   if (options?.resumeBot) {

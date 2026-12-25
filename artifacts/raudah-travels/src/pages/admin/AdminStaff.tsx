@@ -138,39 +138,61 @@ function StaffDialog({ open, onClose, member, onSaved }: StaffDialogProps) {
       setIsSaving(true);
       try {
         // Update permissions
-        const access = await fetch(`/api/admin/staff/${member.id}/permissions`, {
+        const accessRes = await fetch(`/api/admin/staff/${member.id}/permissions`, {
           method: "PUT",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ permissions: Array.from(form.permissions) }),
         });
-        if (!access.ok) throw new Error("Could not update page permissions");
+        if (!accessRes.ok) {
+          const err = await accessRes.json().catch(() => ({}));
+          throw new Error(err?.error || "Could not update page permissions");
+        }
         // Update specialties
-        await fetch(`/api/admin/staff/${member.id}/specialties`, {
+        const specRes = await fetch(`/api/admin/staff/${member.id}/specialties`, {
           method: "PUT",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ specialties: Array.from(form.specialties) }),
         });
+        if (!specRes.ok) {
+          const err = await specRes.json().catch(() => ({}));
+          throw new Error(err?.error || "Could not update support specialties");
+        }
         // Update role if changed
         if (form.role !== member.role) {
-          await fetch(`/api/admin/staff/${member.id}/role`, {
+          const roleRes = await fetch(`/api/admin/staff/${member.id}/role`, {
             method: "PUT",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ role: form.role }),
           });
+          if (!roleRes.ok) {
+            const err = await roleRes.json().catch(() => ({}));
+            throw new Error(err?.error || "Could not update staff role");
+          }
         }
         // Update fullName/email if changed (e.g. when user was promoted and data was missing)
         if (form.fullName.trim() !== member.fullName || form.email.trim() !== member.email) {
-          await fetch(`/api/admin/staff/${member.id}/profile`, {
+          const profileRes = await fetch(`/api/admin/staff/${member.id}/profile`, {
             method: "PUT",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ fullName: form.fullName.trim(), email: form.email.trim() }),
           });
+          if (!profileRes.ok) {
+            const err = await profileRes.json().catch(() => ({}));
+            throw new Error(err?.error || "Could not update staff profile");
+          }
         }
         toast({ title: "Staff member updated" });
         onSaved();
         onClose();
-      } catch {
-        toast({ title: "Failed to update staff member", variant: "destructive" });
+      } catch (err) {
+        toast({
+          title: err instanceof Error ? err.message : "Failed to update staff member",
+          variant: "destructive",
+        });
       } finally {
         setIsSaving(false);
       }
@@ -640,13 +662,15 @@ export default function AdminStaff() {
         </div>
       )}
 
-      <StaffDialog
-        key={editMember?.id || "new"}
-        open={inviteOpen || !!editMember}
-        onClose={() => { setInviteOpen(false); setEditMember(null); }}
-        member={editMember}
-        onSaved={refresh}
-      />
+      {(inviteOpen || !!editMember) && (
+        <StaffDialog
+          key={editMember?.id || "new"}
+          open={true}
+          onClose={() => { setInviteOpen(false); setEditMember(null); }}
+          member={editMember}
+          onSaved={refresh}
+        />
+      )}
 
       <DeleteDialog
         member={deleteMember}

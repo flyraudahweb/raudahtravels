@@ -296,10 +296,11 @@ async function fetchConversations(params: {
 async function fetchConversationDetail(
   sessionId: string,
   markRead: boolean,
+  signal?: AbortSignal,
 ): Promise<ConversationDetailResponse> {
   const res = await fetch(
     `/api/admin/ai-registrations/conversations/${encodeURIComponent(sessionId)}?includeHistory=true&markRead=${markRead ? "true" : "false"}`,
-    { credentials: "include" },
+    { credentials: "include", signal },
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Could not load conversation transcript");
@@ -362,20 +363,49 @@ export default function ChannelConversationsInbox({
   const debouncedSearch = useDebouncedValue(search, 300);
 
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId);
-  const [replyText, setReplyText] = useState("");
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [pauseBotOnReply, setPauseBotOnReply] = useState(true);
+
+  const replyText = selectedSessionId ? draftsBySession[selectedSessionId] ?? "" : "";
+  const setReplyText = (value: string) => {
+    if (!selectedSessionId) return;
+    setDraftsBySession((prev) => {
+      if (value === "") {
+        if (!(selectedSessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[selectedSessionId];
+        return next;
+      }
+      return { ...prev, [selectedSessionId]: value };
+    });
+  };
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
   const lastAutoScrollSessionRef = useRef<string | null>(null);
-  const lastMessageCountRef = useRef<number>(0);
+  const lastMessageIdRef = useRef<string | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
   const lastMarkedReadSessionRef = useRef<string | null>(null);
   const selectedUnreadCountRef = useRef<number>(0);
+  const selectedFromListRef = useRef<boolean>(false);
+  const detailUnreadCountRef = useRef<number>(0);
+  const lastSeenInboundMsgRef = useRef<{ sessionId: string | null; messageId: string | null }>({
+    sessionId: null,
+    messageId: null,
+  });
 
-  // Sync external session selection (e.g. URL ?session=... notification deep link)
+  // Sync external session selection (e.g. URL ?session=... notification deep link or clearing selection)
   useEffect(() => {
-    if (initialSessionId && initialSessionId !== selectedSessionId) {
-      setSelectedSessionId(initialSessionId);
+    const nextSessionId = initialSessionId ?? null;
+    if (nextSessionId !== selectedSessionIdRef.current) {
+      if (!nextSessionId) {
+        lastMarkedReadSessionRef.current = null;
+        selectedUnreadCountRef.current = 0;
+        detailUnreadCountRef.current = 0;
+      }
+      setSelectedSessionId(nextSessionId);
     }
   }, [initialSessionId]);
 
@@ -383,6 +413,7 @@ export default function ChannelConversationsInbox({
     if (!id) {
       lastMarkedReadSessionRef.current = null;
       selectedUnreadCountRef.current = 0;
+      detailUnreadCountRef.current = 0;
     }
     setSelectedSessionId(id);
     onSelectSession?.(id);
@@ -408,25 +439,67 @@ export default function ChannelConversationsInbox({
     () => conversations.find((c) => c.sessionId === selectedSessionId) ?? null,
     [conversations, selectedSessionId],
   );
+  selectedFromListRef.current = Boolean(selectedFromList);
   selectedUnreadCountRef.current = selectedFromList?.unreadCount ?? 0;
 
   const detailQuery = useQuery({
     queryKey: ["channel-conversation-detail", selectedSessionId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sessionId = selectedSessionId!;
       const shouldMarkRead =
         lastMarkedReadSessionRef.current !== sessionId ||
-        selectedUnreadCountRef.current > 0;
-      const result = await fetchConversationDetail(sessionId, shouldMarkRead);
-      if (shouldMarkRead) {
-        lastMarkedReadSessionRef.current = sessionId;
-        selectedUnreadCountRef.current = 0;
+        selectedUnreadCountRef.current > 0 ||
+        (!selectedFromListRef.current && detailUnreadCountRef.current > 0);
+      let result = await fetchConversationDetail(sessionId, shouldMarkRead, signal);
+
+      const getLatestInboundId = (msgs: ConversationMessage[]) => {
+        for (let i = msgs.length - 1; i >= 0; i -= 1) {
+          if (msgs[i].direction === "inbound") return msgs[i].id;
+        }
+        return null;
+      };
+
+      const latestInboundId = getLatestInboundId(result.messages ?? []);
+      const hasNewInboundWhileActive =
+        Boolean(latestInboundId) &&
+        lastSeenInboundMsgRef.current.sessionId === sessionId &&
+        lastSeenInboundMsgRef.current.messageId !== latestInboundId;
+      const hasUnreadOnDetail = (result.conversation?.unreadCount ?? 0) > 0;
+
+      let markedReadSucceeded = shouldMarkRead;
+      if (
+        !shouldMarkRead &&
+        !selectedFromListRef.current &&
+        selectedSessionIdRef.current === sessionId &&
+        (hasUnreadOnDetail || hasNewInboundWhileActive)
+      ) {
+        result = await fetchConversationDetail(sessionId, true, signal);
+        markedReadSucceeded = true;
+      }
+
+      const finalInboundId = getLatestInboundId(result.messages ?? []) ?? latestInboundId;
+      if (selectedSessionIdRef.current === sessionId) {
+        lastSeenInboundMsgRef.current = { sessionId, messageId: finalInboundId };
+      }
+
+      if (markedReadSucceeded) {
+        if (selectedSessionIdRef.current === sessionId) {
+          lastMarkedReadSessionRef.current = sessionId;
+          selectedUnreadCountRef.current = 0;
+          detailUnreadCountRef.current = 0;
+        }
+        qc.invalidateQueries({ queryKey: ["channel-conversations"] });
       }
       return result;
     },
     enabled: Boolean(selectedSessionId),
     refetchInterval: 5000,
   });
+
+  detailUnreadCountRef.current =
+    !selectedFromList && detailQuery.data?.conversation?.sessionId === selectedSessionId
+      ? detailQuery.data.conversation.unreadCount ?? 0
+      : 0;
 
   const activeConversation = detailQuery.data?.conversation ?? selectedFromList;
   const messages = detailQuery.data?.messages ?? [];
@@ -436,27 +509,45 @@ export default function ChannelConversationsInbox({
   const whatsappWindowOpen =
     detailQuery.data?.whatsappWindowOpen ?? activeConversation?.whatsappWindowOpen ?? true;
 
+  const handleTranscriptScroll = () => {
+    const container = transcriptContainerRef.current;
+    if (!container) return;
+    isNearBottomRef.current =
+      container.scrollHeight - container.scrollTop - container.clientHeight < 140;
+  };
+
+  const loadedSessionId = detailQuery.data?.conversation?.sessionId ?? null;
+  const latestMessageId = messages.length > 0 ? messages[messages.length - 1]?.id ?? null : null;
+
   // Auto-scroll transcript to bottom when changing threads or receiving new messages while near bottom
   useEffect(() => {
-    if (!selectedSessionId) return;
-    const isNewSession = lastAutoScrollSessionRef.current !== selectedSessionId;
-    const hasNewMessages = messages.length > lastMessageCountRef.current;
-    const container = transcriptContainerRef.current;
-    const isNearBottom = container
-      ? container.scrollHeight - container.scrollTop - container.clientHeight < 140
-      : true;
+    if (!selectedSessionId) {
+      lastAutoScrollSessionRef.current = null;
+      lastMessageIdRef.current = null;
+      isNearBottomRef.current = true;
+      return;
+    }
+    if (loadedSessionId !== selectedSessionId) {
+      isNearBottomRef.current = true;
+      return;
+    }
 
-    if (isNewSession || (hasNewMessages && isNearBottom)) {
+    const isNewSession = lastAutoScrollSessionRef.current !== selectedSessionId;
+    const hasNewMessage = Boolean(latestMessageId) && latestMessageId !== lastMessageIdRef.current;
+
+    if (isNewSession || (hasNewMessage && isNearBottomRef.current)) {
       messagesEndRef.current?.scrollIntoView({ behavior: isNewSession ? "auto" : "smooth" });
+      isNearBottomRef.current = true;
     }
     lastAutoScrollSessionRef.current = selectedSessionId;
-    lastMessageCountRef.current = messages.length;
-  }, [selectedSessionId, messages.length]);
+    lastMessageIdRef.current = latestMessageId;
+  }, [selectedSessionId, loadedSessionId, latestMessageId]);
 
-  const invalidateAll = () => {
+  const invalidateAll = (targetSessionId?: string | null) => {
+    const sessionToInvalidate = targetSessionId ?? selectedSessionIdRef.current;
     qc.invalidateQueries({ queryKey: ["channel-conversations"] });
-    if (selectedSessionId) {
-      qc.invalidateQueries({ queryKey: ["channel-conversation-detail", selectedSessionId] });
+    if (sessionToInvalidate) {
+      qc.invalidateQueries({ queryKey: ["channel-conversation-detail", sessionToInvalidate] });
     }
     qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
     qc.invalidateQueries({ queryKey: ["ai-registration-failed-jobs"] });
@@ -465,12 +556,17 @@ export default function ChannelConversationsInbox({
   const replyMutation = useMutation({
     mutationFn: (vars: { sessionId: string; text: string; pauseBot: boolean }) =>
       sendStaffReply(vars.sessionId, { text: vars.text, pauseBot: vars.pauseBot }),
-    onSuccess: () => {
-      setReplyText("");
-      invalidateAll();
+    onSuccess: (_data, vars) => {
+      setDraftsBySession((prev) => {
+        if (prev[vars.sessionId]?.trim() !== vars.text.trim()) return prev;
+        const next = { ...prev };
+        delete next[vars.sessionId];
+        return next;
+      });
+      invalidateAll(vars.sessionId);
       toast({
         title: "Reply sent",
-        description: pauseBotOnReply
+        description: vars.pauseBot
           ? "Delivered to the user and automated bot is paused for human handoff."
           : "Delivered to the user.",
       });
@@ -495,7 +591,7 @@ export default function ChannelConversationsInbox({
       successMessage: string;
     }) => patchConversationAssistance(vars.sessionId, vars.payload),
     onSuccess: (_data, vars) => {
-      invalidateAll();
+      invalidateAll(vars.sessionId);
       toast({ title: vars.successMessage });
     },
     onError: (e: any) => {
@@ -508,9 +604,9 @@ export default function ChannelConversationsInbox({
   });
 
   const retryJobMutation = useMutation({
-    mutationFn: (jobId: string) => retryAiRegistrationJob(jobId),
-    onSuccess: () => {
-      invalidateAll();
+    mutationFn: (vars: { jobId: string; sessionId: string }) => retryAiRegistrationJob(vars.jobId),
+    onSuccess: (_data, vars) => {
+      invalidateAll(vars.sessionId);
       toast({ title: "Delivery queued for retry" });
     },
     onError: () => {
@@ -519,12 +615,12 @@ export default function ChannelConversationsInbox({
   });
 
   const skipJobMutation = useMutation({
-    mutationFn: (jobId: string) =>
-      skipAiRegistrationJob(jobId, {
+    mutationFn: (vars: { jobId: string; sessionId: string }) =>
+      skipAiRegistrationJob(vars.jobId, {
         reason: "Staff skipped failed message from Live Conversations Inbox",
       }),
-    onSuccess: () => {
-      invalidateAll();
+    onSuccess: (_data, vars) => {
+      invalidateAll(vars.sessionId);
       toast({ title: "Failed message skipped" });
     },
     onError: () => {
@@ -565,7 +661,7 @@ export default function ChannelConversationsInbox({
 
   return (
     <div
-      className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.05)] overflow-hidden flex flex-col lg:flex-row min-h-[620px] lg:h-[calc(100vh-230px)] lg:max-h-[820px]"
+      className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.05)] overflow-hidden flex flex-col lg:flex-row h-[calc(100dvh-210px)] min-h-[520px] max-h-[820px] lg:h-[calc(100vh-230px)]"
       data-testid="channel-conversations-inbox"
     >
       {/* ── Left Pane: Filter + Conversation List ── */}
@@ -809,9 +905,22 @@ export default function ChannelConversationsInbox({
             </p>
           </div>
         ) : detailQuery.isLoading && !activeConversation ? (
-          <div className="flex-1 flex items-center justify-center p-10 text-sm text-[#64748B] gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-[#2D3199]" />
-            Loading conversation…
+          <div className="flex-1 flex flex-col">
+            <div className="lg:hidden px-4 py-3 bg-white border-b border-[#E2E8F0] flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => selectConversation(null)}
+                aria-label="Back to conversations"
+                className="w-8 h-8 rounded-xl border border-[#DCE3F0] flex items-center justify-center text-[#475569] hover:bg-[#F8FAFF] shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-bold text-[#475569]">Back to conversations</span>
+            </div>
+            <div className="flex-1 flex items-center justify-center p-10 text-sm text-[#64748B] gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-[#2D3199]" />
+              Loading conversation…
+            </div>
           </div>
         ) : detailQuery.isError && !activeConversation ? (
           <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-3">
@@ -875,14 +984,19 @@ export default function ChannelConversationsInbox({
                       {formatStepLabel(activeConversation.currentStep)}
                     </span>
                   </div>
-                  {getConversationSubtitle(activeConversation) && (
-                    <p className="text-[11px] text-[#64748B] mt-0.5 truncate">
-                      {getConversationSubtitle(activeConversation)}
-                      {activeConversation.assignedStaffName
-                        ? ` · Assigned to ${activeConversation.assignedStaffName}`
-                        : ""}
-                    </p>
-                  )}
+                  {(() => {
+                    const headerMeta = [
+                      getConversationSubtitle(activeConversation),
+                      activeConversation.assignedStaffName
+                        ? `Assigned to ${activeConversation.assignedStaffName}`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return headerMeta ? (
+                      <p className="text-[11px] text-[#64748B] mt-0.5 truncate">{headerMeta}</p>
+                    ) : null;
+                  })()}
                 </div>
               </div>
 
@@ -1024,7 +1138,12 @@ export default function ChannelConversationsInbox({
                               size="sm"
                               variant="outline"
                               disabled={retryJobMutation.isPending}
-                              onClick={() => retryJobMutation.mutate(job.id)}
+                              onClick={() =>
+                                retryJobMutation.mutate({
+                                  jobId: job.id,
+                                  sessionId: activeConversation.sessionId,
+                                })
+                              }
                               className="h-7 rounded-lg text-[11px] px-2.5"
                             >
                               Retry
@@ -1034,7 +1153,12 @@ export default function ChannelConversationsInbox({
                               size="sm"
                               variant="outline"
                               disabled={skipJobMutation.isPending}
-                              onClick={() => skipJobMutation.mutate(job.id)}
+                              onClick={() =>
+                                skipJobMutation.mutate({
+                                  jobId: job.id,
+                                  sessionId: activeConversation.sessionId,
+                                })
+                              }
                               className="h-7 rounded-lg text-[11px] px-2.5"
                             >
                               Skip
@@ -1051,9 +1175,15 @@ export default function ChannelConversationsInbox({
             {/* Scrollable Chat Transcript */}
             <div
               ref={transcriptContainerRef}
+              onScroll={handleTranscriptScroll}
               className="flex-1 overflow-y-auto px-4 py-4 space-y-3"
             >
-              {messages.length === 0 ? (
+              {detailQuery.isLoading && messages.length === 0 ? (
+                <div className="h-full flex items-center justify-center gap-2 py-12 text-xs font-medium text-[#64748B]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#2D3199]" />
+                  <span>Loading messages…</span>
+                </div>
+              ) : messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center py-12">
                   <MessageCircle className="w-8 h-8 text-[#CBD5E1] mb-2" />
                   <p className="text-xs font-bold text-[#64748B]">No messages in this conversation yet</p>
@@ -1071,6 +1201,10 @@ export default function ChannelConversationsInbox({
                     msg.type === "image" ||
                     msg.type === "document" ||
                     Boolean(msg.body?.includes("[Passport photo uploaded]"));
+                  const canOpenMedia = Boolean(msg.mediaR2Key && msg.sessionId);
+                  const mediaUrl = canOpenMedia
+                    ? `/api/admin/ai-registrations/conversations/${encodeURIComponent(msg.sessionId)}/messages/${encodeURIComponent(msg.id)}/media`
+                    : null;
                   const staffName =
                     typeof msg.metadata?.staffName === "string" && msg.metadata.staffName.trim()
                       ? msg.metadata.staffName.trim()
@@ -1085,14 +1219,44 @@ export default function ChannelConversationsInbox({
                             <span>{getConversationTitle(activeConversation)}</span>
                           </div>
                           {hasMedia && (
-                            <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#EEF0FF] border border-[#C7CCF5] px-2.5 py-1 text-[11px] font-semibold text-[#2D3199]">
-                              <FileImage className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {msg.type === "document"
-                                  ? "Document uploaded"
-                                  : "Passport photo uploaded"}
-                              </span>
-                            </div>
+                            mediaUrl ? (
+                              <a
+                                href={mediaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="group block space-y-1.5"
+                              >
+                                <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#EEF0FF] border border-[#C7CCF5] px-2.5 py-1 text-[11px] font-semibold text-[#2D3199] group-hover:bg-[#E0E4FF] transition-colors">
+                                  <FileImage className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {msg.type === "document"
+                                      ? "View uploaded document"
+                                      : "View passport photo"}
+                                  </span>
+                                  <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                                </div>
+                                {(msg.type === "image" || msg.mediaMimeType?.startsWith("image/")) && (
+                                  <img
+                                    src={mediaUrl}
+                                    alt={msg.type === "document" ? "Uploaded document" : "Uploaded passport photo"}
+                                    loading="lazy"
+                                    onError={(e) => {
+                                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                                    }}
+                                    className="block max-h-48 max-w-full rounded-lg border border-[#DCE3F0] object-contain bg-[#F8FAFF]"
+                                  />
+                                )}
+                              </a>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#EEF0FF] border border-[#C7CCF5] px-2.5 py-1 text-[11px] font-semibold text-[#2D3199]">
+                                <FileImage className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {msg.type === "document"
+                                    ? "Document uploaded"
+                                    : "Passport photo uploaded"}
+                                </span>
+                              </div>
+                            )
                           )}
                           {msg.body && msg.body !== "[Passport photo uploaded]" && (
                             <p className="text-xs text-[#0F172A] whitespace-pre-wrap break-words leading-relaxed">
@@ -1178,7 +1342,12 @@ export default function ChannelConversationsInbox({
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
                       e.preventDefault();
                       handleSendReply();
                     }

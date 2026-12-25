@@ -97,7 +97,12 @@ export default function AdminSettings() {
   const qc = useQueryClient();
   const [saved, setSaved] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({ queryKey: ["admin-settings"], queryFn: fetchSettings });
+  const { data, isLoading } = useQuery({
+    queryKey: ["admin-settings"],
+    queryFn: fetchSettings,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  });
   const { data: configData } = useQuery({ queryKey: ["app-config"], queryFn: fetchConfig, staleTime: 30000 });
   const settings = data?.settings || {};
 
@@ -171,7 +176,6 @@ export default function AdminSettings() {
     if (settings.landing_stats) setLandingStats(settings.landing_stats as any);
     if (settings.about_stats) setAboutStats(settings.about_stats as any);
     if (settings.leadership_team) setLeadershipTeam(settings.leadership_team as any);
-    if (settings.resend_api_key_set) setResendApiKey(settings.resend_api_key as string ?? "");
     if (settings.resend_from_email) setResendFromEmail(settings.resend_from_email as string);
     if (settings.email_provider) setEmailProvider(settings.email_provider as "smtp" | "resend");
     if (settings.smtp_host) setSmtp(s => ({ ...s, host: settings.smtp_host as string }));
@@ -1258,7 +1262,7 @@ export default function AdminSettings() {
                   type={showResendKey ? "text" : "password"}
                   value={resendApiKey}
                   onChange={e => setResendApiKey(e.target.value)}
-                  placeholder="re_••••••••••••••••••••••••"
+                  placeholder={settings.resend_api_key_set ? "Saved — enter only to replace" : "re_••••••••••••••••••••••••"}
                   className="rounded-xl pr-10 font-mono text-sm"
                 />
                 <button type="button" onClick={() => setShowResendKey(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#2D3199]">
@@ -1283,16 +1287,20 @@ export default function AdminSettings() {
             </div>
 
             <Button
-              disabled={save.isPending || !resendApiKey}
+              disabled={save.isPending || (!resendApiKey && !settings.resend_api_key_set)}
               className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2"
               onClick={() => {
                 save.mutate({ key: "email_provider", value: "resend" });
-                save.mutate({ key: "resend_api_key", value: resendApiKey });
+                if (resendApiKey && !resendApiKey.includes("••")) {
+                  save.mutate({ key: "resend_api_key", value: resendApiKey }, {
+                    onSuccess: () => setResendApiKey(""),
+                  });
+                }
                 if (resendFromEmail) save.mutate({ key: "resend_from_email", value: resendFromEmail });
               }}
             >
-              {saved === "resend_api_key" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-              {saved === "resend_api_key" ? "Saved!" : "Save Resend Settings"}
+              {saved === "resend_api_key" || saved === "email_provider" || saved === "resend_from_email" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+              {saved === "resend_api_key" || saved === "email_provider" || saved === "resend_from_email" ? "Saved!" : "Save Resend Settings"}
             </Button>
 
             <div className="border-t border-[#E2E8F0] pt-4 space-y-3">

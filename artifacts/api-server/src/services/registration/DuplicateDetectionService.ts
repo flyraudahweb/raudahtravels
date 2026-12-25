@@ -23,6 +23,7 @@ export interface DuplicateCandidate {
   passportNumber?: string | null;
   passportImageHash?: string | null;
   excludeSessionId?: string;
+  excludeBatchId?: string;
   phone?: string | null;
   email?: string | null;
   fullName?: string | null;
@@ -130,10 +131,11 @@ export async function detectDuplicate(
   /* ── Tier: possible_duplicate — same phone, different passport ── */
   if (phone) {
     const phoneMatches = await db
-      .select({ id: bookingsTable.id, fullName: bookingsTable.fullName, passportNumber: bookingsTable.passportNumber, phone: bookingsTable.phone })
+      .select({ id: bookingsTable.id, fullName: bookingsTable.fullName, passportNumber: bookingsTable.passportNumber, phone: bookingsTable.phone, batchId: bookingsTable.batchId })
       .from(bookingsTable)
       .where(sql`RIGHT(REGEXP_REPLACE(${bookingsTable.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`);
     for (const m of phoneMatches) {
+      if (candidate.excludeBatchId && m.batchId === candidate.excludeBatchId) continue;
       const existingPassport = normalizePassport(m.passportNumber);
       if (!passport || !existingPassport || existingPassport !== passport) {
         possible.push({ source: "booking", id: m.id, reason: "same_phone_different_passport", fullName: m.fullName });

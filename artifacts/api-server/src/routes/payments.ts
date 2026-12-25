@@ -10,6 +10,7 @@ import {
   agentsTable,
   agentWalletsTable,
   walletTransactionsTable,
+  walletApprovalsTable,
   aiRegistrationSessionsTable,
 } from "@workspace/db";
 import {
@@ -21,6 +22,7 @@ import {
   approveWalletBooking,
   chargeApprovedWalletBooking,
   listWalletApprovalsForActor,
+  requestedWallet,
   revokeWalletBooking,
 } from "../services/payments/walletApprovals";
 import {
@@ -1291,36 +1293,66 @@ router.post("/payments/paystack/webhook", async (req, res) => {
 // ── Public Paystack return page for Telegram / WhatsApp channel checkouts ────
 router.get("/payments/paystack/channel-return", async (req, res) => {
   const ref = String(req.query.reference || req.query.trxref || "").trim();
-  let confirmed = false;
+  type ChannelReturnOutcome = "confirmed" | "reconciliation" | "failed" | "pending";
+  let outcome: ChannelReturnOutcome = "pending";
   let bookingRef = "";
   let paidDisplay = "";
   let aiSessionId: string | null = null;
+  const needsReconciliation = (
+    bookingStatus: string | null,
+    bookingArchived: boolean,
+    paymentArchived: boolean,
+  ) => bookingStatus === "cancelled" || bookingArchived || paymentArchived;
   if (isPaystackReference(ref)) {
     try {
       const payment = await registeredOnlinePayment(ref);
       if (payment) {
+        let bookingStatus: string | null = null;
+        let bookingArchived = false;
         if (payment.bookingId) {
           const existingBooking = await db.query.bookingsTable.findFirst({
             where: eq(bookingsTable.id, payment.bookingId),
-            columns: { reference: true, aiSessionId: true },
+            columns: { reference: true, aiSessionId: true, status: true, isArchived: true },
           });
           bookingRef = existingBooking?.reference || "";
           aiSessionId = existingBooking?.aiSessionId || null;
+          bookingStatus = existingBooking?.status ?? null;
+          bookingArchived = Boolean(existingBooking?.isArchived);
         }
         if (payment.status === "verified") {
-          confirmed = true;
           paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
+          outcome = needsReconciliation(bookingStatus, bookingArchived, Boolean(payment.isArchived))
+            ? "reconciliation"
+            : "confirmed";
         } else {
           const { secretKey } = await getPaystackKeys();
           const verificationKey = packageVerificationKey(payment, secretKey);
           const mode = paymentMode(verificationKey);
           const gateway = await canonicalOnlinePayment(payment.reference!, verificationKey);
-          const result = await settleOnlinePayment(payment, gateway, mode);
-          notifyOnlinePayment(result, payment.reference!);
-          confirmed = result.payment.status === "verified";
-          bookingRef = result.booking?.reference || bookingRef;
-          aiSessionId = result.booking?.aiSessionId || aiSessionId;
-          paidDisplay = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
+          if (
+            gateway.status === "failed" ||
+            gateway.status === "abandoned" ||
+            gateway.status === "reversed"
+          ) {
+            outcome = "failed";
+          } else if (gateway.status === "success") {
+            const result = await settleOnlinePayment(payment, gateway, mode);
+            notifyOnlinePayment(result, payment.reference!);
+            bookingRef = result.booking?.reference || bookingRef;
+            aiSessionId = result.booking?.aiSessionId || aiSessionId;
+            bookingStatus = result.booking?.status ?? bookingStatus;
+            bookingArchived = result.booking ? Boolean(result.booking.isArchived) : bookingArchived;
+            paidDisplay = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
+            if (result.payment.status === "verified") {
+              outcome = needsReconciliation(
+                bookingStatus,
+                bookingArchived,
+                Boolean(result.payment.isArchived),
+              )
+                ? "reconciliation"
+                : "confirmed";
+            }
+          }
         }
       }
     } catch {
@@ -1370,10 +1402,71 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
   const safeRef = ref.replace(/[<>&"']/g, "");
   const safeBookingRef = bookingRef.replace(/[<>&"']/g, "");
   const safePaid = paidDisplay.replace(/[<>&"']/g, "");
-  const title = confirmed ? "Payment Confirmed" : "Payment Received";
-  const subtitle = confirmed
-    ? `Your full payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been verified! Your official receipt has been sent straight to your chat.`
-    : "Thank you! We are confirming your payment with Paystack and will send your official receipt directly to your chat shortly.";
+  const viewByOutcome: Record<
+    ChannelReturnOutcome,
+    {
+      title: string;
+      subtitle: string;
+      icon: string;
+      iconBg: string;
+      iconColor: string;
+      iconBorder: string;
+      statusLabel: string;
+      statusClass: string;
+      amountLabel: string;
+      amountClass: string;
+    }
+  > = {
+    confirmed: {
+      title: "Payment Confirmed",
+      subtitle: `Your full payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been verified! Your official receipt has been sent straight to your chat.`,
+      icon: "✓",
+      iconBg: "#ECFDF5",
+      iconColor: "#059669",
+      iconBorder: "#A7F3D0",
+      statusLabel: "Confirmed & Paid",
+      statusClass: "val-ok",
+      amountLabel: "Amount Paid",
+      amountClass: "val-ok",
+    },
+    reconciliation: {
+      title: "Payment Recorded — Reconciliation Needed",
+      subtitle: `Your payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} was recorded, but this booking or payment record requires review by our team before it can be confirmed. We have alerted support and will follow up in your chat.`,
+      icon: "!",
+      iconBg: "#FFFBEB",
+      iconColor: "#D97706",
+      iconBorder: "#FDE68A",
+      statusLabel: "Reconciliation Needed",
+      statusClass: "val-warn",
+      amountLabel: "Amount Recorded",
+      amountClass: "val-warn",
+    },
+    failed: {
+      title: "Payment Not Completed",
+      subtitle: `Your Paystack checkout${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} was not completed or could not be processed. No charge was applied to your booking. Please return to your chat to try again.`,
+      icon: "✕",
+      iconBg: "#FEF2F2",
+      iconColor: "#DC2626",
+      iconBorder: "#FECACA",
+      statusLabel: "Not Completed",
+      statusClass: "val-err",
+      amountLabel: "Amount",
+      amountClass: "",
+    },
+    pending: {
+      title: "Payment Received",
+      subtitle: "Thank you! We are confirming your payment with Paystack and will send your official receipt directly to your chat shortly.",
+      icon: "⏳",
+      iconBg: "#EFF6FF",
+      iconColor: "#2D3199",
+      iconBorder: "#BFDBFE",
+      statusLabel: "Verifying with Paystack",
+      statusClass: "",
+      amountLabel: "Amount",
+      amountClass: "",
+    },
+  };
+  const view = viewByOutcome[outcome];
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader(
     "Content-Security-Policy",
@@ -1384,13 +1477,13 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${title} — Raudah Travels</title>
+  <title>${view.title} — Raudah Travels</title>
   <style>
     *{box-sizing:border-box;}
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#F5F7FF 0%,#EEF2FF 100%);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0F172A;padding:20px;}
     .card{max-width:440px;width:100%;background:#fff;border:1px solid #DCE3F0;border-radius:24px;padding:32px 26px;text-align:center;box-shadow:0 18px 42px rgba(28,33,114,.09);}
     .brand{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#2D3199;background:#EEF0FF;border:1px solid #C7CCF5;padding:5px 12px;border-radius:999px;margin-bottom:18px;}
-    .icon{width:64px;height:64px;border-radius:20px;margin:0 auto 16px;display:flex;align-items:center;justify-content:center;background:${confirmed ? "#ECFDF5" : "#EFF6FF"};color:${confirmed ? "#059669" : "#2D3199"};font-size:32px;font-weight:800;border:1px solid ${confirmed ? "#A7F3D0" : "#BFDBFE"};}
+    .icon{width:64px;height:64px;border-radius:20px;margin:0 auto 16px;display:flex;align-items:center;justify-content:center;background:${view.iconBg};color:${view.iconColor};font-size:32px;font-weight:800;border:1px solid ${view.iconBorder};}
     h1{margin:0 0 8px;font-size:23px;font-weight:800;letter-spacing:-.02em;}
     p{margin:0 0 20px;font-size:14px;line-height:1.58;color:#475569;}
     .summary{text-align:left;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;padding:12px 14px;margin-bottom:22px;}
@@ -1399,6 +1492,8 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
     .label{color:#64748B;font-weight:600;}
     .val{color:#0F172A;font-weight:700;text-align:right;word-break:break-all;}
     .val-ok{color:#059669;}
+    .val-warn{color:#D97706;}
+    .val-err{color:#DC2626;}
     .btn{display:block;width:100%;background:${btnBg};color:#fff;text-decoration:none;font-weight:700;font-size:14.5px;padding:13px 24px;border-radius:14px;box-shadow:0 6px 16px rgba(15,23,42,.12);}
     .foot{margin-top:14px;font-size:11.5px;color:#94A3B8;}
   </style>
@@ -1406,14 +1501,14 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
 <body>
   <div class="card">
     <div class="brand">FlyRaudah · Secured by Paystack</div>
-    <div class="icon">${confirmed ? "✓" : "⏳"}</div>
-    <h1>${title}</h1>
-    <p>${subtitle}</p>
+    <div class="icon">${view.icon}</div>
+    <h1>${view.title}</h1>
+    <p>${view.subtitle}</p>
     ${(safeBookingRef || safePaid || safeRef) ? `<div class="summary">
       ${safeBookingRef ? `<div class="row"><span class="label">Booking Ref</span><span class="val">${safeBookingRef}</span></div>` : ""}
-      ${safePaid ? `<div class="row"><span class="label">Amount Paid</span><span class="val val-ok">${safePaid}</span></div>` : ""}
+      ${safePaid ? `<div class="row"><span class="label">${view.amountLabel}</span><span class="val ${view.amountClass}">${safePaid}</span></div>` : ""}
       ${safeRef ? `<div class="row"><span class="label">Paystack Ref</span><span class="val">${safeRef}</span></div>` : ""}
-      <div class="row"><span class="label">Status</span><span class="val ${confirmed ? "val-ok" : ""}">${confirmed ? "Confirmed & Paid" : "Verifying with Paystack"}</span></div>
+      <div class="row"><span class="label">Status</span><span class="val ${view.statusClass}">${view.statusLabel}</span></div>
     </div>` : ""}
     ${returnHref ? `<a class="btn" href="${returnHref}">${returnLabel}</a>` : ""}
     <div class="foot">Raudah Travels &amp; Tours · You can safely close this tab after returning to chat.</div>
@@ -1696,6 +1791,18 @@ router.post("/payments/admin-record", async (req, res) => {
             reference: walletReference!,
             description: `Top-up payment for ${lockedBooking.fullName || "Client"} — Ref: ${lockedBooking.reference}`,
           });
+
+          // Revoke any open staff wallet_approvals now that the agent paid directly
+          await tx
+            .update(walletApprovalsTable)
+            .set({ revokedAt: sql`clock_timestamp()` })
+            .where(
+              and(
+                eq(walletApprovalsTable.bookingId, bookingId),
+                isNull(walletApprovalsTable.revokedAt),
+                isNull(walletApprovalsTable.spentAt),
+              ),
+            );
         }
 
         const [p] = await tx
@@ -1722,10 +1829,19 @@ router.post("/payments/admin-record", async (req, res) => {
         payment = p;
 
         if (shouldVerify) {
+          const existingCustomData =
+            lockedBooking.customData &&
+            typeof lockedBooking.customData === "object" &&
+            !Array.isArray(lockedBooking.customData)
+              ? (lockedBooking.customData as Record<string, unknown>)
+              : {};
           // BUG FIX: Recalculate amountPaid from SUM of verified payments (idempotent).
           const [b] = await tx
             .update(bookingsTable)
             .set({
+              ...(isWalletPayment && actorAgent && requestedWallet(lockedBooking)
+                ? { customData: { ...existingCustomData, walletRequested: false } }
+                : {}),
               amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0)`,
               status: sql`CASE WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric AND ${bookingsTable.status} = 'pending' AND ${bookingsTable.isArchived} = false THEN 'confirmed' ELSE ${bookingsTable.status} END`,
               updatedAt: new Date(),
@@ -1951,6 +2067,10 @@ router.put("/payments/:id/archive", async (req, res) => {
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${record.bookingId} FOR UPDATE`);
     const current = await tx.query.paymentsTable.findFirst({ where: eq(paymentsTable.id, record.id) });
     if (!current) return;
+    if (current.method === "wallet" && current.status === "verified") {
+      paymentBlocked = true;
+      return;
+    }
     if (current.method === "paystack" &&
         (current.status === "verified" || !await retireExpiredPackageCheckouts(tx, [current.bookingId]))) {
       paymentBlocked = true;
@@ -1979,7 +2099,7 @@ router.put("/payments/:id/archive", async (req, res) => {
   });
 
   if (paymentBlocked)
-    return res.status(409).json({ error: "Reconcile this Paystack payment before changing its archive status." });
+    return res.status(409).json({ error: "Verified wallet and Paystack payments cannot be archived. Reconcile any open checkout first." });
   if (!updatedPayment)
     return res.status(404).json({ error: "Payment not found" });
   return res.json(toPaymentResponse(updatedPayment));
@@ -2003,10 +2123,14 @@ router.put("/payments/:id/restore", async (req, res) => {
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${record.bookingId} FOR UPDATE`);
     const current = await tx.query.paymentsTable.findFirst({ where: eq(paymentsTable.id, record.id) });
     if (!current) return;
-    if (current.isArchived && current.status === "verified" &&
-        !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
-      paymentBlocked = true;
-      return;
+    if (current.isArchived && current.status === "verified") {
+      const booking = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, current.bookingId) });
+      if (!booking || !canPayPackage(booking) ||
+          Math.round(Number(current.amount) * 100) > packageBalanceKobo(booking) ||
+          !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
+        paymentBlocked = true;
+        return;
+      }
     }
     const [payment] = await tx
       .update(paymentsTable)
@@ -2031,7 +2155,7 @@ router.put("/payments/:id/restore", async (req, res) => {
   });
 
   if (paymentBlocked)
-    return res.status(409).json({ error: "Reconcile the active Paystack checkout before restoring this payment." });
+    return res.status(409).json({ error: "Cannot restore this payment. Check booking status, outstanding balance and any active Paystack checkout." });
   if (!updatedPayment)
     return res.status(404).json({ error: "Payment not found" });
   return res.json(toPaymentResponse(updatedPayment));

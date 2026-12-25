@@ -50,8 +50,18 @@ export function isCompanyQuestion(
   // Explicit /ask command always triggers the company agent
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
-  // Never hijack explicit bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)\b/i.test(text)) {
+  // Never hijack explicit zero-arg bot commands or confirmation/selection keywords
+  if (/^\/?(start|new|single|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|direct|approvals|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)$/i.test(text)) {
+    return false;
+  }
+  // Never hijack slash-prefixed commands or argument-taking commands with structured arguments
+  if (/^\/(start|new|single|bulk|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)(?:\s|$)/i.test(text)) {
+    return false;
+  }
+  if (/^(?:bulk|for_agent|agent|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|link)$/i.test(text)) {
+    return false;
+  }
+  if (/^(?:bulk\s+\d{1,2}|(?:agent|for_agent)\s+[A-Z0-9_-]{2,40}|link\s+LINK-[A-Z0-9]{4,12}|(?:pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link)\s+RDH-[A-Z0-9]{4,20}(?:\s+(?:15m|1h|6h|24h))?)$/i.test(text)) {
     return false;
   }
   // Never hijack slash-prefixed desk/department commands (keep plain questions like "visa requirements?" working)

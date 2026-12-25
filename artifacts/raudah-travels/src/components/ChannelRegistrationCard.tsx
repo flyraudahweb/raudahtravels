@@ -315,14 +315,39 @@ export default function ChannelRegistrationCard({
     }
   };
 
-  // Explicit full-view modal loading state (never affects compact portal placements or unit tests)
+  // Explicit full-view modal loading/error state (never affects compact portal placements or unit tests)
   if (!data) {
-    if (!compact && mode !== "user" && isLoading) {
+    if (!compact && mode !== "user") {
+      if (isLoading) {
+        return (
+          <div className={`rounded-2xl border border-[#DCE3F0] bg-white p-5 ${className}`}>
+            <div className="flex items-center gap-2 text-sm text-[#64748B]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#2D3199]" />
+              <span>Loading WhatsApp &amp; Telegram connection details…</span>
+            </div>
+          </div>
+        );
+      }
       return (
-        <div className={`rounded-2xl border border-[#DCE3F0] bg-white p-5 ${className}`}>
-          <div className="flex items-center gap-2 text-sm text-[#64748B]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#2D3199]" />
-            <span>Loading WhatsApp &amp; Telegram connection details…</span>
+        <div
+          className={`rounded-2xl border border-amber-200 bg-amber-50/70 p-5 ${className}`}
+          data-testid={`channel-registration-error-${mode}`}
+        >
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-sm text-amber-900">
+              Could not load WhatsApp &amp; Telegram connection details. Please try again.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => void query.refetch()}
+              className="rounded-xl border-amber-300 bg-white text-amber-900 hover:bg-amber-100 gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? "animate-spin" : ""}`} />
+              <span>Retry</span>
+            </Button>
           </div>
         </div>
       );

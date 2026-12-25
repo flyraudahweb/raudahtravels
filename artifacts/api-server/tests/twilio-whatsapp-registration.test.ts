@@ -487,6 +487,18 @@ describe("unit / adapter layer", () => {
     ).rejects.toThrow(/Disallowed Twilio media redirect host/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
+    // A trusted CDN hop must not grant trust to the next location.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(new Response(null, {
+      status: 302, headers: { location: "https://media.twiliocdn.com/ME123" },
+    })).mockResolvedValueOnce(new Response(null, {
+      status: 302, headers: { location: "https://untrusted.example/photo" },
+    }));
+    await expect(twilioMod.TwilioWhatsAppAdapter.fetchMedia({
+      mediaId: `https://api.twilio.com/2010-04-01/Accounts/${TWILIO_SID}/Messages/SM1/Media/ME1`,
+    })).rejects.toThrow(/Disallowed Twilio media redirect host/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
     // Follows HTTPS redirect to media.twiliocdn.com WITHOUT Authorization header and validates JPEG bytes
     fetchMock.mockReset();
     fetchMock
@@ -511,7 +523,7 @@ describe("unit / adapter layer", () => {
     expect(firstOpts.redirect).toBe("manual");
     expect((firstOpts.headers as Record<string, string>).Authorization).toMatch(/^Basic /);
     expect(secondUrl).toBe("https://media.twiliocdn.com/ME123?token=signed");
-    expect(secondOpts.redirect).toBe("error");
+    expect(secondOpts.redirect).toBe("manual");
     expect(secondOpts.headers).toBeUndefined();
 
     // Rejects invalid magic bytes (e.g. PDF masquerading as image)
@@ -2539,6 +2551,37 @@ describe("real PostgreSQL + Express E2E layer", () => {
     }
   });
 
+  it("keeps message media and delivery failures scoped to the original conversation", async () => {
+    const older = randomUUID(), newer = randomUUID(), message = randomUUID();
+    const phone = "2348081234555";
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_sessions(id, channel, channel_user_id, status, expires_at, created_at)
+       VALUES ($1, 'whatsapp', $3, 'approved', now() + interval '1 day', now() - interval '1 hour'),
+              ($2, 'whatsapp', $3, 'approved', now() + interval '1 day', now())`,
+      [older, newer, phone],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_messages(id, session_id, channel_message_id, direction, type, media_r2_key)
+       VALUES ($1, $2, $3, 'inbound', 'image', 'passports/ai/whatsapp/test.image')`,
+      [message, older, randomUUID()],
+    );
+    const media = (session: string) => api(
+      `/admin/ai-registrations/conversations/${session}/messages/${message}/media`, "GET", undefined, "clerk-admin",
+    );
+    expect((await media(newer)).status).toBe(404);
+    const stored = await media(older);
+    expect(stored.status).toBe(200);
+    expect(stored.headers.get("cache-control")).toBe("private, no-store");
+    await queue.enqueueReply("whatsapp", phone, { text: "Old reply" }, "old-reply", older);
+    await dbModule.pool.query("UPDATE ai_registration_jobs SET attempts = 5 WHERE dedupe_key = 'old-reply'");
+    mocks.twilioSend.mockRejectedValueOnce(new Error("Send failed"));
+    await queue.processNextJob();
+    const reasons = (await dbModule.pool.query(
+      "SELECT assistance_reason FROM ai_registration_sessions WHERE channel_user_id = $1 ORDER BY created_at", [phone],
+    )).rows;
+    expect(reasons.map(row => row.assistance_reason)).toEqual(["delivery_failed", null]);
+  });
+
   it("does not allow a failed outbound job in ai_registration_jobs to block delivery of a newer outbound Official Payment Receipt", async () => {
     const waTarget = "2348081234567";
     const sessionId = randomUUID();
@@ -3113,9 +3156,13 @@ describe("real PostgreSQL + Express E2E layer", () => {
       await waTurn(cleanWa, "", "image", jpg);
       await waTurn(cleanWa, "confirm");
 
-      // Wait briefly for post-commit Paystack link enqueue + drain outbound
-      await new Promise((r) => setTimeout(r, 150));
-      await drainQueue();
+      // Checkout runs after commit. Wait for actual delivery, including on slower CI workers.
+      await vi.waitFor(async () => {
+        await drainQueue();
+        expect(mocks.twilioSend.mock.calls.some(([to, reply]) =>
+          to === cleanWa && reply?.text?.includes("https://checkout.paystack.com/hybrid-1")
+        )).toBe(true);
+      }, { timeout: 10000, interval: 100 });
 
       expect(initCount).toBe(1);
       const cleanSubs = (

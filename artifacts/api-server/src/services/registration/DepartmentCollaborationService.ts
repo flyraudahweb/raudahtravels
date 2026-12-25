@@ -563,7 +563,11 @@ export async function updateVisaFromChannel(params: {
       if (cleanVisaNumber !== undefined) visaUpdate.visaNumber = cleanVisaNumber;
       if (cleanExpiry !== undefined) visaUpdate.visaExpiry = cleanExpiry;
       if (cleanNotes !== undefined) visaUpdate.notes = cleanNotes;
-      if (cleanRejection !== undefined) visaUpdate.rejectionReason = cleanRejection;
+      if (params.status !== "rejected") {
+        visaUpdate.rejectionReason = null;
+      } else if (cleanRejection !== undefined) {
+        visaUpdate.rejectionReason = cleanRejection;
+      }
       if (params.status === "submitted") visaUpdate.submittedAt = now;
       if (params.status === "approved" || params.status === "rejected") {
         visaUpdate.processedAt = now;
@@ -586,7 +590,7 @@ export async function updateVisaFromChannel(params: {
           visaNumber: cleanVisaNumber ?? booking.visaNumber ?? null,
           visaExpiry: cleanExpiry ?? null,
           notes: cleanNotes ?? null,
-          rejectionReason: cleanRejection ?? null,
+          rejectionReason: params.status === "rejected" ? (cleanRejection ?? null) : null,
           submittedAt: params.status === "submitted" ? now : null,
           processedAt:
             params.status === "approved" || params.status === "rejected" ? now : null,
@@ -804,6 +808,11 @@ export async function updatePassportFromChannel(params: {
     };
     if (cleanNotes !== undefined) {
       bookingUpdate.passportStatusNotes = cleanNotes;
+    } else if (
+      booking.passportStatus === "issue_flagged" &&
+      (params.passportStatus === "verified" || params.passportStatus === "returned")
+    ) {
+      bookingUpdate.passportStatusNotes = null;
     }
     if (cleanPassportNumber !== undefined) {
       bookingUpdate.passportNumber = cleanPassportNumber;

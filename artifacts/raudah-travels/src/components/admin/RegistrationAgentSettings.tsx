@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -217,25 +217,24 @@ export default function RegistrationAgentSettings() {
     queryKey: ["registration-settings"],
     queryFn: () => request(),
     retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
   });
-  const [values, setValues] = useState<Record<string, any>>({});
+  const [draft, setDraft] = useState<Record<string, any>>({});
   const [busy, setBusy] = useState(false);
   const [invalidFields, setInvalidFields] = useState<string[]>([]);
   const [checks, setChecks] = useState<
     Array<{ integration: string; status: string; message: string }>
   >([]);
 
-  useEffect(() => {
-    if (data) {
-      setValues({
-        ...data,
-        whatsappProvider: data.whatsappProvider === "meta" ? "meta" : "twilio",
-      });
-    }
-  }, [data]);
-
   if (isLoading) return <p className="text-sm text-slate-600">Loading registration settings…</p>;
   if (error) return <p className="text-sm text-red-700">{(error as Error).message}</p>;
+
+  const values: Record<string, any> = {
+    ...(data ?? {}),
+    whatsappProvider: data?.whatsappProvider === "meta" ? "meta" : "twilio",
+    ...draft,
+  };
 
   const whatsappProvider: "twilio" | "meta" =
     values.whatsappProvider === "meta" ? "meta" : "twilio";
@@ -256,7 +255,7 @@ export default function RegistrationAgentSettings() {
     if (invalidFields.includes(key)) {
       setInvalidFields((prev) => prev.filter((f) => f !== key));
     }
-    setValues((v) => ({ ...v, [key]: val }));
+    setDraft((prev) => ({ ...prev, [key]: val }));
   };
 
   const renderField = (field: FieldDef) => {
@@ -323,8 +322,10 @@ export default function RegistrationAgentSettings() {
       for (const field of ALL_FIELDS) {
         const val = values[field.key];
         if (field.kind === "number") {
-          const parsedNum = Number(val);
-          if (Number.isFinite(parsedNum)) payload[field.key] = parsedNum;
+          if (val !== "" && val !== null && val !== undefined && !(typeof val === "string" && val.trim() === "")) {
+            const parsedNum = Number(val);
+            if (Number.isFinite(parsedNum)) payload[field.key] = parsedNum;
+          }
         } else if (val !== undefined) {
           payload[field.key] = val;
         }
@@ -332,10 +333,7 @@ export default function RegistrationAgentSettings() {
 
       const next = await request("PUT", payload);
       qc.setQueryData(["registration-settings"], next);
-      setValues({
-        ...next,
-        whatsappProvider: next.whatsappProvider === "meta" ? "meta" : "twilio",
-      });
+      setDraft({});
       setChecks([]);
       toast({
         title: "Registration settings saved",

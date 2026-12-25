@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, like, sql } from "drizzle-orm";
 import {
   agentWalletsTable,
   agentsTable,
@@ -860,9 +860,16 @@ export async function chargeApprovedWalletBooking(params: {
       })
       .returning();
 
+    const existingCustomData =
+      lockedBooking.customData &&
+      typeof lockedBooking.customData === "object" &&
+      !Array.isArray(lockedBooking.customData)
+        ? (lockedBooking.customData as Record<string, unknown>)
+        : {};
     const [updatedBooking] = await tx
       .update(bookingsTable)
       .set({
+        customData: { ...existingCustomData, walletRequested: false },
         amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${params.bookingId} AND status = 'verified' AND is_archived = false), 0)`,
         status: sql`CASE WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${params.bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric AND ${bookingsTable.status} = 'pending' AND ${bookingsTable.isArchived} = false THEN 'confirmed' ELSE ${bookingsTable.status} END`,
         updatedAt: new Date(),
@@ -1121,39 +1128,67 @@ export async function payBookingFromOwnAgentWallet(
     const agentDisplayName = activeAgent.businessName || activeAgent.companyName || "Travel Agent";
     const balanceKobo = Math.max(0, packageBalanceKobo(lockedBooking));
 
-    // 3. Deterministic idempotency check if checkoutId is supplied
-    const deterministicKey = params.checkoutId?.trim()
-      ? `AGENT-WAL-${createHash("sha256")
-          .update(`self-wallet:${activeAgent.id}:${lockedBooking.id}:${params.checkoutId.trim()}`)
-          .digest("hex")
-          .slice(0, 22)
-          .toUpperCase()}`
-      : `AGENT-WAL-${createHash("sha256")
-          .update(`self-wallet:${activeAgent.id}:${lockedBooking.id}:${balanceKobo}`)
-          .digest("hex")
-          .slice(0, 22)
-          .toUpperCase()}`;
+    // 3. Deterministic idempotency check when checkoutId is supplied; never hash balanceKobo.
+    const trimmedCheckoutId = params.checkoutId?.trim() || "";
+    let paymentReference: string;
+    if (trimmedCheckoutId) {
+      paymentReference = `AGENT-WAL-${createHash("sha256")
+        .update(`self-wallet:${activeAgent.id}:${lockedBooking.id}:${trimmedCheckoutId}`)
+        .digest("hex")
+        .slice(0, 22)
+        .toUpperCase()}`;
 
-    const existingPayment = await tx.query.paymentsTable.findFirst({
-      where: and(
-        eq(paymentsTable.bookingId, lockedBooking.id),
-        eq(paymentsTable.reference, deterministicKey),
-      ),
-    });
-    if (existingPayment) {
-      const currentWallet = await tx.query.agentWalletsTable.findFirst({
-        where: eq(agentWalletsTable.agentId, activeAgent.id),
-        columns: { balance: true },
+      const existingPayment = await tx.query.paymentsTable.findFirst({
+        where: and(
+          eq(paymentsTable.bookingId, lockedBooking.id),
+          eq(paymentsTable.reference, paymentReference),
+          eq(paymentsTable.method, "wallet"),
+        ),
       });
-      return {
-        payment: existingPayment,
-        booking: lockedBooking,
-        amount: Number(existingPayment.amount),
-        walletBalanceAfter: currentWallet ? Number(currentWallet.balance) : null,
-        replayed: true,
-        agentId: activeAgent.id,
-        agentName: agentDisplayName,
-      };
+      if (existingPayment) {
+        const currentWallet = await tx.query.agentWalletsTable.findFirst({
+          where: eq(agentWalletsTable.agentId, activeAgent.id),
+          columns: { balance: true },
+        });
+        return {
+          payment: existingPayment,
+          booking: lockedBooking,
+          amount: Number(existingPayment.amount),
+          walletBalanceAfter: currentWallet ? Number(currentWallet.balance) : null,
+          replayed: true,
+          agentId: activeAgent.id,
+          agentName: agentDisplayName,
+        };
+      }
+    } else {
+      if (balanceKobo === 0) {
+        const existingAgentWalletPayment = await tx.query.paymentsTable.findFirst({
+          where: and(
+            eq(paymentsTable.bookingId, lockedBooking.id),
+            eq(paymentsTable.method, "wallet"),
+            eq(paymentsTable.status, "verified"),
+            eq(paymentsTable.isArchived, false),
+            like(paymentsTable.reference, "AGENT-WAL-%"),
+          ),
+          orderBy: desc(paymentsTable.verifiedAt),
+        });
+        if (existingAgentWalletPayment) {
+          const currentWallet = await tx.query.agentWalletsTable.findFirst({
+            where: eq(agentWalletsTable.agentId, activeAgent.id),
+            columns: { balance: true },
+          });
+          return {
+            payment: existingAgentWalletPayment,
+            booking: lockedBooking,
+            amount: Number(existingAgentWalletPayment.amount),
+            walletBalanceAfter: currentWallet ? Number(currentWallet.balance) : null,
+            replayed: true,
+            agentId: activeAgent.id,
+            agentName: agentDisplayName,
+          };
+        }
+      }
+      paymentReference = `AGENT-WAL-${randomUUID().replace(/-/g, "").slice(0, 22).toUpperCase()}`;
     }
 
     if (!canPayPackage(lockedBooking)) {
@@ -1237,7 +1272,7 @@ export async function payBookingFromOwnAgentWallet(
       agentId: activeAgent.id,
       amount: String(-parsedAmount),
       type: "booking_payment",
-      reference: deterministicKey,
+      reference: paymentReference,
       description: `Agent wallet payment for ${lockedBooking.fullName || "Client"} — Ref: ${lockedBooking.reference}`,
     });
 
@@ -1250,7 +1285,7 @@ export async function payBookingFromOwnAgentWallet(
         amount: String(parsedAmount),
         method: "wallet",
         status: "verified",
-        reference: deterministicKey,
+        reference: paymentReference,
         proofUrl: null,
         notes: `Direct wallet payment by agent (${agentDisplayName}) via chat`,
         verifiedBy: params.agentProfileId,

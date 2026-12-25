@@ -47,17 +47,20 @@ type ExpiryState = "expired" | "critical" | "ok" | "none";
 function getExpiryState(expiry?: string): ExpiryState {
   if (!expiry) return "none";
   const d = new Date(expiry);
-  const now = new Date();
-  if (d < now) return "expired";
-  const soon = new Date();
-  soon.setMonth(soon.getMonth() + 3);
-  if (d <= soon) return "critical";
+  if (Number.isNaN(d.getTime())) return "none";
+  const expiryIso = d.toISOString().split("T")[0];
+  const todayIso = new Date().toISOString().split("T")[0];
+  if (expiryIso < todayIso) return "expired";
+  const soonIso = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+  if (expiryIso <= soonIso) return "critical";
   return "ok";
 }
 
 function fmtDate(d?: string) {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  const parsed = new Date(d);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
 const EXPIRY_CONFIG: Record<ExpiryState, { border: string; badge: string; label: string; icon: typeof Shield }> = {
@@ -274,8 +277,9 @@ export default function AdminPassports() {
   const [filterStaff, setFilterStaff]   = useState(FILTER_ALL);
   const [filterAgent, setFilterAgent]   = useState(FILTER_ALL);
   const [page, setPage]                 = useState(1);
-  const [selected, setSelected]         = useState<Set<string>>(new Set());
+  const [selected, setSelected]         = useState<Map<string, Pick<PassportEntry, "id" | "reference" | "hasPassportDoc">>>(new Map());
   const [bulkDownloading, setBulkDownloading] = useState(false);
+  const [progress, setProgress] = useState("");
   const [downloadingId, setDownloadingId]     = useState<string | null>(null);
   const [previewingDoc, setPreviewingDoc]     = useState<{ url: string; isPdf: boolean } | null>(null);
   useEffect(() => () => {
@@ -284,19 +288,20 @@ export default function AdminPassports() {
 
   const debouncedSearch = useDebounce(search, 400);
 
-  // Fetch staff and agent lists for filter dropdowns
-  const { data: staffData } = useQuery<{ staff: { id: string; fullName: string }[] }>({
-    queryKey: ["admin-staff-list"],
-    queryFn: () => fetch("/api/admin/staff", { credentials: "include" }).then(r => r.json()),
+  const filters = useQuery<{
+    staff: { id: string; fullName: string }[];
+    agents: { id: string; businessName: string }[];
+  }>({
+    queryKey: ["passport-filter-options"],
+    queryFn: async () => {
+      const response = await fetch("/api/admin/passports/filters", { credentials: "include" });
+      if (!response.ok) throw new Error("Unable to load passport filters.");
+      return response.json();
+    },
     staleTime: 120_000,
   });
-  const { data: agentData } = useQuery<{ agents: { id: string; businessName: string; user?: { fullName?: string } | null }[] }>({
-    queryKey: ["admin-agent-list"],
-    queryFn: () => fetch("/api/agents?limit=200", { credentials: "include" }).then(r => r.json()),
-    staleTime: 120_000,
-  });
-  const staffList = staffData?.staff ?? [];
-  const agentList = agentData?.agents ?? [];
+  const staffList = filters.data?.staff ?? [];
+  const agentList = filters.data?.agents ?? [];
 
   const hasFilters = search || filterType !== FILTER_ALL || filterExpiry !== FILTER_ALL || filterDocs !== FILTER_ALL || filterSource !== FILTER_ALL || filterStaff !== FILTER_ALL || filterAgent !== FILTER_ALL;
 
@@ -312,16 +317,29 @@ export default function AdminPassports() {
     return p;
   }, [page, debouncedSearch, filterType, filterExpiry, filterDocs, filterSource, filterStaff, filterAgent]);
 
-  const { data, isLoading } = useQuery<{ passports: PassportEntry[]; total: number; totalPages: number }>({
+  const { data, isLoading, isError, error, refetch } = useQuery<{ passports: PassportEntry[]; total: number; totalPages: number }>({
     queryKey: ["admin-passports", filterParams],
-    queryFn: () => fetch(`/api/admin/passports?${new URLSearchParams(filterParams)}`).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/passports?${new URLSearchParams(filterParams)}`, { credentials: "include" });
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || "Failed to load passports");
+      }
+      return r.json();
+    },
     staleTime: 30_000,
-    placeholderData: prev => prev,
   });
 
-  const { data: stats } = useQuery<StatsData>({
+  const { data: stats, isError: isStatsError, refetch: refetchStats } = useQuery<StatsData>({
     queryKey: ["admin-passport-stats"],
-    queryFn: () => fetch("/api/admin/passports/stats").then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/admin/passports/stats", { credentials: "include" });
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || "Failed to load passport statistics");
+      }
+      return r.json();
+    },
     staleTime: 60_000,
   });
 
@@ -329,15 +347,18 @@ export default function AdminPassports() {
   const total       = data?.total       ?? 0;
   const totalPages  = data?.totalPages  ?? 1;
 
-  const toggleSelect = (id: string) => setSelected(s => {
-    const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n;
-  });
-
   const allPageSelected = passports.length > 0 && passports.every(p => selected.has(p.id));
-  const togglePage = () => setSelected(allPageSelected
-    ? new Set([...selected].filter(id => !passports.find(p => p.id === id)))
-    : new Set([...selected, ...passports.map(p => p.id)]),
-  );
+  function selectRows(rows: PassportEntry[], checked: boolean) {
+    setSelected(previous => {
+      const next = new Map(previous);
+      for (const { id, reference, hasPassportDoc } of rows) {
+        if (checked) next.set(id, { id, reference, hasPassportDoc });
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+  const togglePage = () => selectRows(passports, !allPageSelected);
 
   const downloadFile = useCallback(async (id: string, reference: string, silent = false) => {
     const r = await fetch(`/api/admin/passports/${encodeURIComponent(id)}/file`, { credentials: "include" });
@@ -370,24 +391,48 @@ export default function AdminPassports() {
 
   const handleSingleDownload = useCallback(async (id: string, reference: string) => {
     setDownloadingId(id);
-    await downloadFile(id, reference);
-    setDownloadingId(null);
-  }, [downloadFile]);
+    try {
+      await downloadFile(id, reference);
+    } catch {
+      toast({ title: "Download failed. Please retry.", variant: "destructive" });
+    } finally {
+      setDownloadingId(null);
+    }
+  }, [downloadFile, toast]);
 
   const handleBulkDownload = useCallback(async () => {
-    const toDownload = passports.filter(p => selected.has(p.id) && p.hasPassportDoc);
+    const toDownload = Array.from(selected.values()).filter(p => p.hasPassportDoc);
     if (toDownload.length === 0) {
       toast({ title: "No documents to download", description: "Selected pilgrims have no passport documents" });
       return;
     }
     setBulkDownloading(true);
-    for (const p of toDownload) {
-      await downloadFile(p.id, p.reference, true);
-      await new Promise(r => setTimeout(r, 400));
+    let started = 0;
+    const successful = new Set<string>();
+    try {
+      for (const [index, p] of toDownload.entries()) {
+        setProgress(`${index + 1} / ${toDownload.length}`);
+        if (await downloadFile(p.id, p.reference, true).catch(() => null)) {
+          successful.add(p.id);
+          started++;
+        }
+        await new Promise(r => setTimeout(r, 400));
+      }
+      const failed = toDownload.length - started;
+      if (failed) setSelected(current => {
+        const next = new Map(current);
+        for (const id of successful) {
+          if (current.get(id) === selected.get(id)) next.delete(id);
+        }
+        return next;
+      });
+      toast({ title: `Downloads started: ${started} of ${toDownload.length}`,
+        description: failed ? `${failed} could not be retrieved. Please retry.` : "Allow multiple downloads in your browser.",
+        variant: failed ? "destructive" : "default" });
+    } finally {
+      setBulkDownloading(false);
     }
-    setBulkDownloading(false);
-    toast({ title: `${toDownload.length} passport${toDownload.length > 1 ? "s" : ""} downloaded` });
-  }, [passports, selected, downloadFile, toast]);
+  }, [selected, downloadFile, toast]);
 
   const clearFilters = () => {
     setSearch(""); setFilterType(FILTER_ALL); setFilterExpiry(FILTER_ALL);
@@ -395,12 +440,13 @@ export default function AdminPassports() {
     setFilterStaff(FILTER_ALL); setFilterAgent(FILTER_ALL); setPage(1);
   };
 
-  useEffect(() => { setPage(1); }, [debouncedSearch, filterType, filterExpiry, filterDocs, filterSource, filterStaff, filterAgent]);
+  useEffect(() => { setPage(1); setSelected(new Map()); }, [debouncedSearch, filterType, filterExpiry, filterDocs, filterSource, filterStaff, filterAgent]);
 
-  const selectedWithDocs = passports.filter(p => selected.has(p.id) && p.hasPassportDoc).length;
+  const selectedWithDocs = Array.from(selected.values()).filter(p => p.hasPassportDoc).length;
 
   return (
     <div className="space-y-6" data-testid="page-admin-passports">
+      {filters.isError && <div role="alert">Staff and agent filters could not load. <button className="underline" onClick={() => filters.refetch()}>Retry</button></div>}
 
       {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-3">
@@ -413,7 +459,7 @@ export default function AdminPassports() {
           <Button onClick={handleBulkDownload} disabled={bulkDownloading || selectedWithDocs === 0}
             className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
             <Download className="w-4 h-4" />
-            {bulkDownloading ? "Downloading…" : `Download ${selectedWithDocs} Doc${selectedWithDocs !== 1 ? "s" : ""}`}
+            {bulkDownloading ? `Downloading ${progress}` : `Download ${selectedWithDocs} Doc${selectedWithDocs !== 1 ? "s" : ""}`}
           </Button>
         )}
       </div>
@@ -489,7 +535,7 @@ export default function AdminPassports() {
               value={filterAgent}
               onChange={(v) => { setFilterAgent(v); setPage(1); }}
               placeholder="All Agents"
-              options={agentList.map(a => ({ v: a.id, l: a.businessName || a.user?.fullName || "Unnamed" }))}
+              options={agentList.map(a => ({ v: a.id, l: a.businessName || "Unnamed" }))}
             />
           )}
           {hasFilters && (
@@ -516,12 +562,34 @@ export default function AdminPassports() {
         </div>
       </div>
 
+      {/* Error banner */}
+      {(isError || isStatsError) && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 text-sm text-red-800">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{(error as Error)?.message || "Could not load passport records. Please try again."}</span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              void refetch();
+              void refetchStats();
+            }}
+            className="rounded-xl border-red-200 bg-white text-red-700 hover:bg-red-100"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Grid */}
       {isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {[...Array(PAGE_SIZE)].map((_, i) => <Skeleton key={i} className="h-64 rounded-2xl" />)}
         </div>
-      ) : passports.length === 0 ? (
+      ) : isError && passports.length === 0 ? null : passports.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#DCE3F0] p-16 text-center">
           <FileText className="w-10 h-10 text-[#CBD5E1] mx-auto mb-3" />
           <p className="font-bold text-[#64748B]">No passport documents found</p>
@@ -534,7 +602,7 @@ export default function AdminPassports() {
               key={p.id}
               pilgrim={p}
               selected={selected.has(p.id)}
-              onToggle={() => toggleSelect(p.id)}
+              onToggle={() => selectRows([p], !selected.has(p.id))}
               onDownload={() => handleSingleDownload(p.id, p.reference)}
               onPreview={() => previewFile(p.id)}
               downloading={downloadingId === p.id}

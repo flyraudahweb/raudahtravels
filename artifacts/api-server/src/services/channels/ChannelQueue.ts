@@ -115,7 +115,7 @@ export async function processNextJob(): Promise<boolean> {
               SELECT id, human_takeover
               FROM ai_registration_sessions
               WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
-              ORDER BY created_at DESC
+              ORDER BY human_takeover DESC, created_at DESC
               LIMIT 1
             `),
           );
@@ -124,7 +124,7 @@ export async function processNextJob(): Promise<boolean> {
               sessionId: latestSession.id,
               direction: "inbound",
               type: msg.type === "document" ? "document" : "image",
-              channelMessageId: msg.channelMessageId,
+              channelMessageId: `${job.channel}:${msg.channelMessageId}`,
               body: "[Unsupported file/media sent]",
               metadata: { unsupportedMedia: true },
             });
@@ -137,7 +137,16 @@ export async function processNextJob(): Promise<boolean> {
             `);
             await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
           } else {
-            await enqueueReply(job.channel, job.channel_user_id, { text: "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB." }, `reply:${job.id}`);
+            await enqueueReply(
+              job.channel,
+              job.channel_user_id,
+              { text: "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB." },
+              `reply:${job.id}`,
+              latestSession?.id,
+            );
+            if (latestSession?.id) {
+              await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
+            }
           }
         }
       } else {
@@ -168,15 +177,21 @@ export async function processNextJob(): Promise<boolean> {
     const safeError = err instanceof Error ? sanitizeQueueError(err.message) : "Channel processing failed";
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
-    if (failed && job.session_id) {
+    if (failed) {
       try {
+        // A delayed failure belongs to the original conversation, even after a restart.
+        const target = job.session_id ?? sql`(
+          SELECT id FROM ai_registration_sessions
+          WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
+          ORDER BY created_at DESC LIMIT 1
+        )`;
         await db.execute(sql`
           UPDATE ai_registration_sessions
-          SET needs_assistance = true,
-              assistance_reason = 'delivery_failed',
+          SET needs_assistance = true, assistance_reason = 'delivery_failed',
               assistance_requested_at = COALESCE(assistance_requested_at, now()),
               updated_at = now()
-          WHERE id = ${job.session_id}
+          WHERE id = ${target}
+            AND (needs_assistance IS NOT TRUE OR assistance_reason IS NULL)
         `);
       } catch {
         // Non-fatal: never mask primary queue failure handling

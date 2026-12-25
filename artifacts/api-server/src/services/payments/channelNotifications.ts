@@ -366,6 +366,7 @@ export async function enqueueChannelPaymentReceipt(
       method: string;
       reference?: string | null;
       verifiedAt?: Date | null;
+      isArchived?: boolean | null;
     };
     walletBalanceAfter?: number | null;
     extraRecipients?: ChannelReceiptRecipient[];
@@ -381,15 +382,51 @@ export async function enqueueChannelPaymentReceipt(
   if (params.booking.aiSessionId && (await hasTable("ai_registration_sessions", executor))) {
     const session = await executor.query.aiRegistrationSessionsTable.findFirst({
       where: eq(aiRegistrationSessionsTable.id, params.booking.aiSessionId),
-      columns: { id: true, channel: true, channelUserId: true },
+      columns: { id: true, channel: true, channelUserId: true, collectedData: true },
     });
     if (session) {
-      recipients.set(`${session.channel}:${session.channelUserId}`, {
-        channel: session.channel,
-        channelUserId: session.channelUserId,
-        sessionId: session.id,
-        roleTag: "pilgrim",
-      });
+      const data =
+        session.collectedData && typeof session.collectedData === "object"
+          ? (session.collectedData as Record<string, unknown>)
+          : {};
+      const actorRole =
+        data.actorRole === "staff" || data.actorRole === "agent" ? data.actorRole : null;
+      const actorProfileId =
+        typeof data.actorProfileId === "string" && data.actorProfileId.trim()
+          ? data.actorProfileId.trim()
+          : null;
+
+      let allowed = true;
+      let roleTag: ChannelReceiptRecipient["roleTag"] = "pilgrim";
+
+      if (actorRole) {
+        roleTag = actorRole;
+        if (await hasTable("ai_channel_links", executor)) {
+          const conditions = [
+            eq(aiChannelLinksTable.channel, session.channel),
+            eq(aiChannelLinksTable.channelUserId, session.channelUserId),
+            eq(aiChannelLinksTable.role, actorRole),
+          ];
+          if (actorProfileId) {
+            conditions.push(eq(aiChannelLinksTable.profileId, actorProfileId));
+          }
+          const [activeLink] = await executor
+            .select({ id: aiChannelLinksTable.id })
+            .from(aiChannelLinksTable)
+            .where(and(...conditions))
+            .limit(1);
+          allowed = Boolean(activeLink);
+        }
+      }
+
+      if (allowed) {
+        recipients.set(`${session.channel}:${session.channelUserId}`, {
+          channel: session.channel,
+          channelUserId: session.channelUserId,
+          sessionId: session.id,
+          roleTag,
+        });
+      }
     }
   }
 
@@ -418,24 +455,31 @@ export async function enqueueChannelPaymentReceipt(
   const packageName = await resolvePackageName(params.booking.packageId, null, executor);
   const remainingKobo = Math.max(0, packageBalanceKobo(params.booking));
   const isPaidInFull = remainingKobo <= 0;
+  const isPaymentArchived = Boolean(params.payment.isArchived);
   const isCancelledOrArchived =
-    params.booking.status === "cancelled" || Boolean(params.booking.isArchived);
+    params.booking.status === "cancelled" ||
+    Boolean(params.booking.isArchived) ||
+    isPaymentArchived;
   const isConfirmedAndPaid = isPaidInFull && !isCancelledOrArchived;
   const remainingNgn = Number((remainingKobo / 100).toFixed(2));
   const bookingRef = params.booking.reference || params.booking.id.slice(0, 8).toUpperCase();
   const pilgrimName = params.booking.fullName?.trim() || "Pilgrim";
   const amountPaidStr = formatNgn(Number(params.payment.amount));
   const methodLabel = formatMethodLabel(params.payment.method);
-  const statusLine = isCancelledOrArchived
-    ? "⚠️ Payment recorded — booking is cancelled/archived; our team will reconcile."
-    : isConfirmedAndPaid
-      ? "✅ Confirmed & Paid in Full"
-      : `Partially Paid — Remaining: ${formatNgn(remainingNgn)}`;
-  const footer = isCancelledOrArchived
-    ? "This payment was received on a cancelled or archived booking. Our support team has been alerted to reconcile your account."
-    : isConfirmedAndPaid
-      ? "Your booking is confirmed and our team will proceed with your travel & visa arrangements. Send /my anytime to view your registrations."
-      : "Your payment has been verified and credited to your booking. Send /my anytime to view your registrations.";
+  const statusLine = isPaymentArchived
+    ? "⚠️ Payment recorded (archived) — our team will reconcile."
+    : isCancelledOrArchived
+      ? "⚠️ Payment recorded — booking is cancelled/archived; our team will reconcile."
+      : isConfirmedAndPaid
+        ? "✅ Confirmed & Paid in Full"
+        : `Partially Paid — Remaining: ${formatNgn(remainingNgn)}`;
+  const footer = isPaymentArchived
+    ? "This payment was received on an archived payment record. Our support team has been alerted to reconcile your account."
+    : isCancelledOrArchived
+      ? "This payment was received on a cancelled or archived booking. Our support team has been alerted to reconcile your account."
+      : isConfirmedAndPaid
+        ? "Your booking is confirmed and our team will proceed with your travel & visa arrangements. Send /my anytime to view your registrations."
+        : "Your payment has been verified and credited to your booking. Send /my anytime to view your registrations.";
 
   let enqueued = 0;
   for (const recipient of recipients.values()) {

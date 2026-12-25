@@ -311,7 +311,7 @@ router.get(
           s.needs_assistance,
           s.human_takeover
         FROM ai_registration_sessions s
-        ORDER BY s.channel, s.channel_user_id, COALESCE(s.last_message_at, s.created_at) DESC, s.created_at DESC
+        ORDER BY s.channel, s.channel_user_id, s.created_at DESC, s.id DESC
       )
       SELECT
         (SELECT count(*) FILTER (WHERE status IN ('collecting', 'ready_for_review', 'pending_review'))::int FROM latest_sessions) AS active,
@@ -586,7 +586,7 @@ router.get(
           s.booking_id
         FROM ai_registration_sessions s
         ${channelClause}
-        ORDER BY s.channel, s.channel_user_id, COALESCE(s.last_message_at, s.created_at) DESC, s.created_at DESC
+        ORDER BY s.channel, s.channel_user_id, s.created_at DESC, s.id DESC
       ),
       enriched AS (
         SELECT
@@ -605,8 +605,8 @@ router.get(
           ls.assigned_staff_id,
           sp.full_name AS assigned_staff_name,
           ls.last_staff_reply_at,
-          COALESCE(lm.created_at, ls.last_message_at, ls.created_at) AS last_message_at,
-          ls.created_at,
+          COALESCE(lm.created_at AT TIME ZONE 'UTC', ls.last_message_at AT TIME ZONE 'UTC', ls.created_at AT TIME ZONE 'UTC') AS last_message_at,
+          ls.created_at AT TIME ZONE 'UTC' AS created_at,
           lm.body AS last_message_body,
           lm.direction AS last_message_direction,
           CASE
@@ -643,7 +643,7 @@ router.get(
           LIMIT 1
         ) lm ON true
         LEFT JOIN LATERAL (
-          SELECT max(m.created_at) AS last_inbound_at
+          SELECT max(m.created_at) AT TIME ZONE 'UTC' AS last_inbound_at
           FROM ai_registration_messages m
           INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
           WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
@@ -660,7 +660,7 @@ router.get(
           INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
           WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
             AND m.direction = 'inbound'
-            AND m.created_at > COALESCE(lr.last_read_at, '1970-01-01'::timestamptz)
+            AND (m.created_at AT TIME ZONE 'UTC') > COALESCE(lr.last_read_at, '1970-01-01'::timestamptz)
         ) uc ON true
         LEFT JOIN LATERAL (
           SELECT
@@ -736,12 +736,27 @@ router.get(
 
     let lastReadByStaffAt = session.lastReadByStaffAt;
     if (markRead) {
-      const now = new Date();
-      await db
-        .update(aiRegistrationSessionsTable)
-        .set({ lastReadByStaffAt: now })
-        .where(eq(aiRegistrationSessionsTable.id, session.id));
-      lastReadByStaffAt = now;
+      const updatedReadRows = rowsOf<{ last_read_by_staff_at: string | Date }>(
+        await db.execute(sql`
+          UPDATE ai_registration_sessions
+          SET last_read_by_staff_at = GREATEST(
+            now(),
+            COALESCE(
+              (SELECT max(m.created_at) AT TIME ZONE 'UTC'
+               FROM ai_registration_messages m
+               INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+               WHERE s2.channel = ${session.channel}
+                 AND s2.channel_user_id = ${session.channelUserId}),
+              now()
+            )
+          )
+          WHERE id = ${session.id}
+          RETURNING last_read_by_staff_at
+        `),
+      );
+      if (updatedReadRows[0]?.last_read_by_staff_at) {
+        lastReadByStaffAt = new Date(updatedReadRows[0].last_read_by_staff_at);
+      }
     }
 
     const [
@@ -751,6 +766,7 @@ router.get(
       linkedSubmissionsResult,
       channelLinkRow,
       assignedStaffRow,
+      unreadCountResult,
     ] = await Promise.all([
       includeHistory
         ? db.execute(sql`
@@ -765,7 +781,7 @@ router.get(
                 m.media_r2_key,
                 m.media_mime_type,
                 m.metadata,
-                m.created_at
+                m.created_at AT TIME ZONE 'UTC' AS created_at
               FROM ai_registration_messages m
               INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
               WHERE s2.channel = ${session.channel} AND s2.channel_user_id = ${session.channelUserId}
@@ -786,7 +802,7 @@ router.get(
                 m.media_r2_key,
                 m.media_mime_type,
                 m.metadata,
-                m.created_at
+                m.created_at AT TIME ZONE 'UTC' AS created_at
               FROM ai_registration_messages m
               WHERE m.session_id = ${session.id}
               ORDER BY m.created_at DESC
@@ -795,7 +811,7 @@ router.get(
             ORDER BY recent.created_at ASC
           `),
       db.execute(sql`
-        SELECT max(m.created_at) AS last_inbound_at
+        SELECT max(m.created_at) AT TIME ZONE 'UTC' AS last_inbound_at
         FROM ai_registration_messages m
         INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
         WHERE s2.channel = ${session.channel}
@@ -817,7 +833,7 @@ router.get(
           sub.session_id,
           sub.status,
           sub.booking_id,
-          sub.created_at,
+          sub.created_at AT TIME ZONE 'UTC' AS created_at,
           COALESCE(sub.review_data->>'fullName', sub.snapshot->>'fullName') AS full_name,
           b.reference AS booking_ref,
           b.status AS booking_status,
@@ -853,6 +869,23 @@ router.get(
             where: eq(profilesTable.id, session.assignedStaffId),
             columns: { id: true, fullName: true },
           })
+        : Promise.resolve(null),
+      !markRead
+        ? db.execute(sql`
+            SELECT count(*)::int AS unread_count
+            FROM ai_registration_messages m
+            INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+            WHERE s2.channel = ${session.channel}
+              AND s2.channel_user_id = ${session.channelUserId}
+              AND m.direction = 'inbound'
+              AND (m.created_at AT TIME ZONE 'UTC') > COALESCE(
+                (SELECT max(sr.last_read_by_staff_at)
+                 FROM ai_registration_sessions sr
+                 WHERE sr.channel = ${session.channel}
+                   AND sr.channel_user_id = ${session.channelUserId}),
+                '1970-01-01'::timestamptz
+              )
+          `)
         : Promise.resolve(null),
     ]);
 
@@ -1015,11 +1048,9 @@ router.get(
       lastMessageBody: lastMsg?.body ?? null,
       lastMessageDirection: lastMsg?.direction ?? null,
       lastMessageSender: lastMsg?.sender ?? null,
-      unreadCount: markRead ? 0 : messages.filter(
-        (m) =>
-          m.direction === "inbound" &&
-          (!lastReadByStaffAt || new Date(m.createdAt).getTime() > new Date(lastReadByStaffAt).getTime()),
-      ).length,
+      unreadCount: markRead
+        ? 0
+        : Number(rowsOf<{ unread_count: number }>(unreadCountResult)[0]?.unread_count ?? 0),
       failedJobsCount: failedJobs.length,
       lastJobError: failedJobs[0]?.lastError ?? null,
       linkedRole: linkedActor?.role ?? null,
@@ -1074,59 +1105,83 @@ router.post(
 
     const now = new Date();
     const channelMessageId = `staff:${randomUUID()}`;
-    const [insertedMessage] = await db
-      .insert(aiRegistrationMessagesTable)
-      .values({
-        id: randomUUID(),
-        sessionId: session.id,
-        direction: "outbound",
-        type: "text",
-        body: text,
-        channelMessageId,
-        metadata: {
-          sender: "staff",
-          staffId: staffProfile.id,
-          staffName: staffProfile.fullName,
-        },
-        createdAt: now,
-      })
-      .returning();
+    const { insertedMessage, updatedSession } = await registrationTransaction(async () => {
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${session.channel}:${session.channelUserId}`}, 0))`,
+      );
 
-    const [updatedSession] = await db
-      .update(aiRegistrationSessionsTable)
-      .set({
+      const [inserted] = await db
+        .insert(aiRegistrationMessagesTable)
+        .values({
+          id: randomUUID(),
+          sessionId: session.id,
+          direction: "outbound",
+          type: "text",
+          body: text,
+          channelMessageId,
+          metadata: {
+            sender: "staff",
+            staffId: staffProfile.id,
+            staffName: staffProfile.fullName,
+          },
+          createdAt: now,
+        })
+        .returning();
+
+      const sessionUpdates = {
         lastMessageAt: now,
         lastStaffReplyAt: now,
-        lastReadByStaffAt: now,
+        lastReadByStaffAt: sql`GREATEST(now(), ${now.toISOString()}::timestamptz)`,
         assignedStaffId: staffProfile.id,
         ...(pauseBot ? { humanTakeover: true } : {}),
         updatedAt: now,
-      })
-      .where(eq(aiRegistrationSessionsTable.id, session.id))
-      .returning();
+      };
 
-    await db.insert(aiRegistrationAuditTable).values({
-      id: randomUUID(),
-      sessionId: session.id,
-      event: "staff_reply_sent",
-      actor: `staff:${staffProfile.id}`,
-      metadata: {
-        channel: session.channel,
-        pauseBot,
-        messageId: insertedMessage?.id ?? null,
-        length: text.length,
-      },
-    });
+      const [updated] = await db
+        .update(aiRegistrationSessionsTable)
+        .set(sessionUpdates)
+        .where(eq(aiRegistrationSessionsTable.id, session.id))
+        .returning();
 
-    await db.insert(userActivityTable).values({
-      id: randomUUID(),
-      userId: staffProfile.id,
-      eventType: "ai_registration_staff_reply",
-      metadata: {
+      const latestSession = await db.query.aiRegistrationSessionsTable.findFirst({
+        where: and(
+          eq(aiRegistrationSessionsTable.channel, session.channel),
+          eq(aiRegistrationSessionsTable.channelUserId, session.channelUserId),
+        ),
+        orderBy: [desc(aiRegistrationSessionsTable.createdAt), desc(aiRegistrationSessionsTable.id)],
+      });
+      if (latestSession && latestSession.id !== session.id) {
+        await db
+          .update(aiRegistrationSessionsTable)
+          .set(sessionUpdates)
+          .where(eq(aiRegistrationSessionsTable.id, latestSession.id));
+      }
+
+      await db.insert(aiRegistrationAuditTable).values({
+        id: randomUUID(),
         sessionId: session.id,
-        channel: session.channel,
-        pauseBot,
-      },
+        event: "staff_reply_sent",
+        actor: `staff:${staffProfile.id}`,
+        metadata: {
+          channel: session.channel,
+          pauseBot,
+          messageId: inserted?.id ?? null,
+          length: text.length,
+        },
+      });
+
+      await db.insert(userActivityTable).values({
+        id: randomUUID(),
+        userId: staffProfile.id,
+        eventType: "ai_registration_staff_reply",
+        metadata: {
+          sessionId: session.id,
+          channel: session.channel,
+          pauseBot,
+        },
+      });
+
+      return { insertedMessage: inserted, updatedSession: updated };
     });
 
     return res.json({
@@ -1176,73 +1231,215 @@ router.patch(
     }
 
     const now = new Date();
-    const updates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
-      updatedAt: now,
-    };
+    const { updatedSession, notifiedUser } = await registrationTransaction(async () => {
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${session.channel}:${session.channelUserId}`}, 0))`,
+      );
 
-    if (needsAssistance !== undefined) {
-      updates.needsAssistance = needsAssistance;
-      if (needsAssistance === false) {
-        updates.assistanceReason = null;
-      } else {
-        updates.assistanceRequestedAt = session.assistanceRequestedAt ?? now;
-        if (assistanceReason !== undefined) {
-          updates.assistanceReason = assistanceReason;
+      const currentSession =
+        (await db.query.aiRegistrationSessionsTable.findFirst({
+          where: eq(aiRegistrationSessionsTable.id, session.id),
+        })) ?? session;
+
+      const updates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
+        updatedAt: now,
+      };
+
+      if (needsAssistance !== undefined) {
+        updates.needsAssistance = needsAssistance;
+        if (needsAssistance === false) {
+          updates.assistanceReason = null;
+          updates.assistanceRequestedAt = null;
+        } else {
+          updates.assistanceRequestedAt = currentSession.assistanceRequestedAt ?? now;
+          if (assistanceReason !== undefined) {
+            updates.assistanceReason = assistanceReason;
+          }
+        }
+      } else if (assistanceReason !== undefined) {
+        updates.assistanceReason = assistanceReason;
+      }
+
+      if (humanTakeover !== undefined) {
+        updates.humanTakeover = humanTakeover;
+        if (humanTakeover === true && assignedStaffId === undefined && !currentSession.assignedStaffId) {
+          updates.assignedStaffId = staffProfile.id;
         }
       }
-    } else if (assistanceReason !== undefined) {
-      updates.assistanceReason = assistanceReason;
-    }
 
-    if (humanTakeover !== undefined) {
-      updates.humanTakeover = humanTakeover;
-      if (humanTakeover === true && assignedStaffId === undefined && !session.assignedStaffId) {
-        updates.assignedStaffId = staffProfile.id;
+      if (assignedStaffId !== undefined) {
+        updates.assignedStaffId = assignedStaffId;
       }
-    }
 
-    if (assignedStaffId !== undefined) {
-      updates.assignedStaffId = assignedStaffId;
-    }
+      const [updated] = await db
+        .update(aiRegistrationSessionsTable)
+        .set(updates)
+        .where(eq(aiRegistrationSessionsTable.id, currentSession.id))
+        .returning();
 
-    const [updatedSession] = await db
-      .update(aiRegistrationSessionsTable)
-      .set(updates)
-      .where(eq(aiRegistrationSessionsTable.id, session.id))
-      .returning();
+      const latestSession = await db.query.aiRegistrationSessionsTable.findFirst({
+        where: and(
+          eq(aiRegistrationSessionsTable.channel, currentSession.channel),
+          eq(aiRegistrationSessionsTable.channelUserId, currentSession.channelUserId),
+        ),
+        orderBy: [desc(aiRegistrationSessionsTable.createdAt), desc(aiRegistrationSessionsTable.id)],
+      });
+      if (latestSession && latestSession.id !== currentSession.id) {
+        const latestUpdates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
+          updatedAt: now,
+        };
+        if (needsAssistance !== undefined) {
+          latestUpdates.needsAssistance = needsAssistance;
+          if (needsAssistance === false) {
+            latestUpdates.assistanceReason = null;
+            latestUpdates.assistanceRequestedAt = null;
+          } else {
+            latestUpdates.assistanceRequestedAt =
+              latestSession.assistanceRequestedAt ?? currentSession.assistanceRequestedAt ?? now;
+            if (assistanceReason !== undefined) {
+              latestUpdates.assistanceReason = assistanceReason;
+            }
+          }
+        } else if (assistanceReason !== undefined) {
+          latestUpdates.assistanceReason = assistanceReason;
+        }
+        if (humanTakeover !== undefined) {
+          latestUpdates.humanTakeover = humanTakeover;
+          if (humanTakeover === true && assignedStaffId === undefined && !latestSession.assignedStaffId) {
+            latestUpdates.assignedStaffId = staffProfile.id;
+          }
+        }
+        if (assignedStaffId !== undefined) {
+          latestUpdates.assignedStaffId = assignedStaffId;
+        }
+        await db
+          .update(aiRegistrationSessionsTable)
+          .set(latestUpdates)
+          .where(eq(aiRegistrationSessionsTable.id, latestSession.id));
+      }
 
-    await db.insert(aiRegistrationAuditTable).values({
-      id: randomUUID(),
-      sessionId: session.id,
-      event: "assistance_updated",
-      actor: `staff:${staffProfile.id}`,
-      metadata: {
-        needsAssistance,
-        humanTakeover,
-        assignedStaffId,
-        assistanceReason: needsAssistance === false ? null : assistanceReason,
-        notifyUserOnResume: Boolean(notifyUserOnResume),
-      },
-    });
-
-    let notifiedUser = false;
-    if (humanTakeover === false && notifyUserOnResume === true) {
-      await enqueueReply(
-        session.channel,
-        session.channelUserId,
-        {
-          text: "Our staff has finished assisting you — the automated registration assistant is back online! Send /menu anytime.",
+      await db.insert(aiRegistrationAuditTable).values({
+        id: randomUUID(),
+        sessionId: currentSession.id,
+        event: "assistance_updated",
+        actor: `staff:${staffProfile.id}`,
+        metadata: {
+          needsAssistance,
+          humanTakeover,
+          assignedStaffId,
+          assistanceReason: needsAssistance === false ? null : assistanceReason,
+          notifyUserOnResume: Boolean(notifyUserOnResume),
         },
-        `handback:${session.id}:${randomUUID().slice(0, 8)}`,
-        session.id,
-      );
-      notifiedUser = true;
-    }
+      });
+
+      let didNotify = false;
+      if (
+        currentSession.humanTakeover === true &&
+        humanTakeover === false &&
+        notifyUserOnResume === true
+      ) {
+        let canNotify = true;
+        if (currentSession.channel === "whatsapp") {
+          const lastInbound =
+            rowsOf<{ last_inbound_at: string | Date | null }>(
+              await db.execute(sql`
+                SELECT max(m.created_at) AT TIME ZONE 'UTC' AS last_inbound_at
+                FROM ai_registration_messages m
+                INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+                WHERE s2.channel = ${currentSession.channel}
+                  AND s2.channel_user_id = ${currentSession.channelUserId}
+                  AND m.direction = 'inbound'
+              `),
+            )[0]?.last_inbound_at ?? null;
+          canNotify = Boolean(
+            lastInbound &&
+              Date.now() - new Date(lastInbound).getTime() < 24 * 60 * 60 * 1000,
+          );
+        }
+        if (canNotify) {
+          await enqueueReply(
+            currentSession.channel,
+            currentSession.channelUserId,
+            {
+              text: "Our staff has finished assisting you — the automated registration assistant is back online! Send /menu anytime.",
+            },
+            `handback:${currentSession.id}:${randomUUID().slice(0, 8)}`,
+            currentSession.id,
+          );
+          didNotify = true;
+        }
+      }
+
+      return { updatedSession: updated, notifiedUser: didNotify };
+    });
 
     return res.json({
       session: updatedSession ?? session,
       notifiedUser,
     });
+  },
+);
+
+router.get(
+  "/admin/ai-registrations/conversations/:sessionId/messages/:messageId/media",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const session = await db.query.aiRegistrationSessionsTable.findFirst({
+      where: eq(aiRegistrationSessionsTable.id, req.params.sessionId),
+      columns: { id: true, channel: true, channelUserId: true },
+    });
+    if (!session) return res.status(404).json({ error: "Conversation not found" });
+
+    const [msgRow] = await db
+      .select({
+        id: aiRegistrationMessagesTable.id,
+        mediaR2Key: aiRegistrationMessagesTable.mediaR2Key,
+        mediaMimeType: aiRegistrationMessagesTable.mediaMimeType,
+      })
+      .from(aiRegistrationMessagesTable)
+      .innerJoin(
+        aiRegistrationSessionsTable,
+        eq(aiRegistrationMessagesTable.sessionId, aiRegistrationSessionsTable.id),
+      )
+      .where(
+        and(
+          eq(aiRegistrationMessagesTable.id, req.params.messageId),
+          eq(aiRegistrationMessagesTable.sessionId, session.id),
+          eq(aiRegistrationSessionsTable.channel, session.channel),
+          eq(aiRegistrationSessionsTable.channelUserId, session.channelUserId),
+        ),
+      )
+      .limit(1);
+
+    if (!msgRow?.mediaR2Key) return res.status(404).json({ error: "Media not found" });
+    if (
+      (!msgRow.mediaR2Key.startsWith("passports/ai/") &&
+        !msgRow.mediaR2Key.startsWith("support/ai/")) ||
+      msgRow.mediaR2Key.includes("..")
+    ) {
+      return res.status(403).json({ error: "Invalid media key" });
+    }
+
+    try {
+      const file = await getFromR2(msgRow.mediaR2Key);
+      res.setHeader(
+        "Content-Type",
+        file.contentType || msgRow.mediaMimeType || "application/octet-stream",
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+      const body = file.body as any;
+      if (typeof body?.pipe === "function") {
+        body.pipe(res);
+      } else {
+        res.send(Buffer.from(await body.transformToByteArray()));
+      }
+      return;
+    } catch {
+      req.log.error("Failed to fetch conversation media from R2");
+      return res.status(500).json({ error: "Failed to load conversation media" });
+    }
   },
 );
 

@@ -163,6 +163,7 @@ export const WhatsAppAdapter: ChannelAdapter = {
   async fetchMedia({ mediaId }) {
     if (!mediaId) throw new Error("Missing WhatsApp media id");
     const { whatsappAccessToken: ACCESS_TOKEN, whatsappApiVersion: API_VERSION } = await getRegistrationConfig();
+    if (!ACCESS_TOKEN) throw new Error("Meta WhatsApp is not configured");
     const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
     const metaRes = await fetch(`${GRAPH_BASE}/${encodeURIComponent(mediaId)}`, {
       headers: { Authorization: `Bearer ${ACCESS_TOKEN}` },
@@ -255,6 +256,9 @@ async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promis
     whatsappPhoneNumberId: PHONE_NUMBER_ID,
     whatsappApiVersion: API_VERSION,
   } = await getRegistrationConfig();
+  if (!ACCESS_TOKEN || !PHONE_NUMBER_ID) {
+    throw new Error("Meta WhatsApp is not configured");
+  }
   const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
 
   let res: Response;
@@ -281,7 +285,23 @@ async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promis
 
   const retryable = res.status === 429 || res.status >= 500;
   if (!retryable || attempt >= 3) {
-    throw new Error(`WhatsApp send failed: HTTP ${res.status}`);
+    let metaCode: number | undefined;
+    try {
+      const errBody = (await res.json()) as { error?: { code?: unknown } } | null;
+      const rawCode = errBody?.error?.code;
+      if (typeof rawCode === "number" && Number.isInteger(rawCode)) {
+        metaCode = rawCode;
+      } else if (typeof rawCode === "string" && /^\d{1,10}$/.test(rawCode.trim())) {
+        metaCode = Number(rawCode.trim());
+      }
+    } catch {
+      // Ignore non-JSON error responses
+    }
+    const codeSuffix =
+      metaCode !== undefined
+        ? ` (code ${metaCode})${metaCode === 131047 ? " (24h window closed)" : ""}`
+        : "";
+    throw new Error(`WhatsApp send failed: HTTP ${res.status}${codeSuffix}`);
   }
 
   const delayMs = parseRetryAfterMs(
