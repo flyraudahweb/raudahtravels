@@ -1496,4 +1496,120 @@ describe("real PostgreSQL + Express E2E layer", () => {
     );
     expect(countAfter).toBe(countBefore);
   });
+
+  it("generates, reuses, regenerates and sends Paystack payment links from Admin AI Registrations to WhatsApp", async () => {
+    const sender = "2348055551212";
+    await waTurn(sender, "/start");
+    await waTurn(sender, "Sadiq Abubakar");
+    await waTurn(sender, "08055551212");
+    await waTurn(sender, "1");
+    await waTurn(sender, "", "image", jpg);
+    await waTurn(sender, "1");
+
+    const sub = (await dbModule.pool.query("SELECT * FROM ai_registration_submissions")).rows[0];
+    expect(sub.status).toBe("pending_review");
+
+    // 1. Unapproved submission rejects payment-link creation (409)
+    const preApprovePay = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", { sendToChat: true });
+    expect(preApprovePay.status).toBe(409);
+
+    // 2. Configure Paystack test key in site_settings + stub Paystack HTTP endpoints
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value) VALUES
+        ($1, 'paystack_enabled', 'true'::jsonb),
+        ($2, 'paystack_secret_key', '"sk_test_channel_paylink_secret"'::jsonb),
+        ($3, 'paystack_public_key', '"pk_test_channel_paylink_public"'::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [randomUUID(), randomUUID(), randomUUID()],
+    );
+
+    const realFetch = globalThis.fetch;
+    let initSeq = 0;
+    const paystackCalls: Array<{ url: string; body?: any }> = [];
+    vi.stubGlobal("fetch", async (input: any, init?: any) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
+      if (url.startsWith("https://api.paystack.co/integration/payment_session_timeout")) {
+        return Response.json({ status: true, data: { payment_session_timeout: 3600 } });
+      }
+      if (url.startsWith("https://api.paystack.co/transaction/initialize")) {
+        initSeq++;
+        const body = JSON.parse(String(init?.body || "{}"));
+        paystackCalls.push({ url, body });
+        return Response.json({
+          status: true,
+          data: {
+            authorization_url: `https://checkout.paystack.com/link-${initSeq}`,
+            access_code: `access-${initSeq}`,
+            reference: body.reference,
+          },
+        });
+      }
+      if (url.startsWith("https://api.paystack.co/transaction/verify/")) {
+        const ref = decodeURIComponent(url.split("/transaction/verify/")[1]);
+        return Response.json({ status: true, data: { reference: ref, status: "abandoned", domain: "test", currency: "NGN" } });
+      }
+      return realFetch(input, init);
+    });
+
+    try {
+      // 3. Approve creates booking + initializes first Paystack link automatically
+      const approveRes = await api(`/admin/ai-registrations/${sub.id}/approve`, "POST", {});
+      expect(approveRes.status).toBe(200);
+      const approveBody = await approveRes.json();
+      expect(approveBody.paymentCheckout?.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
+      expect(approveBody.paymentCheckoutError).toBeNull();
+
+      // 4. GET /admin/ai-registrations returns enriched booking & activePaymentLink
+      const listRes = await api("/admin/ai-registrations?status=approved");
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json();
+      expect(listBody.submissions[0].booking).toMatchObject({
+        reference: approveBody.booking.reference,
+        balanceNgn: 150_000,
+      });
+      expect(listBody.submissions[0].activePaymentLink?.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
+
+      // 5. Re-sending with default amount reuses the active link and sends a fresh WhatsApp message with custom note
+      const resendRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
+        sendToChat: true,
+        customMessage: "Assalamu Alaikum Sadiq, please pay before Friday to lock your seat.",
+      });
+      expect(resendRes.status).toBe(200);
+      const resendBody = await resendRes.json();
+      expect(resendBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-1");
+      expect(resendBody.paymentCheckout.reused).toBe(true);
+      expect(resendBody.sentToChat).toBe(true);
+      expect(resendBody.channel).toBe("whatsapp");
+      expect(initSeq).toBe(1);
+
+      const { processNextJob } = await import("../src/services/channels/ChannelQueue");
+      while (await processNextJob()) {}
+      const sentTexts = mocks.twilioSend.mock.calls.map((c: any[]) => String(c[1]?.text || ""));
+      expect(sentTexts.some((t) => t.includes("Assalamu Alaikum Sadiq") && t.includes("https://checkout.paystack.com/link-1"))).toBe(true);
+
+      // 6. Regenerate with custom partial deposit (₦50,000) retires old checkout and creates a new Paystack link
+      const partialRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
+        sendToChat: false,
+        regenerate: true,
+        amountNgn: 50_000,
+      });
+      expect(partialRes.status).toBe(200);
+      const partialBody = await partialRes.json();
+      expect(partialBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-2");
+      expect(partialBody.paymentCheckout.amountNgn).toBe(50_000);
+      expect(partialBody.paymentCheckout.reused).toBe(false);
+      expect(partialBody.sentToChat).toBe(false);
+      expect(paystackCalls[1].body.amount).toBe(5_000_000);
+
+      // 7. Rejects payment link once booking is fully paid (409)
+      await dbModule.pool.query("UPDATE bookings SET amount_paid = total_price, status = 'confirmed' WHERE id = $1", [
+        approveBody.booking.id,
+      ]);
+      const paidRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", { sendToChat: true });
+      expect(paidRes.status).toBe(409);
+      expect((await paidRes.json()).error).toContain("already fully paid");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
