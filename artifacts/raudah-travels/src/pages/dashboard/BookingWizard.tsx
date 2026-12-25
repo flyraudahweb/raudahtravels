@@ -1202,7 +1202,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
               <div className="bg-muted/40 rounded-lg p-4 space-y-2 text-sm border">
                 <p className="font-semibold mb-1">Booking Summary</p>
                 <div className="flex justify-between"><span className="text-muted-foreground">Package</span><span className="font-medium">{pkg.name}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Name</span><span>{personalForm.civility ? `${personalForm.civility} ` : ""}{fullName || "—"}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Name</span><span>{fullName || "—"}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Pilgrims</span><span>{pilgrimCount}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Departure</span><span>{new Date(pkg.departureDate).toLocaleDateString()}</span></div>
                 {packageDateId && (() => {

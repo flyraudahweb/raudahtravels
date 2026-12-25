@@ -230,6 +230,43 @@ beforeEach(async () => {
 });
 
 describe("Agent Commission Payment Management System", () => {
+  it("keeps individual naira amounts separate and rejects a naira amount entered as a percentage", async () => {
+    const register = () => registrationService.createBooking({
+      packageId, agentId: agentAId, firstName: "Cash", lastName: "Fixture",
+      paymentMethod: "paystack", registeredByStaffId: superAdminId,
+    });
+    await dbModule.pool.query("UPDATE agents SET commission_rate=200000 WHERE id=$1", [agentAId]);
+    await expect(register()).rejects.toThrow(/100%/);
+    for (const value of [100000, 200000, 300000]) {
+      await dbModule.pool.query("UPDATE agents SET commission_type='fixed',commission_rate=$2 WHERE id=$1", [agentAId, value]);
+      const { booking } = await register();
+      expect(Number(booking.totalPrice)).toBe(500000 - value);
+    }
+    const dashboard = await api("/admin/commission-payments/dashboard", { user: "clerk-super" });
+    expect(dashboard.json).toMatchObject({ totalCommissionEarned: 600000, unpaidBookingCount: 3, unpaidBookingCommission: 600000 });
+    expect((await dbModule.pool.query("SELECT count(*)::int AS n FROM bookings")).rows[0].n).toBe(3);
+  });
+
+  it("flags a cancelled booking and blocks its payout without destroying the source", async () => {
+    const { booking } = await registrationService.createBooking({
+      packageId, agentId: agentBId, firstName: "Cancelled", lastName: "Fixture",
+      paymentMethod: "paystack", registeredByStaffId: superAdminId,
+    });
+    await dbModule.pool.query("UPDATE bookings SET status='cancelled' WHERE id=$1", [booking.id]);
+    const dashboard = await api("/admin/commission-payments/dashboard", { user: "clerk-super" });
+    expect(dashboard.json).toMatchObject({ cancelledBookingCount: 1, cancelledBookingCommission: 50000, unpaidBookingCount: 0 });
+    const record = (await dbModule.pool.query("SELECT id FROM commission_records WHERE booking_id=$1", [booking.id])).rows[0];
+    const detail = await api("/admin/commission-payments/records/" + record.id, { user: "clerk-super" });
+    expect(detail.json.record).toMatchObject({ bookingCancelled: true, availableToPay: 0 });
+    const res = await api("/admin/commission-payments/payments", {
+      method: "POST", user: "clerk-accounts",
+      body: { agentId: agentBId, paymentMethod: "cash", cashVoucherNumber: "VOID-101", idempotencyKey: randomUUID(),
+        allocations: [{ commissionRecordId: record.id, amount: 50000 }] },
+    });
+    expect(res.status).toBe(409);
+    expect(res.json.code).toBe("COMMISSION_SOURCE_CHANGED");
+  });
+
   it("syncs online booking commissions from existing calculation logic and tracks offline commissions alongside them", async () => {
     // 1. Online booking created using existing RegistrationService (10% of ₦500,000 = ₦50,000 commission)
     const { booking } = await registrationService.createBooking({
@@ -294,6 +331,7 @@ describe("Agent Commission Payment Management System", () => {
     expect(onlineRec.customerName).toContain("Ibrahim");
     expect(onlineRec.bookingAmount).toBe(500000);
     expect(onlineRec.commissionAmount).toBe(50000);
+    expect(onlineRec.possibleDiscount).toBe(true);
     expect(onlineRec.outstandingBalance).toBe(50000);
     expect(onlineRec.status).toBe("unpaid");
 

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle, BedDouble, CalendarDays, CarFront, TrainFront, ClipboardList, RefreshCw, Search, Users, FileText, Ticket, PlaneLanding,
 } from "lucide-react";
-import { checkRoom, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
+import { checkRoom, roomConflict, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
 import { GroundActions } from "./GroundPilgrim";
 
 const field = "min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
@@ -20,18 +20,26 @@ async function fetchRoster(signal: AbortSignal): Promise<GroundRecord[]> {
   return response.json();
 }
 
-function RoomCheck({ rule }: { rule: ReturnType<typeof roomGuidance> }) {
+function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: boolean) => void }) {
   const [occupancy, setOccupancy] = useState("");
   const [mixed, setMixed] = useState("");
+  const [verified, setVerified] = useState(false);
+  function update(total: string, sharing: string, confirmed = false) {
+    setOccupancy(total);
+    setMixed(sharing);
+    setVerified(confirmed);
+    const complete = !!total && !!sharing && !roomConflict(rule, Number(total), sharing === "yes");
+    onReady((!rule.attention && !total && !sharing) || (complete && (!rule.review || confirmed)));
+  }
   return <details className="mt-3 border-t border-slate-200 pt-3">
     <summary className="cursor-pointer text-sm font-bold text-[#2D3199]">Check a proposed room</summary>
     <div className="mt-3 grid gap-3 sm:grid-cols-2">
       <label className="space-y-1 text-xs font-semibold">Total people in the room
         <input className={field} type="number" min={1} inputMode="numeric" value={occupancy}
-          placeholder="Include this pilgrim" onChange={event => setOccupancy(event.target.value)} />
+          placeholder="Include this pilgrim" onChange={event => update(event.target.value, mixed)} />
       </label>
       <label className="space-y-1 text-xs font-semibold">Sharing with another booking?
-        <select className={field} value={mixed} onChange={event => setMixed(event.target.value)}>
+        <select className={field} value={mixed} onChange={event => update(occupancy, event.target.value)}>
           <option value="">Select</option><option value="yes">Yes</option><option value="no">No</option>
         </select>
       </label>
@@ -39,6 +47,12 @@ function RoomCheck({ rule }: { rule: ReturnType<typeof roomGuidance> }) {
     <div aria-live="polite" className="mt-2 text-sm font-semibold text-slate-800">
       {occupancy && mixed && checkRoom(rule, Number(occupancy), mixed === "yes")}
     </div>
+    {rule.review && occupancy && mixed && !roomConflict(rule, Number(occupancy), mixed === "yes") &&
+      <label className="mt-3 flex items-start gap-2 text-sm font-medium">
+        <input type="checkbox" className="mt-0.5 size-4 accent-indigo-800" checked={verified}
+          onChange={e => update(occupancy, mixed, e.target.checked)} />
+        I verified the room and requests with the booking team.
+      </label>}
     <p className="mt-1 text-xs text-slate-500">This check does not reserve or assign a room.</p>
   </details>;
 }
@@ -59,6 +73,7 @@ function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request">
 type Entry = { row: GroundRecord; rule: ReturnType<typeof roomGuidance> };
 function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
   const lead = row.lead;
+  const [roomReady, setRoomReady] = useState(!rule.attention);
   return <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm [overflow-wrap:anywhere] sm:p-5">
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_1.05fr_1fr]">
       <div className="min-w-0 space-y-1.5">
@@ -99,8 +114,8 @@ function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
         </div>}
       </div>
     </div>
-    {rule.hasRoom && <RoomCheck rule={rule} />}
-    <GroundActions row={row} task={task} />
+    {rule.hasRoom && task === "arrival" && <RoomCheck rule={rule} onReady={setRoomReady} />}
+    <GroundActions row={row} task={task} roomBlocked={task === "arrival" && !roomReady} />
   </article>;
 }
 
@@ -137,13 +152,23 @@ export default function AdminGroundStaff() {
   const inPackage = entries.filter(({ row }) => !packageId || row.packageId === packageId);
   const departures = Array.from(new Set(inPackage.map(({ row }) => row.departure).filter(Boolean))).sort();
   const today = new Date(roster.dataUpdatedAt).toLocaleDateString("sv-SE", { timeZone: "Asia/Riyadh" });
-  const matches = inPackage.filter(({ row }) => {
+  const scoped = inPackage.filter(({ row }) => {
     const inWindow = departure === "now" ? row.departure <= today && row.returnDate >= today
-      : departure === "future" ? row.departure > today : !departure || row.departure === departure;
+      : departure === "today" ? row.departure === today : departure === "future" ? row.departure > today : !departure || row.departure === departure;
+    return (!tier || packageTier(row) === tier) && inWindow && matchesSearch(row, search);
+  });
+  const pending = scoped.filter(({ row }) => !row.checks.arrival.done);
+  const shortcuts = [
+    { label: "Pending arrivals", icon: PlaneLanding, total: pending.length, section: "arrival", view: "all", tone: "bg-indigo-50 text-indigo-800" },
+    { label: "Rooms to verify", icon: BedDouble, total: pending.filter(item => item.rule.attention).length, section: "arrival", view: "attention", tone: "bg-amber-50 text-amber-800" },
+    { label: "Missing visas", icon: FileText, total: scoped.filter(({row}) => needsTask(row, "visa") && !row.visaAvailable).length, section: "visa", view: "all", tone: "bg-rose-50 text-rose-800" },
+    { label: "Missing tickets", icon: Ticket, total: scoped.filter(({row}) => needsTask(row, "ticket") && !row.ticketAvailable).length, section: "ticket", view: "all", tone: "bg-sky-50 text-sky-800" },
+  ] as const;
+  const matches = scoped.filter(({ row }) => {
     const matchesProgress = !progress || (progress === "missing"
       ? task === "visa" ? !row.visaAvailable : !row.ticketAvailable
       : row.checks[task].done === (progress === "done"));
-    return needsTask(row, task) && matchesProgress && (!tier || packageTier(row) === tier) && inWindow && matchesSearch(row, search);
+    return needsTask(row, task) && matchesProgress;
   });
   const visible = matches.filter(({ rule }) => filter === "all" || rule[filter]);
   function reset() {
@@ -164,6 +189,19 @@ export default function AdminGroundStaff() {
     </header>
     {roster.isError ? <p role="alert" className="rounded-xl bg-rose-50 p-4 text-rose-900">{roster.error.message}</p>
       : !roster.isSuccess ? <p role="status">Loading confirmed bookings…</p> : <>
+      <section aria-label="Booking follow-up" className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
+        {shortcuts.map(({ label, icon: Icon, total, section, view, tone }) => {
+          const next = section === "arrival" ? "pending" : "missing";
+          const selected = task === section && progress === next && filter === view;
+          return <button key={label} type="button" aria-pressed={selected}
+            onClick={() => { setTask(section); setProgress(selected ? "" : next); setFilter(selected ? "all" : view); setLimit(30); }}
+            className={"flex items-center gap-2 rounded-2xl border bg-white p-3 text-left shadow-sm hover:border-indigo-400 sm:gap-3 sm:p-4 " +
+              (selected ? "border-indigo-700 ring-1 ring-indigo-700" : "border-slate-200")}>
+            <span className={"grid size-8 shrink-0 place-items-center rounded-xl sm:size-11 " + tone}><Icon size={19} /></span>
+            <span className="text-xs font-semibold text-slate-600 sm:text-sm"><span className="block text-xl font-black tabular-nums text-slate-900 sm:text-2xl">{total}</span>{label}</span>
+          </button>;
+        })}
+      </section>
       <section aria-label="Roster filters" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-indigo-50 p-1">
           {sections.map(({ key, label, icon: Icon }) => <button type="button" key={key} aria-pressed={task === key}
@@ -176,7 +214,7 @@ export default function AdminGroundStaff() {
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr]">
           <div className="relative sm:col-span-2 lg:col-span-1">
             <Search size={17} className="absolute left-3 top-3.5 text-slate-400" />
-            <input type="search" aria-label="Search confirmed bookings" placeholder="Name, ID tag, reference or request" className={field + " pl-10"}
+            <input type="search" aria-label="Search confirmed bookings" placeholder="Name, ID, airline, reference or request" className={field + " pl-10"}
               value={search} onChange={event => { setSearch(event.target.value); setLimit(30); }} />
           </div>
           <select aria-label="Package" className={field} value={packageId}
@@ -186,6 +224,7 @@ export default function AdminGroundStaff() {
           </select>
           <select aria-label="Departure date" className={field} value={departure} onChange={event => { setDeparture(event.target.value); setLimit(30); }}>
             <option value="">All departures</option>
+            <option value="today">Departing today (KSA)</option>
             <option value="now">Travelling now</option>
             <option value="future">Upcoming departures</option>
             {departures.map(day => <option key={day} value={day}>{displayDate(day)}</option>)}
@@ -215,7 +254,7 @@ export default function AdminGroundStaff() {
         <button type="button" className="py-1 font-bold text-[#2D3199]" onClick={reset}>Clear filters</button>
       </div>
       {visible.length === 0 && <p className="rounded-xl bg-white p-6 text-center">{entries.length ? "No bookings match these filters." : "No confirmed package bookings yet."}</p>}
-      {visible.slice(0, limit).map(item => <RosterCard key={task + item.row.id} task={task} {...item} />)}
+      {visible.slice(0, limit).map(item => <RosterCard key={task + item.row.id + item.row.checks[task].version} task={task} {...item} />)}
       {visible.length > limit && <button type="button" onClick={() => setLimit(limit + 30)}
         className="w-full rounded-xl bg-white p-3 text-sm font-bold text-indigo-900">Show more bookings</button>}
     </>}

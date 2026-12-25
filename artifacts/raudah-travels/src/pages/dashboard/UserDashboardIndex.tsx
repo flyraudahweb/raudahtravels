@@ -59,6 +59,7 @@ const STAT_CARDS = [
 ];
 
 import TravelUpdates from "@/components/ota/TravelUpdates";
+import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
 export default function UserDashboardIndex() {
   const { user } = useUser();
@@ -163,6 +164,9 @@ export default function UserDashboardIndex() {
           );
         })}
       </div>
+
+      {/* WhatsApp & Telegram Fast Chat Registration */}
+      <ChannelRegistrationCard mode="user" allowAccountLink />
 
       {/* Lower panels */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

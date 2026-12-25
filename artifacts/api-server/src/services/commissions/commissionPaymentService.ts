@@ -675,6 +675,30 @@ export interface RecordCommissionPaymentInput {
   idempotencyKey?: string;
 }
 
+// Call after locking the ledger rows, both at submission and at approval.
+async function checkOnlineSources(tx: Tx, ids: string[]) {
+  if (!ids.length) return;
+  const invalid = await tx.execute(sql`
+    SELECT r.id FROM commission_records r
+    LEFT JOIN commissions c ON c.id = r.source_commission_id
+    LEFT JOIN bookings b ON b.id = r.booking_id
+    LEFT JOIN agents a ON a.id = r.agent_id
+    LEFT JOIN packages p ON p.id = b.package_id
+    WHERE r.id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})
+      AND r.booking_type = 'online'
+      AND (b.id IS NULL OR b.status = 'cancelled' OR c.id IS NULL
+        OR c.agent_id <> r.agent_id OR c.booking_id <> r.booking_id
+        OR c.amount <> r.commission_amount OR c.status <> 'pending'
+        OR (a.commission_type = 'percentage' AND a.commission_rate > 100)
+        OR (c.amount > b.total_price AND c.amount > p.price * GREATEST(b.pilgrim_count, 1)
+            AND b.pilgrim_type = 'adult' AND p.price > 0))
+    LIMIT 1
+  `);
+  if (invalid.rows.length) throw new CommissionServiceError(409,
+    "The booking or commission needs finance review before payout. Check the source amount, booking status and agent rate.",
+    "COMMISSION_SOURCE_CHANGED");
+}
+
 export async function recordCommissionPayment(
   input: RecordCommissionPaymentInput,
   actor: CommissionActor,
@@ -949,6 +973,8 @@ export async function recordCommissionPayment(
         }
       }
 
+      await checkOnlineSources(tx, sortedIds);
+
       // 6. Determine workflow status (pending_verification vs completed)
       const thresholdKobo = toKobo(settings.approvalThresholdAmount);
       const requiresApproval =
@@ -1140,6 +1166,7 @@ export async function approveCommissionPayment(
       `);
     }
 
+    await checkOnlineSources(tx, recordIds);
     const now = new Date();
     await tx
       .update(commissionPaymentsTable)
@@ -1341,12 +1368,22 @@ export async function reconcileCommissionPayment(
   });
 }
 
+// The current catalogue price is a review signal only. It may have changed
+// since booking and must never be used to recompute an existing entitlement.
+const bookingReviewFields = {
+  cancelled: sql<boolean>`COALESCE(${bookingsTable.status} = 'cancelled', false)`,
+  possibleDiscount: sql<boolean>`COALESCE(
+    ${bookingsTable.totalPrice} + ${commissionRecordsTable.commissionAmount} =
+      ${packagesTable.price} * ${bookingsTable.pilgrimCount}, false)`,
+};
+
 function serializeCommissionRecord(
   r: typeof commissionRecordsTable.$inferSelect,
   agent?: Pick<
     typeof agentsTable.$inferSelect,
     "id" | "businessName" | "contactPerson" | "agentCode" | "email" | "phone"
   > | null,
+  review?: { cancelled: boolean; possibleDiscount: boolean },
 ) {
   const commissionAmount = Number(r.commissionAmount);
   const amountPaid = Number(r.amountPaid);
@@ -1355,12 +1392,15 @@ function serializeCommissionRecord(
     Math.max(0, toKobo(commissionAmount) - toKobo(amountPaid)),
   );
   const sourceChanged = r.bookingType === "online" && !r.sourceCommissionId;
-  const availableToPay = sourceChanged
+  const bookingCancelled = r.bookingType === "online" && !!review?.cancelled;
+  const availableToPay = sourceChanged || bookingCancelled || r.status === "cancelled"
     ? 0
     : fromKobo(Math.max(0, toKobo(outstandingBalance) - toKobo(pendingVerificationAmount)));
   return {
     id: r.id,
     commissionReference: r.commissionReference,
+    bookingCancelled,
+    possibleDiscount: r.bookingType === "online" && !!review?.possibleDiscount,
     sourceCommissionId: r.sourceCommissionId,
     bookingType: r.bookingType as "online" | "offline",
     agentId: r.agentId,
@@ -1443,7 +1483,7 @@ export async function getDashboardSummary() {
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0),
   );
 
-  const [recordStats, paymentStats, methodStats, typeStats] = await Promise.all([
+  const [recordStats, paymentStats, methodStats, typeStats, bookingStats] = await Promise.all([
     db.execute(sql`
       SELECT
         COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN commission_amount ELSE 0 END), 0) AS total_earned,
@@ -1493,6 +1533,15 @@ export async function getDashboardSummary() {
       WHERE status <> 'cancelled'
       GROUP BY booking_type
     `),
+    db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE b.status = 'cancelled')::int AS cancelled_count,
+        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status = 'cancelled'), 0) AS cancelled_total,
+        COUNT(*) FILTER (WHERE b.status <> 'cancelled' AND b.amount_paid = 0)::int AS unpaid_count,
+        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status <> 'cancelled' AND b.amount_paid = 0), 0) AS unpaid_total
+      FROM commission_records r INNER JOIN bookings b ON b.id = r.booking_id
+      WHERE r.booking_type = 'online' AND r.status <> 'cancelled'
+    `),
   ]);
 
   const r = (recordStats.rows[0] || {}) as Record<string, any>;
@@ -1502,6 +1551,10 @@ export async function getDashboardSummary() {
   const offlineRow = (typeStats.rows as any[]).find((x) => x.booking_type === "offline");
 
   return {
+    cancelledBookingCount: Number(bookingStats.rows[0]?.cancelled_count ?? 0),
+    cancelledBookingCommission: Number(bookingStats.rows[0]?.cancelled_total ?? 0),
+    unpaidBookingCount: Number(bookingStats.rows[0]?.unpaid_count ?? 0),
+    unpaidBookingCommission: Number(bookingStats.rows[0]?.unpaid_total ?? 0),
     totalCommissionEarned: Number(r.total_earned || 0),
     totalCommissionAwaitingPayment: Number(r.total_awaiting || 0),
     totalCommissionPaid: Number(r.total_paid || 0),
@@ -1654,6 +1707,7 @@ export async function listCommissionRecords(
     db
       .select({
         record: commissionRecordsTable,
+        ...bookingReviewFields,
         agent: {
           id: agentsTable.id,
           businessName: agentsTable.businessName,
@@ -1664,6 +1718,8 @@ export async function listCommissionRecords(
         },
       })
       .from(commissionRecordsTable)
+      .leftJoin(bookingsTable, eq(bookingsTable.id, commissionRecordsTable.bookingId))
+      .leftJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
       .leftJoin(agentsTable, eq(agentsTable.id, commissionRecordsTable.agentId))
       .where(where)
       .orderBy(desc(commissionRecordsTable.earnedAt), desc(commissionRecordsTable.createdAt))
@@ -1715,7 +1771,7 @@ export async function listCommissionRecords(
 
   return {
     records: rows.map((row) => ({
-      ...serializeCommissionRecord(row.record, row.agent),
+      ...serializeCommissionRecord(row.record, row.agent, row),
       payments: paymentsByRecord.get(row.record.id) || [],
     })),
     total: Number(countRes[0]?.count || 0),
@@ -1730,6 +1786,7 @@ export async function getCommissionRecordDetail(recordId: string) {
   const row = await db
     .select({
       record: commissionRecordsTable,
+      ...bookingReviewFields,
       agent: {
         id: agentsTable.id,
         businessName: agentsTable.businessName,
@@ -1740,6 +1797,8 @@ export async function getCommissionRecordDetail(recordId: string) {
       },
     })
     .from(commissionRecordsTable)
+    .leftJoin(bookingsTable, eq(bookingsTable.id, commissionRecordsTable.bookingId))
+    .leftJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
     .leftJoin(agentsTable, eq(agentsTable.id, commissionRecordsTable.agentId))
     .where(eq(commissionRecordsTable.id, recordId))
     .limit(1);
@@ -1774,7 +1833,7 @@ export async function getCommissionRecordDetail(recordId: string) {
     .orderBy(desc(commissionPaymentAuditLogsTable.createdAt));
 
   return {
-    record: serializeCommissionRecord(row[0].record, row[0].agent),
+    record: serializeCommissionRecord(row[0].record, row[0].agent, row[0]),
     payments: allocations.map((a) => ({
       ...a.payment,
       totalAmount: Number(a.payment.totalAmount),

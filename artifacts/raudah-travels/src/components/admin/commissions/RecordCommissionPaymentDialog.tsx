@@ -326,12 +326,15 @@ export function RecordCommissionPaymentDialog({
                       </span>
                     </div>
                     <p className="text-xs text-[#64748B] mt-0.5">
-                      Earned: <strong>{fmtNaira(rec.commissionAmount)}</strong> ·
+                      Recorded: <strong>{fmtNaira(rec.commissionAmount)}</strong> ·
                       Paid: {fmtNaira(rec.amountPaid)} · Remaining payable:{" "}
                       <strong className="text-emerald-700">
                         {fmtNaira(rec.availableToPay)}
                       </strong>
                     </p>
+                    {rec.possibleDiscount && <p className="mt-2 text-xs font-semibold text-amber-800">
+                      The booking price plus commission matches the current package price. Check whether the agent already received a discount before paying.
+                    </p>}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="w-36">

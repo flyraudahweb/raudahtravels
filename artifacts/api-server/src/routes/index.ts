@@ -24,6 +24,7 @@ import uploadRouter from "./upload";
 import whatsappRouter from "./whatsapp";
 import telegramRouter from "./telegram";
 import aiRegistrationRouter from "./ai-registration";
+import channelLinksRouter from "./channel-links";
 import { getPackagePaystackKeys, packagePaystackMode, packageSalesModeAllowed } from "../services/payments/packagePaystack";
 import { normalizeSpecialRequestAddons, SPECIAL_REQUEST_ADDONS_SETTING_KEY } from "../services/specialRequests";
 import { roomPrices } from "../services/roomUpgradePricing";
@@ -132,15 +133,18 @@ router.post("/contact", async (req, res) => {
       return res.status(429).json({ error: "Too many requests. Please try again later." });
     }
 
-    const { name, email, phone, subject, message } = req.body;
+    const { name, email, phone, subject, message } = req.body ?? {};
     if (!name || !message) return res.status(400).json({ error: "Name and message are required" });
+    const cap = (value: unknown, max: number) => String(value).trim().slice(0, max);
+    if (email && !/^[^\s@]{1,64}@[^\s@]{1,255}$/.test(String(email).trim()))
+      return res.status(400).json({ error: "Enter a valid email address" });
     await db.insert(contactMessagesTable).values({
       id: randomUUID(),
-      name: String(name),
-      email: email ? String(email) : null,
-      phone: phone ? String(phone) : null,
-      subject: subject ? String(subject) : "General Enquiry",
-      message: String(message),
+      name: cap(name, 120),
+      email: email ? cap(email, 320) : null,
+      phone: phone ? cap(phone, 40) : null,
+      subject: subject ? cap(subject, 200) : "General Enquiry",
+      message: cap(message, 5000),
       status: "unread",
     });
     return res.json({ success: true });
@@ -166,6 +170,7 @@ router.use(uploadRouter);
 router.use(whatsappRouter);
 router.use(telegramRouter);
 router.use(aiRegistrationRouter);
+router.use(channelLinksRouter);
 router.use(ehajjRouter);
 router.use(adminRouter);
 router.use(backupRouter);

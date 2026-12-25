@@ -206,9 +206,10 @@ it("keeps signed-in booking links and disables sold-out or closed bookings", asy
   expect(button("Registration Closed").disabled).toBe(true);
   expect(container.querySelector('a[href="/packages/umrah-a"]')).not.toBeNull();
 });
-it("lets package customers continue without entering passport expiry or issuing authority", async () => {
+it("keeps omitted registration fields hidden even when older settings require them", async () => {
   state.signedIn = true;
-  state.formFields = ["passportExpiry", "passportIssuingAuthority"].map((fieldName) => ({
+  state.formFields = ["passportExpiry", "passportIssuingAuthority", "civility", "placeOfBirth",
+    "ethnicGroup", "levelOfStudy", "underCover", "observation", "roomPreference"].map((fieldName) => ({
     fieldName,
     enabled: true,
     required: true,
@@ -223,6 +224,12 @@ it("lets package customers continue without entering passport expiry or issuing 
   await act(async () => button("Continue").click());
   expect(container.querySelector('label[for="firstName"]')?.textContent).toBe("First Name");
   expect(container.querySelector('label[for="lastName"]')?.textContent).toBe("Last Name");
+  expect(container.textContent).not.toMatch(/Civility|Place of Birth|Ethnic Group|Level of Study|Under Cover|Observation/i);
+  expect(container.textContent).toMatch(/Marital Status/);
+  expect(container.textContent).toMatch(/Mahram/);
+  await act(async () => button("Continue").click());
+  expect(container.textContent).toContain("Contact & Address");
+  expect(container.textContent).not.toMatch(/Departure City|Room Preference/);
 });
 it("collects package departure and room choices once and carries them into checkout", async () => {
   state.signedIn = true;

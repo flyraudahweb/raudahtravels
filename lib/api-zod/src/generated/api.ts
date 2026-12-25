@@ -1488,7 +1488,6 @@ export const ApproveAgentApplicationParams = zod.object({
 export const ApproveAgentApplicationBody = zod.object({
   commissionRate: zod.number().optional(),
   commissionType: zod.enum(["percentage", "fixed"]).optional(),
-  tempPassword: zod.string().optional(),
 });
 
 export const ApproveAgentApplicationResponse = zod.object({
@@ -1504,7 +1503,7 @@ export const ApproveAgentApplicationResponse = zod.object({
     commissionType: zod.enum(["percentage", "fixed"]),
     walletBalance: zod.number(),
     isVerified: zod.boolean(),
-    status: zod.enum(["pending", "active", "suspended"]),
+    status: zod.enum(["pending", "active", "suspended", "blocked"]),
     bio: zod.string().nullish(),
     createdAt: zod.string(),
     user: zod
@@ -1524,7 +1523,6 @@ export const ApproveAgentApplicationResponse = zod.object({
       })
       .nullish(),
   }),
-  tempPassword: zod.string(),
   message: zod.string(),
 });
 
@@ -1551,7 +1549,6 @@ export const CreateAgentDirectBody = zod.object({
   businessName: zod.string(),
   email: zod.string(),
   phone: zod.string(),
-  tempPassword: zod.string(),
   commissionRate: zod.number().optional(),
   commissionType: zod.enum(["percentage", "fixed"]).optional(),
 });
@@ -1580,7 +1577,7 @@ export const UpdateAgentCommissionResponse = zod.object({
   commissionType: zod.enum(["percentage", "fixed"]),
   walletBalance: zod.number(),
   isVerified: zod.boolean(),
-  status: zod.enum(["pending", "active", "suspended"]),
+  status: zod.enum(["pending", "active", "suspended", "blocked"]),
   bio: zod.string().nullish(),
   createdAt: zod.string(),
   user: zod
@@ -1721,7 +1718,7 @@ export const GetAgentProfileResponse = zod.object({
   commissionType: zod.enum(["percentage", "fixed"]),
   walletBalance: zod.number(),
   isVerified: zod.boolean(),
-  status: zod.enum(["pending", "active", "suspended"]),
+  status: zod.enum(["pending", "active", "suspended", "blocked"]),
   bio: zod.string().nullish(),
   createdAt: zod.string(),
   user: zod
@@ -1765,7 +1762,7 @@ export const UpdateAgentProfileResponse = zod.object({
   commissionType: zod.enum(["percentage", "fixed"]),
   walletBalance: zod.number(),
   isVerified: zod.boolean(),
-  status: zod.enum(["pending", "active", "suspended"]),
+  status: zod.enum(["pending", "active", "suspended", "blocked"]),
   bio: zod.string().nullish(),
   createdAt: zod.string(),
   user: zod
@@ -1809,7 +1806,7 @@ export const ListAgentsResponse = zod.object({
       commissionType: zod.enum(["percentage", "fixed"]),
       walletBalance: zod.number(),
       isVerified: zod.boolean(),
-      status: zod.enum(["pending", "active", "suspended"]),
+      status: zod.enum(["pending", "active", "suspended", "blocked"]),
       bio: zod.string().nullish(),
       createdAt: zod.string(),
       user: zod
@@ -1868,7 +1865,7 @@ export const ApproveAgentResponse = zod.object({
   commissionType: zod.enum(["percentage", "fixed"]),
   walletBalance: zod.number(),
   isVerified: zod.boolean(),
-  status: zod.enum(["pending", "active", "suspended"]),
+  status: zod.enum(["pending", "active", "suspended", "blocked"]),
   bio: zod.string().nullish(),
   createdAt: zod.string(),
   user: zod

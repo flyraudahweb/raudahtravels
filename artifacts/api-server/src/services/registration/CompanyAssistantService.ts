@@ -51,11 +51,18 @@ export function isCompanyQuestion(
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
   // Never hijack explicit bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip)\b/i.test(text)) {
+  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip|back|agent|link|unlink|logout|whoami|my|recent|instant_book|use_my_phone|pkg_next|pkg_prev)\b/i.test(text)) {
     return false;
   }
-  // Never hijack field correction syntax ("name: ...", "phone: ...", etc.)
-  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?)\s*(?:is|:|=)\s*.+$/i.test(text)) {
+  // Never hijack portal link codes or package deep links
+  if (/^(LINK-[A-Z0-9]{4,12}|register\s+pkg_[A-Za-z0-9_-]+)$/i.test(text)) {
+    return false;
+  }
+  // Never hijack field correction syntax ("name: ...", "phone: ...", "package: ...", etc.)
+  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?|package)\s*(?:is|:|=)\s*.+$/i.test(text)) {
+    return false;
+  }
+  if (/^(?:edit|change)\s+(name|phone|email|passport|package)\b/i.test(text)) {
     return false;
   }
   // Never hijack a phone number when awaiting contact
@@ -65,6 +72,11 @@ export function isCompanyQuestion(
   // In pending_review, any non-command question or company topic is answered directly
   if (sessionStatus === "pending_review") {
     return text.includes("?") || QUESTION_OPENER_RE.test(text) || COMPANY_TOPIC_RE.test(text);
+  }
+  // When awaiting a pilgrim's name, do not let bare location/topic words (e.g. "Musa Kano",
+  // "Ibrahim Abuja", "Aisha Lagos") hijack the name unless phrased as a question.
+  if (currentStep === "awaiting_name") {
+    return text.includes("?") || QUESTION_OPENER_RE.test(text);
   }
 
   return text.includes("?") || QUESTION_OPENER_RE.test(text) || COMPANY_TOPIC_RE.test(text);

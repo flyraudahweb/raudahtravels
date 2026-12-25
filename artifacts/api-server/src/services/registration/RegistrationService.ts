@@ -1,11 +1,12 @@
+import { agentCommission } from "../commissions/rates";
+import { assistedPrice } from "./pricing";
 import { registrationDb as db, registrationTransaction } from "./database";
 import {
   bookingsTable, packagesTable, profilesTable, visaApplicationsTable, packageDatesTable,
   paymentsTable, commissionsTable, agentsTable, agentPackageDiscountsTable,
-  siteSettingsTable,
 } from "@workspace/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { getSpecialRequestAddons, resolveSelectedSpecialRequests } from "../specialRequests";
 import { resolveBookingRoom } from "../roomUpgradePricing";
 
@@ -43,6 +44,8 @@ export interface CreateBookingInput {
 
   /** Who performed this registration (staff profile id), if any */
   registeredByStaffId?: string;
+  requestWalletApproval?: boolean;
+  registrationId?: string;
   /** Intake source — defaults to "direct" to preserve existing behavior */
   source?: "direct" | "whatsapp_ai" | "telegram_ai";
   aiSessionId?: string;
@@ -64,7 +67,7 @@ export class RegistrationError extends Error {
  * commission, visa application, and payment record creation are identical
  * for both callers — only the caller-supplied fields and attribution differ.
  */
-export async function createBooking(input: CreateBookingInput): Promise<{ booking: any; reference: string }> {
+export async function createBooking(input: CreateBookingInput): Promise<{ booking: any; reference: string; replayed?: boolean }> {
   const agentIdValue = nullify(input.agentId) as string | undefined;
   const reference = `RDH-${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
   const resolvedFullName = (nullify(input.fullName) as string | undefined)
@@ -72,9 +75,27 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     || undefined;
 
   let booking: any;
+  let replayed = false;
+  const checkoutKey = input.registrationId && input.registeredByStaffId
+    ? createHash("sha256").update(JSON.stringify(["staff", input.registeredByStaffId, input.registrationId])).digest("hex")
+    : undefined;
+  const fingerprint = checkoutKey ? createHash("sha256").update(JSON.stringify(input)).digest("hex") : undefined;
 
   await registrationTransaction(async () => {
     const tx = db;
+    if (checkoutKey) {
+      // Serialize retries before creating a profile or taking a package place.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKey}, 0))`);
+      const saved = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.checkoutKey, checkoutKey) });
+      if (saved) {
+        if (saved.isArchived || saved.status === "cancelled" || saved.registeredByStaffId !== input.registeredByStaffId ||
+            (saved.customData as { registrationFingerprint?: string } | null)?.registrationFingerprint !== fingerprint)
+          throw new RegistrationError("This registration has already been saved. Check the existing booking before starting another.", 409);
+        booking = saved;
+        replayed = true;
+        return;
+      }
+    }
     let parentRoom: string | null = null;
     if (input.parentBookingId) {
       const [parent] = await tx.select({ room: bookingsTable.roomPreference }).from(bookingsTable)
@@ -101,40 +122,14 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       const date = await tx.query.packageDatesTable.findFirst({ where: eq(packageDatesTable.id, input.packageDateId) });
       if (!date || date.packageId !== input.packageId) throw new RegistrationError("Package date does not belong to package", 400);
     }
-    let price = Number(pkgRow.price);
-
-    if (input.pilgrimType === "infant" || input.pilgrimType === "child") {
-      const pkgOverrides = pkgRow.pricing_overrides || {};
-      const hasOverride = input.pilgrimType === "infant" ? pkgOverrides.infantPrice != null : pkgOverrides.childPrice != null;
-
-      if (hasOverride) {
-        const overridePrice = input.pilgrimType === "infant" ? Number(pkgOverrides.infantPrice) : Number(pkgOverrides.childPrice);
-        if (overridePrice) price += overridePrice;
-      } else {
-        const pricingSetting = await tx.query.siteSettingsTable.findFirst({
-          where: eq(siteSettingsTable.key, "child_infant_pricing"),
-        });
-        if (pricingSetting && pricingSetting.value) {
-          try {
-            const pricing = JSON.parse(pricingSetting.value as string);
-            if (input.pilgrimType === "infant" && pricing.infantPrice) {
-              price += Number(pricing.infantPrice);
-            } else if (input.pilgrimType === "child" && pricing.childPrice) {
-              price += Number(pricing.childPrice);
-            }
-          } catch {
-            // Ignore parse error
-          }
-        }
-      }
-    }
-
+    let price = await assistedPrice(tx, pkgRow.price, pkgRow.pricing_overrides, input.pilgrimType);
     let commissionAmount = 0;
     let agentRecord: any = null;
     let hasAgentDiscount = false;
 
     if (agentIdValue) {
       agentRecord = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.id, agentIdValue) });
+      if (agentRecord?.status !== "active") throw new RegistrationError("Select an active agency before registering.", 400);
 
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
         where: sql`${agentPackageDiscountsTable.agentId} = ${agentIdValue} AND ${agentPackageDiscountsTable.packageId} = ${input.packageId}`,
@@ -151,13 +146,13 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       if (agentRecord) {
         if (input.customCommission != null && Number(input.customCommission) >= 0) {
           commissionAmount = Number(input.customCommission);
+          if (!Number.isFinite(commissionAmount) || commissionAmount > price)
+            throw new RegistrationError("Commission cannot exceed the package balance.", 400);
           price = Math.max(0, price - commissionAmount);
         } else if (!hasAgentDiscount) {
           const commRate = Number(agentRecord.commissionRate);
           if (commRate > 0) {
-            commissionAmount = agentRecord.commissionType === "percentage"
-              ? Math.round(price * commRate / 100 * 100) / 100
-              : Math.min(commRate, price);
+            commissionAmount = agentCommission(price, agentRecord.commissionType, commRate);
             price = Math.max(0, price - commissionAmount);
           }
         }
@@ -206,6 +201,10 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       packageDateId: nullify(input.packageDateId) as string | undefined,
       agentId: nullify(input.agentId) as string | undefined,
       registeredByStaffId: input.registeredByStaffId || undefined,
+      checkoutKey,
+      customData: checkoutKey || input.requestWalletApproval
+        ? { registrationFingerprint: fingerprint, walletRequested: input.requestWalletApproval === true }
+        : undefined,
       status: markVerified && amountPaidInput >= price ? "confirmed" : "pending",
       totalPrice: String(price),
       amountPaid: markVerified ? String(amountPaidInput) : "0",
@@ -315,5 +314,5 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     }
   });
 
-  return { booking, reference };
+  return { booking, reference: booking.reference, replayed };
 }

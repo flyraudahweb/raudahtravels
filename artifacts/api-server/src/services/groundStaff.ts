@@ -51,7 +51,7 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
     .innerJoin(pkg, eq(booking.packageId, pkg.id))
     .leftJoin(schedule, eq(booking.packageDateId, schedule.id))
     .leftJoin(application, eq(application.bookingId, booking.id))
-    .where(and(eligible, id ? eq(booking.id, id) : undefined));
+    .where(and(eligible, id ? sql`(${booking.id} = ${id} OR ${booking.id} = (SELECT parent_booking_id FROM bookings WHERE id = ${id}))` : undefined));
 
   const history = await reader.select({ check: checks, actor: profilesTable.fullName })
     .from(checks).innerJoin(booking, eq(checks.bookingId, booking.id))
@@ -66,8 +66,9 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
     addons: parseBookingSpecialRequestSnapshots(addons).map(({ id, name, category }) => ({ id, name, category })),
   }));
   const byId = new Map(roster.map(row => [row.id, row]));
-  return roster.map(({ parentId, visaId, visaNumber, fallbackVisaNumber, visaFile, ticketFile, bookingTicket, ...row }) => {
-    const lead = parentId && byId.get(parentId);
+  return roster.filter(item => !id || item.id === id).map(({ parentId, visaId, visaNumber, fallbackVisaNumber, visaFile, ticketFile, bookingTicket, ...row }) => {
+    const parent = parentId && byId.get(parentId);
+    const lead = parent && parent.packageId === row.packageId ? parent : null;
     const review = (task: typeof checks.$inferSelect.task, data: unknown) => {
       const previous = saved.get(row.id + "/" + task);
       const source = fingerprint([row.id, row.packageId, row.name, task, data]);
@@ -86,9 +87,10 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
       checks: {
         visa: review("visa", [visaId, row.visaStatus, row.expiry, visaNumber, fallbackVisaNumber, visaFile]),
         ticket: review("ticket", [bookingTicket, ticketFile, row.departure, row.returnDate, row.route, row.airline]),
-        arrival: review("arrival", [row.packageName, row.category, row.departure, row.room, row.request, row.addons, parentId]),
+        arrival: review("arrival", [row.packageName, row.category, row.departure, row.room, row.request, row.addons, parentId,
+          ...(lead ? [lead.room, lead.request, lead.addons] : [])]),
       },
-      lead: lead && lead.packageId === row.packageId ? {
+      lead: lead ? {
         name: lead.name, reference: lead.reference, tag: lead.tag, room: lead.room,
         request: lead.request, addons: lead.addons,
       } : null,

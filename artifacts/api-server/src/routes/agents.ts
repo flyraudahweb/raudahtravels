@@ -1,3 +1,6 @@
+import { agentCommission } from "../services/commissions/rates";
+import { assistedPrice } from "../services/registration/pricing";
+import { changeAgentStatus } from "../services/agentStatus";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -5,7 +8,7 @@ import {
   agentsTable, commissionsTable, profilesTable, bookingsTable,
   visaApplicationsTable, packagesTable, agentWalletsTable,
   walletTransactionsTable, agentApplicationsTable, agentPackageDiscountsTable,
-  paymentsTable, userActivityTable, siteSettingsTable,
+  paymentsTable, userActivityTable,
 } from "@workspace/db";
 import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc, isNull } from "drizzle-orm";
@@ -58,6 +61,10 @@ async function ensureActiveAgent(req: any, res: any): Promise<typeof agentsTable
   }
   if (agent.status === "blocked") {
     res.status(403).json({ error: "Your agent account has been blocked. Please contact support." });
+    return null;
+  }
+  if (agent.status !== "active") {
+    res.status(403).json({ error: "Agent account is awaiting approval." });
     return null;
   }
   return agent;
@@ -159,12 +166,9 @@ router.put("/agents/profile", async (req, res) => {
 // ── Agent wallet ──────────────────────────────────────────────────────────────
 
 router.get("/agents/wallet", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
+  res.set("Cache-Control", "private, no-store");
+  const agent = await ensureActiveAgent(req, res);
+  if (!agent) return;
 
   const wallet = await db.query.agentWalletsTable.findFirst({ where: eq(agentWalletsTable.agentId, agent.id) });
   const transactions = await db.query.walletTransactionsTable.findMany({
@@ -283,28 +287,10 @@ router.put("/agents/:id/approve", async (req, res) => {
   if (!isAdmin) return res.status(403).json({ error: "Admin access required" });
 
   const { status, commissionRate } = req.body;
-  const updates: any = { status, updatedAt: new Date() };
-  if (commissionRate != null) updates.commissionRate = String(commissionRate);
-
-  const [agent] = await db.update(agentsTable)
-    .set(updates)
-    .where(eq(agentsTable.id, req.params.id))
-    .returning();
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
-
-  // Ensure wallet exists whenever an agent becomes active
-  if (status === "active") {
-    const existing = await db.query.agentWalletsTable.findFirst({
-      where: eq(agentWalletsTable.agentId, agent.id),
-    });
-    if (!existing) {
-      await db.insert(agentWalletsTable).values({
-        id: randomUUID(),
-        agentId: agent.id,
-        balance: "0",
-      });
-    }
-  }
+  if (!["active", "suspended", "blocked"].includes(status)) return res.status(400).json({ error: "Invalid agent status" });
+  const result = await changeAgentStatus(req.params.id, status, commissionRate ?? undefined);
+  if ("error" in result) return res.status(result.code!).json({ error: result.error });
+  const { agent } = result;
 
   return res.json(toAgentResponse(agent));
 });
@@ -539,6 +525,14 @@ router.post("/agent/register-client", async (req, res) => {
   const bookingReference = `RDH-${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
 
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+  async function lockedAgent(tx: Transaction) {
+    const [current] = await tx.select({ agency: agentsTable }).from(agentsTable)
+      .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+      .where(and(eq(agentsTable.id, agent!.id), eq(agentsTable.userId, profile!.id),
+        eq(agentsTable.status, "active"), eq(profilesTable.accountStatus, "active"))).for("share");
+    if (!current) throw new Error("Your agency is unavailable. Refresh and check your access.");
+    return current.agency;
+  }
   async function validateParent(tx: Transaction) {
     if (!parentBookingId) return;
     const [parent] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
@@ -560,6 +554,7 @@ router.post("/agent/register-client", async (req, res) => {
     try {
       await db.transaction(async (tx) => {
         await validateParent(tx);
+        const agent = await lockedAgent(tx);
         // Serialize debits and retries for this wallet.
         const lockResult = await tx.execute(
           sql`SELECT * FROM agent_wallets WHERE agent_id = ${agent.id} FOR UPDATE`
@@ -579,35 +574,7 @@ router.post("/agent/register-client", async (req, res) => {
           throw new Error("Package is not currently available");
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
           throw new Error("Package is fully booked — no more capacity available");
-        let price = Number(pkg.price);
-
-        // Apply infant/child pricing if applicable
-        // Enhancement 5: Check package-level overrides first, then fall back to global settings
-        if (pilgrimType === "infant" || pilgrimType === "child") {
-          const pkgOverrides = (pkg as any).pricingOverrides || {};
-          const hasOverride = pilgrimType === "infant" ? pkgOverrides.infantPrice != null : pkgOverrides.childPrice != null;
-
-          if (hasOverride) {
-            const overridePrice = pilgrimType === "infant" ? Number(pkgOverrides.infantPrice) : Number(pkgOverrides.childPrice);
-            if (overridePrice) price += overridePrice;
-          } else {
-            const pricingSetting = await tx.query.siteSettingsTable.findFirst({
-              where: eq(siteSettingsTable.key, "child_infant_pricing"),
-            });
-            if (pricingSetting && pricingSetting.value) {
-              try {
-                const pricing = JSON.parse(String(pricingSetting.value));
-                if (pilgrimType === "infant" && pricing.infantPrice) {
-                  price += Number(pricing.infantPrice);
-                } else if (pilgrimType === "child" && pricing.childPrice) {
-                  price += Number(pricing.childPrice);
-                }
-              } catch (e) {
-                // Ignore parse error
-              }
-            }
-          }
-        }
+        let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
         const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
           where: and(
             eq(agentPackageDiscountsTable.agentId, agent.id),
@@ -630,9 +597,7 @@ router.post("/agent/register-client", async (req, res) => {
         const commRate = Number(agent.commissionRate);
         let commissionAmount = 0;
         if (commRate > 0 && !agentDiscount) {
-          commissionAmount = agent.commissionType === "percentage"
-            ? Math.round(price * commRate / 100 * 100) / 100
-            : Math.min(commRate, price);
+          commissionAmount = agentCommission(price, agent.commissionType, commRate);
           price = Math.max(0, price - commissionAmount);
         }
 
@@ -646,6 +611,11 @@ router.post("/agent/register-client", async (req, res) => {
         if (assignedRoom === null) throw new Error("Please review the room and transport options before booking.");
         const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
         price = Math.round((price + specialRequestTotal) * 100) / 100;
+        if (!Number.isFinite(price) || price < 0 || !Number.isFinite(currentBalance))
+          throw new Error("Cannot verify the booking total or wallet balance.");
+        // Older clients omit the quote. Current web clients supply it for each traveller.
+        if (req.body.expectedWalletAmount !== undefined && req.body.expectedWalletAmount !== price)
+          throw new Error("The package price changed. Refresh and review the new total before paying.");
         walletPaid = price;
 
         // Check wallet balance against actual discounted price
@@ -790,6 +760,7 @@ router.post("/agent/register-client", async (req, res) => {
   try {
     await db.transaction(async (tx) => {
       await validateParent(tx);
+      const agent = await lockedAgent(tx);
       const [pkg] = await tx.select().from(packagesTable)
         .where(eq(packagesTable.id, packageId)).for("update");
       if (checkoutKey) {
@@ -805,35 +776,7 @@ router.post("/agent/register-client", async (req, res) => {
       }
 
       // SECURITY: Calculate price inside transaction for atomicity with discount
-      let price = Number(pkg.price);
-
-      // Apply infant/child pricing if applicable
-      // Enhancement 5: Check package-level overrides first, then fall back to global settings
-      if (pilgrimType === "infant" || pilgrimType === "child") {
-        const pkgOverrides = (pkg as any).pricingOverrides || {};
-        const hasOverride = pilgrimType === "infant" ? pkgOverrides.infantPrice != null : pkgOverrides.childPrice != null;
-
-        if (hasOverride) {
-          const overridePrice = pilgrimType === "infant" ? Number(pkgOverrides.infantPrice) : Number(pkgOverrides.childPrice);
-          if (overridePrice) price += overridePrice;
-        } else {
-          const pricingSetting = await tx.query.siteSettingsTable.findFirst({
-            where: eq(siteSettingsTable.key, "child_infant_pricing"),
-          });
-          if (pricingSetting && pricingSetting.value) {
-            try {
-              const pricing = JSON.parse(String(pricingSetting.value));
-              if (pilgrimType === "infant" && pricing.infantPrice) {
-                price += Number(pricing.infantPrice);
-              } else if (pilgrimType === "child" && pricing.childPrice) {
-                price += Number(pricing.childPrice);
-              }
-            } catch (e) {
-              // Ignore parse error
-            }
-          }
-        }
-      }
+      let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
         where: and(
           eq(agentPackageDiscountsTable.agentId, agent.id),
@@ -856,9 +799,7 @@ router.post("/agent/register-client", async (req, res) => {
       const commRate = Number(agent.commissionRate);
       let commissionAmount = 0;
       if (commRate > 0 && !agentDiscount) {
-        commissionAmount = agent.commissionType === "percentage"
-          ? Math.round(price * commRate / 100 * 100) / 100
-          : Math.min(commRate, price);
+        commissionAmount = agentCommission(price, agent.commissionType, commRate);
         price = Math.max(0, price - commissionAmount);
       }
 

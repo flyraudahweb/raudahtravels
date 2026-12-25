@@ -20,7 +20,7 @@ import FAQ from "@/pages/public/FAQ";
 import SignInPage from "@/pages/auth/SignInPage";
 import SignUpPage from "@/pages/auth/SignUpPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
-import AccountGate from "@/components/AccountGate";
+import AccountGate, { AuthEntry } from "@/components/AccountGate";
 import TravelBooking from "@/components/ota/TravelBooking";
 
 const UserDashboard = lazy(() => import("@/pages/dashboard/UserDashboard"));
@@ -63,9 +63,9 @@ function AppRoutes() {
         <Route path="/faq" component={FAQ} />
         <Route path="/app/*?" component={TravelApp} />
 
-        <Route path="/sign-in/*?" component={SignInPage} />
-        <Route path="/sign-up/*?" component={SignUpPage} />
-        <Route path="/forgot-password/*?" component={ForgotPasswordPage} />
+        <Route path="/sign-in/*?"><AuthEntry><SignInPage /></AuthEntry></Route>
+        <Route path="/sign-up/*?"><AuthEntry><SignUpPage /></AuthEntry></Route>
+        <Route path="/forgot-password/*?"><AuthEntry><ForgotPasswordPage /></AuthEntry></Route>
         <Route path="/auth/redirect"><AccountGate /></Route>
 
         <Route path="/dashboard/*?"><AccountGate portal="/dashboard" component={UserDashboard} /></Route>

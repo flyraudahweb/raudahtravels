@@ -15,10 +15,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   CheckCircle2, XCircle, Clock, Bot, ChevronDown, ChevronUp,
   MessageCircle, Send, RefreshCw, ShieldAlert, Crop as CropIcon, Check, RotateCcw,
+  Link2, Briefcase, ShieldCheck, User as UserIcon,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { uploadFile } from "@/lib/upload";
+import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
@@ -45,6 +47,10 @@ interface AiSubmission {
   channel?: "whatsapp" | "telegram";
   displayName?: string | null;
   phone?: string | null;
+  actorRole?: string | null;
+  actorName?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
 }
 
 interface AiSubmissionDetail {
@@ -87,6 +93,33 @@ const FIELD_LABELS: Record<string, string> = {
   nationality: "Nationality", dateOfBirth: "Date of Birth", gender: "Gender",
   passportExpiry: "Passport Expiry", packageId: "Package",
 };
+
+function getActorBadge(s: AiSubmission): { label: string; cls: string; Icon: typeof UserIcon } {
+  const snap = s.snapshot || {};
+  const role = String(s.actorRole || snap.actorRole || "user").toLowerCase();
+  const agentName = String(s.agentName || snap.agentName || "").trim();
+  const actorName = String(s.actorName || snap.actorName || "").trim();
+
+  if (role === "agent") {
+    return {
+      label: `Agent: ${agentName || actorName || "Partner"}`,
+      cls: "bg-purple-50 text-purple-700 border-purple-200",
+      Icon: Briefcase,
+    };
+  }
+  if (role === "staff") {
+    return {
+      label: `Staff: ${actorName || "Team"}`,
+      cls: "bg-[#EEF0FF] text-[#2D3199] border-[#C7CCF5]",
+      Icon: ShieldCheck,
+    };
+  }
+  return {
+    label: "Pilgrim",
+    cls: "bg-slate-50 text-slate-600 border-slate-200",
+    Icon: UserIcon,
+  };
+}
 
 /* ── Passport Auto-Crop Helpers ────────────────────────────────────────── */
 
@@ -236,6 +269,7 @@ export default function AdminAiRegistrations() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending_review");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [editedFields, setEditedFields] = useState<Record<string, string>>({});
@@ -312,6 +346,7 @@ export default function AdminAiRegistrations() {
     mutationFn: ({ id, data }: { id: string; data: Record<string, unknown> }) => updateSubmission(id, data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
+      qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       toast({ title: "Changes saved" });
       setEditedFields({});
     },
@@ -503,10 +538,21 @@ export default function AdminAiRegistrations() {
 
   return (
     <div className="space-y-6" data-testid="page-admin-ai-registrations">
-      <div>
-        <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Management</p>
-        <h1 className="text-2xl font-black text-[#0F172A]">AI Registrations</h1>
-        <p className="text-[#64748B] text-sm mt-0.5">Review pilgrim registrations submitted via WhatsApp and Telegram</p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Management</p>
+          <h1 className="text-2xl font-black text-[#0F172A]">AI Registrations</h1>
+          <p className="text-[#64748B] text-sm mt-0.5">Review pilgrim registrations submitted via WhatsApp and Telegram</p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setConnectModalOpen(true)}
+          className="self-start sm:self-auto rounded-xl border-[#C7CCF5] bg-[#F8FAFF] text-[#2D3199] hover:bg-[#EEF0FF] font-bold text-xs h-9 px-3.5 gap-1.5"
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          Connect Staff WhatsApp / Telegram
+        </Button>
       </div>
 
       {stats && (
@@ -516,12 +562,24 @@ export default function AdminAiRegistrations() {
       )}
 
       {Array.isArray(failedJobs?.jobs) && failedJobs.jobs.length > 0 && (
-        <div className="border border-red-200 rounded-xl p-4 space-y-2">
-          <p className="font-semibold">Some channel messages need attention</p>
-          {(failedJobs.jobs as Array<{ id: string; direction: string; channel: string }>).map((job) => (
-            <div key={job.id} className="flex items-center justify-between gap-2">
-              <span>{job.channel} · {job.direction}</span>
-              <div className="flex gap-2">
+        <div className="border border-red-200 bg-red-50/40 rounded-xl p-4 space-y-2.5">
+          <p className="font-semibold text-sm text-red-900">Some channel messages need attention</p>
+          {(failedJobs.jobs as Array<{ id: string; direction: string; channel: string; attempts?: number; last_error?: string | null }>).map((job) => (
+            <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg bg-white border border-red-100 px-3 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-[#0F172A] capitalize">{job.channel} · {job.direction}</span>
+                  {typeof job.attempts === "number" && (
+                    <span className="text-[10px] font-bold rounded-full bg-red-50 text-red-700 border border-red-200 px-2 py-0.5">
+                      Attempts: {job.attempts}
+                    </span>
+                  )}
+                </div>
+                {job.last_error && (
+                  <p className="text-xs text-red-700 break-words">{job.last_error}</p>
+                )}
+              </div>
+              <div className="flex gap-2 shrink-0">
                 <Button variant="outline" size="sm" disabled={retryJob.isPending} onClick={() => retryJob.mutate(job.id)}>Retry</Button>
                 <Button variant="outline" size="sm" disabled={skipJob.isPending} onClick={() => skipJob.mutate(job.id)}>Skip failed message</Button>
               </div>
@@ -587,6 +645,8 @@ export default function AdminAiRegistrations() {
             const cfg = STATUS_CONFIG[s.status] || STATUS_CONFIG.pending_review;
             const Icon = cfg.icon;
             const dupCfg = s.duplicateStatus ? DUPLICATE_CONFIG[s.duplicateStatus] : null;
+            const actorBadge = getActorBadge(s);
+            const ActorIcon = actorBadge.Icon;
             const isOpen = expanded === s.id;
             const name = s.reviewData?.fullName || s.snapshot?.fullName || s.displayName || "Unknown";
             return (
@@ -598,6 +658,10 @@ export default function AdminAiRegistrations() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                       <span className="font-black text-[#0F172A] text-sm">{name}</span>
+                      <span className={`inline-flex items-center gap-1 text-[10px] border px-2 py-0.5 rounded-full font-bold ${actorBadge.cls}`}>
+                        <ActorIcon className="w-2.5 h-2.5" />
+                        {actorBadge.label}
+                      </span>
                       {s.snapshot?.bulkId && (
                         <span className="text-[10px] border px-2 py-0.5 rounded-full text-indigo-700" title={`Group ${s.snapshot.bulkId}`}>
                           Group {String(s.snapshot.bulkId).slice(0, 8)} · {s.snapshot.bulkIndex}/{s.snapshot.bulkSize}
@@ -661,11 +725,33 @@ export default function AdminAiRegistrations() {
         </Button>
       </div>
 
+      {/* Connect Staff WhatsApp / Telegram Modal */}
+      <Dialog open={connectModalOpen} onOpenChange={setConnectModalOpen}>
+        <DialogContent className="sm:max-w-xl rounded-2xl max-h-[88vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="font-black text-[#0F172A]">Connect Staff WhatsApp &amp; Telegram</DialogTitle>
+          </DialogHeader>
+          <ChannelRegistrationCard mode="staff" />
+        </DialogContent>
+      </Dialog>
+
       {/* Review dialog */}
       <Dialog open={!!reviewingId} onOpenChange={(o) => { if (!o) closeDialog(); }}>
         <DialogContent className="sm:max-w-2xl rounded-2xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="font-black text-[#0F172A]">Review AI Registration</DialogTitle>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <DialogTitle className="font-black text-[#0F172A]">Review AI Registration</DialogTitle>
+              {detail?.submission && (() => {
+                const badge = getActorBadge(detail.submission);
+                const BadgeIcon = badge.Icon;
+                return (
+                  <span className={`inline-flex items-center gap-1 text-[11px] border px-2.5 py-0.5 rounded-full font-bold ${badge.cls}`}>
+                    <BadgeIcon className="w-3 h-3" />
+                    {badge.label}
+                  </span>
+                );
+              })()}
+            </div>
           </DialogHeader>
 
           {detailError ? (
@@ -805,19 +891,56 @@ export default function AdminAiRegistrations() {
 
               <div className="bg-[#F8FAFF] rounded-xl p-4 space-y-3">
                 <p className="text-xs font-bold text-[#64748B] uppercase tracking-wider">Pilgrim Details (editable)</p>
-                {Object.keys(FIELD_LABELS).filter((f) => f !== "packageId").map((field) => (
-                  <div key={field} className="grid grid-cols-3 gap-3 items-center text-sm">
-                    <label className="text-[#64748B] font-semibold text-xs">{FIELD_LABELS[field]}</label>
-                    <Input
-                      className="col-span-2 h-8 text-sm rounded-lg"
-                      value={editedFields[field] ?? mergedData[field] ?? ""}
-                      onChange={(e) => setEditedFields((f) => ({ ...f, [field]: e.target.value }))}
-                    />
-                  </div>
-                ))}
+                {Object.keys(FIELD_LABELS).filter((f) => f !== "packageId").map((field) => {
+                  if (field === "gender") {
+                    const rawGender = String(editedFields.gender ?? mergedData.gender ?? "").trim();
+                    const genderVal =
+                      rawGender === "M" || rawGender.toLowerCase() === "male"
+                        ? "M"
+                        : rawGender === "F" || rawGender.toLowerCase() === "female"
+                          ? "F"
+                          : "__unspecified__";
+                    return (
+                      <div key={field} className="grid grid-cols-3 gap-3 items-center text-sm">
+                        <label className="text-[#64748B] font-semibold text-xs">{FIELD_LABELS[field]}</label>
+                        <Select
+                          value={genderVal}
+                          onValueChange={(val) =>
+                            setEditedFields((f) => ({ ...f, gender: val === "__unspecified__" ? "" : val }))
+                          }
+                        >
+                          <SelectTrigger className="col-span-2 h-8 text-sm rounded-lg">
+                            <SelectValue placeholder="Select gender" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__unspecified__">Not specified</SelectItem>
+                            <SelectItem value="M">Male (M)</SelectItem>
+                            <SelectItem value="F">Female (F)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={field} className="grid grid-cols-3 gap-3 items-center text-sm">
+                      <label className="text-[#64748B] font-semibold text-xs">{FIELD_LABELS[field]}</label>
+                      <Input
+                        className="col-span-2 h-8 text-sm rounded-lg"
+                        value={editedFields[field] ?? mergedData[field] ?? ""}
+                        onChange={(e) => setEditedFields((f) => ({ ...f, [field]: e.target.value }))}
+                      />
+                    </div>
+                  );
+                })}
                 <div className="grid grid-cols-3 gap-3 items-center text-sm">
                   <label className="text-[#64748B] font-semibold text-xs">Package</label>
-                  <Select value={selectedPackageId || mergedData.packageId || ""} onValueChange={setSelectedPackageId}>
+                  <Select
+                    value={selectedPackageId || mergedData.packageId || ""}
+                    onValueChange={(pkgId) => {
+                      setSelectedPackageId(pkgId);
+                      setEditedFields((f) => ({ ...f, packageId: pkgId }));
+                    }}
+                  >
                     <SelectTrigger className="col-span-2 h-8 text-sm rounded-lg">
                       <SelectValue placeholder="Select package" />
                     </SelectTrigger>

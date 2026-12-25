@@ -46,6 +46,7 @@ vi.mock("@clerk/express", () => ({
 vi.mock("../src/utils/email", () => ({
   sendEmail: vi.fn().mockResolvedValue(true),
   sendPaymentReceipt: vi.fn().mockResolvedValue(true),
+  sendAgentApprovalEmail: vi.fn().mockResolvedValue(true),
 }));
 vi.mock("../src/lib/r2", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/lib/r2")>();
@@ -191,6 +192,8 @@ beforeAll(async () => {
   );
   setupTrace("applying exported schema");
   await module.pool.query(schema);
+  await module.pool.query("DROP TABLE wallet_approvals");
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0030_wallet_approvals.sql"), "utf8"));
   await module.pool.query("DROP TABLE ota_api_keys");
   await module.pool.query("DROP TABLE ground_staff_checks");
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0029_ground_staff_checks.sql"), "utf8"));
@@ -2188,6 +2191,14 @@ describe("package checkout consistency", () => {
     const check = (task: string, version: string, done = true) =>
       legacyRequest(details + "/check", staff, { task, done, version }, "PUT");
     const getLead = async () => (await (await roster(staff)).json()).find((item: any) => item.id === parent);
+    const child = rows.find((item: any) => item.name === "Junior");
+    const childPath = path + "/" + child.id + "/check";
+    const childArrival = { task: "arrival", version: child.checks.arrival.version, done: true };
+    expect((await legacyRequest(childPath, staff, childArrival, "PUT")).status).toBe(200);
+    await module.db.update(module.bookingsTable).set({roomPreference: "Double"}).where(eq(module.bookingsTable.id, parent));
+    const refreshed = (await (await roster(staff)).json()).find((item: any) => item.id === child.id);
+    expect(refreshed.checks.arrival.done).toBe(false);
+    expect((await legacyRequest(childPath, staff, childArrival, "PUT")).status).toBe(409);
     const initial = await getLead();
     expect((await check("visa", initial.checks.visa.version)).status).toBe(422);
     const updates = await Promise.all([1, 2].map(() => check("arrival", initial.checks.arrival.version)));
@@ -2398,6 +2409,169 @@ describe("package checkout consistency", () => {
     expect((await legacyRequest("/payments/paystack/initialize", "user", { bookingId: booking.id })).status).toBe(201);
   });
 
+  it("keeps agent sign-in private on staff creation and retries", async () => {
+    const id = randomUUID();
+    const staff = randomUUID();
+    await module.db.insert(module.profilesTable).values({
+      id: staff, clerkUserId: staff, fullName: "Desk", email: staff + "@example.test", role: "staff",
+    });
+    const signup = { businessName: "Agency", fullName: "Agent Owner", email: id + "@example.test", phone: "0000000000" };
+    const create = () => legacyRequest("/admin/agents/create", staff, signup);
+    expect((await create()).status).toBe(403);
+    await module.db.insert(module.staffPermissionsTable).values({ id: randomUUID(), userId: staff, permission: "agents" });
+    vi.stubEnv("CLERK_SECRET_KEY", "test-only");
+    const provider = vi.fn(async () => Response.json({ id }));
+    vi.stubGlobal("fetch", provider);
+    try {
+      const first = await create();
+      expect(first.status).toBe(201);
+      const saved = await first.json();
+      expect(saved.profile.role).toBe("agent");
+      expect(saved).not.toHaveProperty("tempPassword");
+      const retry = await (await create()).json();
+      expect(retry.agent.id).toBe(saved.agent.id);
+      expect(retry).not.toHaveProperty("tempPassword");
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect((await legacyRequest("/agents/wallet", id, undefined, "GET")).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("activates an agency, its dashboard and exactly one wallet together without changing staff roles", async () => {
+    const owner = randomUUID(), agency = randomUUID(), invalid = randomUUID();
+    await module.db.insert(module.profilesTable).values({
+      id: owner, clerkUserId: owner, email: owner + "@example.test", fullName: "Owner", role: "user",
+    });
+    await module.db.insert(module.agentsTable).values([
+      { id: agency, userId: owner, businessName: "Old application", status: "pending" },
+      { id: invalid, userId: "admin", businessName: "Protected", status: "pending" },
+    ]);
+    const update = (id: string, status: string) => legacyRequest("/admin/agents/" + id + "/status", "admin", { status }, "PUT");
+    const wallet = () => legacyRequest("/agents/wallet", owner, undefined, "GET");
+    expect((await wallet()).status).toBe(403);
+    expect((await update(invalid, "active")).status).toBe(409);
+    expect((await update(agency, "active")).status).toBe(200);
+    expect((await legacyRequest("/agents/" + agency + "/approve", "admin", {status: "active"}, "PUT")).status).toBe(200);
+    expect((await (await legacyRequest("/auth/profile", owner, undefined, "GET")).json()).role).toBe("agent");
+    expect((await wallet()).status).toBe(200);
+    expect(await module.db.query.agentWalletsTable.findMany({ where: eq(module.agentWalletsTable.agentId, agency) })).toHaveLength(1);
+    expect((await update(agency, "suspended")).status).toBe(200);
+    expect((await wallet()).status).toBe(403);
+  });
+
+  it("saves exactly one staff booking on concurrent registration retries and rejects changed input", async () => {
+    const packageId = await packageWithCapacity(1);
+    const body = { registrationId: randomUUID(), firstName: "Guest", packageId, paymentMethod: "paystack" };
+    const save = (firstName = "Guest") => legacyRequest("/admin/book-pilgrim", "admin", { ...body, firstName });
+    const [a, b] = await Promise.all([save(), save()]);
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect((await a.json()).booking.id).toBe((await b.json()).booking.id);
+    expect((await save("Another")).status).toBe(409);
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(1);
+    expect((await module.db.query.packagesTable.findFirst())?.currentBookings).toBe(1);
+  });
+
+  it("rejects invalid commissions before account creation, application approval and updates", async () => {
+    const invalid = { commissionType: "percentage", commissionRate: 200000 };
+    const id = randomUUID();
+    await module.db.insert(module.agentsTable).values({ id, userId: "user", businessName: "Test", status: "pending", commissionType: "percentage", commissionRate: "5" });
+    for (const [path, method] of [
+      ["/admin/agents/create", "POST"], ["/admin/agent-applications/" + id + "/approve", "PUT"],
+      ["/admin/agents/" + id + "/commission", "PUT"], ["/agents/" + id + "/approve", "PUT"],
+    ]) {
+      const r = await legacyRequest(path, "admin", { ...invalid, status: "active" }, method);
+      expect(r.status).toBe(400);
+      expect((await r.json()).error).toContain("100%");
+    }
+    const saved = await module.db.query.agentsTable.findFirst({ where: eq(module.agentsTable.id, id) });
+    expect(saved.status).toBe("pending");
+    expect(Number(saved.commissionRate)).toBe(5);
+  });
+
+  it("uses stored object supplements before agent discounts and honors a zero package override", async () => {
+    const packageId = await packageWithCapacity(4);
+    const agentId = randomUUID();
+    await module.db.update(module.packagesTable).set({ pricingOverrides: {} }).where(eq(module.packagesTable.id, packageId));
+    await module.db.insert(module.siteSettingsTable).values({ key: "child_infant_pricing", value: { childPrice: 50000 } });
+    await module.db.insert(module.agentsTable).values({ id: agentId, userId: "user", businessName: "Test agency", status: "active", commissionRate: "10", commissionType: "percentage" });
+    await module.db.insert(module.agentWalletsTable).values({ id: randomUUID(), agentId, balance: "500000" });
+    const body = { packageId, firstName: "Child", lastName: "Guest", pilgrimType: "child" };
+    const staff = await legacyRequest("/admin/book-pilgrim", "admin", { ...body, paymentMethod: "paystack" });
+    expect(Number((await staff.json()).booking.totalPrice)).toBe(250000);
+    const paid = await legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "wallet", checkoutId: randomUUID(), expectedWalletAmount: 225000 });
+    expect(paid.status).toBe(201);
+    expect((await paid.json()).newWalletBalance).toBe(275000);
+    await module.db.update(module.packagesTable).set({ pricingOverrides: { childPrice: 0 } }).where(eq(module.packagesTable.id, packageId));
+    const online = await legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "paystack", checkoutId: randomUUID() });
+    expect(Number((await online.json()).totalPrice)).toBe(180000);
+  });
+
+  it("binds an expiring wallet approval to one staff member, agent, booking and amount", async () => {
+    const packageId = await packageWithCapacity(4);
+    const agentId = randomUUID(), staff = randomUUID(), owner = randomUUID();
+    await module.db.insert(module.profilesTable).values([
+      { id: staff, clerkUserId: staff, fullName: "Desk", email: "desk@example.test", role: "staff" },
+      { id: owner, clerkUserId: owner, fullName: "Owner", email: "owner@example.test", role: "agent" },
+    ]);
+    await module.db.insert(module.agentsTable).values({ id: agentId, userId: owner, businessName: "Agency", status: "active" });
+    await module.db.insert(module.agentWalletsTable).values({ id: randomUUID(), agentId, balance: "300000" });
+    const assign = (permissions: string[]) => legacyRequest("/admin/staff/" + staff + "/permissions", "super", { permissions }, "PUT");
+    await assign(["register_pilgrim", "payments"]);
+    const create = async (firstName: string, requestWalletApproval = true) => {
+      const r = await legacyRequest("/admin/book-pilgrim", staff, { packageId, agentId, firstName, lastName: "Guest", paymentMethod: "paystack", requestWalletApproval });
+      expect(r.status).toBe(201);
+      return (await r.json()).booking.id;
+    };
+    const bookingId = await create("First"), other = await create("Other");
+    const url = "/payments/wallet/approvals";
+    const list = async (user: string) => (await (await legacyRequest(url, user, undefined, "GET")).json()).items;
+    const approve = (snapshot: string, minutes = 60) => legacyRequest(url, owner, { bookingId, snapshot, minutes });
+    const debit = (checkoutId: string, user = staff, amount = 200000, id = bookingId) =>
+      legacyRequest("/payments/admin-record", user, { method: "approved_wallet", bookingId: id, checkoutId, amount });
+    expect(await list(staff)).toHaveLength(0);
+    const online = await create("Paystack", false);
+    expect((await list(owner)).map((item: any) => item.bookingId)).not.toContain(online);
+    expect((await legacyRequest(url, owner, { bookingId: online, minutes: 15, snapshot: "unrequested" })).status).toBe(409);
+    const { snapshot } = (await list(owner)).find((r: any) => r.bookingId === bookingId);
+    expect((await legacyRequest(url, "admin", { bookingId, snapshot, minutes: 15 })).status).toBe(403);
+    expect((await approve(snapshot, 1441)).status).toBe(400);
+    expect((await debit(randomUUID())).status).toBe(409);
+    const first = await approve(snapshot, 1440);
+    expect(first.status).toBe(200);
+    const { id } = await first.json();
+    expect((await list(staff))[0].approvalId).toBe(id);
+    expect((await debit(id, "admin")).status).toBe(403);
+    expect((await debit(id, staff, 1)).status).toBe(409);
+    expect((await debit(id, staff, 200000, other)).status).toBe(409);
+    expect((await legacyRequest(url, owner, { bookingId, revokeId: id })).status).toBe(200);
+    expect((await debit(id)).status).toBe(409);
+    const revoked = (await (await approve(snapshot)).json()).id;
+    for (const status of ["blocked", "active"]) {
+      expect((await legacyRequest("/admin/agents/" + agentId + "/status", "admin", {status}, "PUT")).status).toBe(200);
+    }
+    expect((await debit(revoked)).status).toBe(409);
+    const expired = (await (await approve(snapshot)).json()).id;
+    await module.pool.query("UPDATE wallet_approvals SET created_at=now()-interval '2 hours', expires_at=now()-interval '1 hour' WHERE id=$1", [expired]);
+    expect((await debit(expired)).status).toBe(409);
+    const stale = (await (await approve(snapshot)).json()).id;
+    await module.pool.query("UPDATE bookings SET full_name='Updated traveller' WHERE id=$1", [bookingId]);
+    expect((await debit(stale)).status).toBe(409);
+    expect((await approve(snapshot)).status).toBe(409);
+    const fresh = (await list(owner)).find((r: any) => r.bookingId === bookingId);
+    const active = (await (await approve(fresh.snapshot)).json()).id;
+    await assign(["register_pilgrim"]);
+    expect((await debit(active)).status).toBe(403);
+    await assign(["register_pilgrim", "payments"]);
+    const response = await Promise.all([debit(active), debit(active)]);
+    expect(response.map(r => r.status)).toEqual([201, 201]);
+    expect((await module.db.query.walletTransactionsTable.findMany()).length).toBe(1);
+    expect(Number((await module.db.query.agentWalletsTable.findFirst())!.balance)).toBe(100000);
+    expect((await list(staff))).toHaveLength(0);
+    expect((await module.db.query.bookingsTable.findFirst({ where: eq(module.bookingsTable.id, bookingId) }))?.status).toBe("confirmed");
+  });
+
   it("replays agent registration under a single reservation and rejects reuse with changed details", async () => {
     const packageId = await packageWithCapacity(1);
     await module.db.insert(module.agentsTable).values({
@@ -2426,7 +2600,10 @@ describe("package checkout consistency", () => {
       roomPreference: "Double", specialRequestAddonIds: ["two_person_room"], roomSurcharge: -500000, paymentMethod: "wallet" };
     expect((await legacyRequest("/agent/register-client", "user", { ...body, roomPreference: "Single" })).status).toBe(400);
     expect((await legacyRequest("/agent/register-client", "user", { ...body, specialRequestAddonIds: [] })).status).toBe(400);
-    const register = () => legacyRequest("/agent/register-client", "user", body);
+    const stale = await legacyRequest("/agent/register-client", "user", { ...body, expectedWalletAmount: 690000 });
+    expect(stale.status).toBe(400);
+    expect(await module.db.query.walletTransactionsTable.findMany()).toHaveLength(0);
+    const register = () => legacyRequest("/agent/register-client", "user", { ...body, expectedWalletAmount: 700000 });
     const [first, repeat] = await Promise.all([register(), register()]);
     expect([first.status, repeat.status]).toEqual([201, 201]);
     expect((await first.json()).reference).toBe((await repeat.json()).reference);

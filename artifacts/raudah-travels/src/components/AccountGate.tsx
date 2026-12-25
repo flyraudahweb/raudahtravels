@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState, type ReactNode, type ComponentType } from "react";
 import { useClerk, useUser } from "@clerk/react";
 import { Redirect } from "wouter";
 import { getGetProfileQueryKey, useGetProfile, type UserProfile } from "@workspace/api-client-react";
@@ -54,6 +54,13 @@ export function AccountStatus({ problem }: { problem?: string }) {
 
 // The sign-in redirect and all three portals must agree about the destination.
 // Keep the portal unmounted until the current account has been identified.
+export function AuthEntry({ children }: { children: ReactNode }) {
+  const { isLoaded, isSignedIn } = useUser();
+  if (!isLoaded) return <AccountStatus />;
+  if (isSignedIn) return <AccountGate />;
+  return <>{children}</>;
+}
+
 export default function AccountGate({ portal, component: Page }: {
   portal?: Portal;
   component?: ComponentType<{ profile: UserProfile }>;
@@ -66,6 +73,7 @@ export default function AccountGate({ portal, component: Page }: {
       // New accounts can briefly have no profile while the first sync completes.
       retry: (attempt, err) => attempt < (err?.status === 404 ? 3 : 1),
       retryDelay: 700,
+      refetchOnWindowFocus: true,
     },
   });
 

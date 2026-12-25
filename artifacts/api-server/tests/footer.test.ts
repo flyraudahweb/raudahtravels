@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("wouter", () => ({
+  useLocation: () => ["/", vi.fn()],
   Link: ({ href, children, ...props }: any) => h("a", { href, ...props }, children),
 }));
 vi.mock("@tanstack/react-query", () => ({

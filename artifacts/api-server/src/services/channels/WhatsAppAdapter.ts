@@ -1,11 +1,30 @@
-import { getRegistrationConfig } from "../registration/config";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  getRegistrationConfig,
+  normalizeWhatsAppDigits,
+  resolveWhatsAppProvider,
+} from "../registration/config";
 import { downloadImage } from "./media";
-import { createHmac, timingSafeEqual } from "crypto";
+import {
+  TwilioWhatsAppAdapter,
+  formatTwilioBody,
+  splitWhatsAppMessage,
+} from "./TwilioWhatsAppAdapter";
 import type { ChannelAdapter, NormalizedInboundMessage, OutboundReply } from "./ChannelAdapter";
+
+const META_TEXT_MAX_LEN = 4000;
+const META_INTERACTIVE_BODY_MAX_LEN = 1000;
+const META_MAX_BUTTONS = 3;
+const META_BUTTON_TITLE_MAX_LEN = 20;
 
 export async function isWhatsAppConfigured(): Promise<boolean> {
   const config = await getRegistrationConfig();
-  return Boolean(config.whatsappAccessToken && config.whatsappAppSecret && config.whatsappPhoneNumberId);
+  return resolveWhatsAppProvider(config) !== null;
+}
+
+export async function getActiveWhatsAppAdapter(): Promise<ChannelAdapter> {
+  const config = await getRegistrationConfig();
+  return resolveWhatsAppProvider(config) === "twilio" ? TwilioWhatsAppAdapter : WhatsAppAdapter;
 }
 
 interface WhatsAppWebhookBody {
@@ -20,21 +39,73 @@ interface WhatsAppWebhookBody {
           text?: { body: string };
           image?: { id: string; mime_type: string };
           document?: { id: string; mime_type: string };
-          interactive?: { button_reply?: { id: string; title: string } };
+          button?: { payload?: string; text?: string };
+          interactive?: {
+            button_reply?: { id: string; title: string };
+            list_reply?: { id: string; title: string };
+          };
         }>;
       };
     }>;
   }>;
 }
 
+function formatMetaButtons(buttons: NonNullable<OutboundReply["buttons"]>) {
+  const seenIds = new Set<string>();
+  const seenTitles = new Set<string>();
+  const formatted: Array<{ type: "reply"; reply: { id: string; title: string } }> = [];
+
+  for (const b of buttons) {
+    const id = b.id.trim().slice(0, 256);
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    let title = b.label.trim().replace(/\s+/g, " ").slice(0, META_BUTTON_TITLE_MAX_LEN).trim();
+    if (!title) title = id.slice(0, META_BUTTON_TITLE_MAX_LEN);
+    if (seenTitles.has(title.toLowerCase())) {
+      const suffix = ` ${formatted.length + 1}`;
+      title = `${title.slice(0, META_BUTTON_TITLE_MAX_LEN - suffix.length).trimEnd()}${suffix}`;
+    }
+    seenTitles.add(title.toLowerCase());
+    formatted.push({ type: "reply", reply: { id, title } });
+  }
+
+  return formatted;
+}
+
+function isAllowedMetaMediaUrl(url: URL): boolean {
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password) {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  return (
+    host.endsWith(".fbsbx.com") ||
+    host.endsWith(".facebook.com") ||
+    host.endsWith(".fbcdn.net") ||
+    host.endsWith(".whatsapp.net")
+  );
+}
+
+function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
+  if (!header) return fallbackMs;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(5000, Math.max(0, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5000, Math.max(0, dateMs - Date.now()));
+  }
+  return fallbackMs;
+}
+
 export const WhatsAppAdapter: ChannelAdapter = {
   channel: "whatsapp",
 
   async verifyWebhook(req) {
-    const { whatsappAccessToken: ACCESS_TOKEN, whatsappAppSecret: APP_SECRET, whatsappPhoneNumberId: PHONE_NUMBER_ID, whatsappApiVersion: API_VERSION } = await getRegistrationConfig();
-  const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
+    const { whatsappAppSecret: APP_SECRET } = await getRegistrationConfig();
     if (!APP_SECRET || !req.rawBody) return false;
-    const signatureHeader = req.headers["x-hub-signature-256"];
+    const signatureHeader = req.headers["x-hub-signature-256"] ?? req.headers["X-Hub-Signature-256"];
     const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
     if (!signature || typeof signature !== "string") return false;
 
@@ -49,6 +120,7 @@ export const WhatsAppAdapter: ChannelAdapter = {
   },
 
   parseInbound(body) {
+    if (!body || typeof body !== "object") return [];
     const payload = body as WhatsAppWebhookBody;
     const out: NormalizedInboundMessage[] = [];
 
@@ -56,14 +128,16 @@ export const WhatsAppAdapter: ChannelAdapter = {
       for (const change of entry.changes ?? []) {
         const value = change.value;
         if (!value?.messages) continue;
-        const contact = value.contacts?.[0];
 
         for (const msg of value.messages) {
+          const contact =
+            value.contacts?.find((c) => c.wa_id === msg.from) ?? value.contacts?.[0];
+          const channelUserId = normalizeWhatsAppDigits(msg.from) || msg.from;
           const base = {
             channel: "whatsapp" as const,
-            channelUserId: msg.from,
+            channelUserId,
             channelMessageId: msg.id,
-            phone: msg.from,
+            phone: channelUserId,
             displayName: contact?.profile?.name,
           };
 
@@ -75,6 +149,10 @@ export const WhatsAppAdapter: ChannelAdapter = {
             out.push({ ...base, type: "document", mediaMimeType: msg.document.mime_type, text: msg.document.id });
           } else if (msg.type === "interactive" && msg.interactive?.button_reply) {
             out.push({ ...base, type: "button", text: msg.interactive.button_reply.id });
+          } else if (msg.type === "interactive" && msg.interactive?.list_reply) {
+            out.push({ ...base, type: "button", text: msg.interactive.list_reply.id });
+          } else if (msg.type === "button" && (msg.button?.payload || msg.button?.text)) {
+            out.push({ ...base, type: "button", text: msg.button.payload || msg.button.text });
           }
         }
       }
@@ -83,72 +161,133 @@ export const WhatsAppAdapter: ChannelAdapter = {
   },
 
   async fetchMedia({ mediaId }) {
-    const { whatsappAccessToken: ACCESS_TOKEN, whatsappAppSecret: APP_SECRET, whatsappPhoneNumberId: PHONE_NUMBER_ID, whatsappApiVersion: API_VERSION } = await getRegistrationConfig();
-  const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
-    const metaRes = await fetch(`${GRAPH_BASE}/${mediaId}`, {
+    if (!mediaId) throw new Error("Missing WhatsApp media id");
+    const { whatsappAccessToken: ACCESS_TOKEN, whatsappApiVersion: API_VERSION } = await getRegistrationConfig();
+    const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
+    const metaRes = await fetch(`${GRAPH_BASE}/${encodeURIComponent(mediaId)}`, {
       headers: { Authorization: `Bearer ${ACCESS_TOKEN}` },
       signal: AbortSignal.timeout(15000),
+      redirect: "error",
     });
-    if (!metaRes.ok) throw new Error(`WhatsApp media lookup failed: ${metaRes.status}`);
-    const meta = (await metaRes.json()) as { url: string; mime_type: string };
+    if (!metaRes.ok) throw new Error(`WhatsApp media lookup failed: HTTP ${metaRes.status}`);
+    const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
 
-    const fileRes = await fetch(meta.url, {
+    if (typeof meta.url !== "string" || !meta.url.startsWith("https://")) {
+      throw new Error("Invalid WhatsApp media download URL");
+    }
+    let mediaUrl: URL;
+    try {
+      mediaUrl = new URL(meta.url);
+    } catch {
+      throw new Error("Invalid WhatsApp media download URL");
+    }
+    if (!isAllowedMetaMediaUrl(mediaUrl)) {
+      throw new Error("Disallowed WhatsApp media download URL");
+    }
+
+    const fileRes = await fetch(mediaUrl.toString(), {
       headers: { Authorization: `Bearer ${ACCESS_TOKEN}` },
       signal: AbortSignal.timeout(15000),
+      redirect: "error",
     });
-    if (!fileRes.ok) throw new Error(`WhatsApp media download failed: ${fileRes.status}`);
+    if (!fileRes.ok) throw new Error(`WhatsApp media download failed: HTTP ${fileRes.status}`);
     return downloadImage(fileRes);
   },
 
   async sendReply(channelUserId, reply: OutboundReply) {
-    const body: Record<string, unknown> = reply.template ? {
-      messaging_product: "whatsapp", to: channelUserId, type: "template",
-      template: { name: reply.template.name, language: { code: reply.template.language },
-        components: [{ type: "body", parameters: reply.template.parameters.map((text) => ({ type: "text", text })) }] },
-    } : reply.buttons?.length
-      ? {
+    if (reply.template?.name) {
+      await sendWithRetry({
+        messaging_product: "whatsapp",
+        to: channelUserId,
+        type: "template",
+        template: {
+          name: reply.template.name,
+          language: { code: reply.template.language },
+          components: [
+            {
+              type: "body",
+              parameters: reply.template.parameters.map((text) => ({ type: "text", text })),
+            },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (
+      reply.buttons?.length &&
+      reply.buttons.length <= META_MAX_BUTTONS &&
+      reply.text.length <= META_INTERACTIVE_BODY_MAX_LEN &&
+      reply.buttons.every((b) => !b.url)
+    ) {
+      const metaButtons = formatMetaButtons(reply.buttons);
+      if (metaButtons.length > 0 && metaButtons.length <= META_MAX_BUTTONS) {
+        await sendWithRetry({
           messaging_product: "whatsapp",
           to: channelUserId,
           type: "interactive",
           interactive: {
             type: "button",
             body: { text: reply.text },
-            action: {
-              buttons: reply.buttons.slice(0, 3).map((b) => ({
-                type: "reply",
-                reply: { id: b.id, title: b.label.slice(0, 20) },
-              })),
-            },
+            action: { buttons: metaButtons },
           },
-        }
-      : {
-          messaging_product: "whatsapp",
-          to: channelUserId,
-          type: "text",
-          text: { body: reply.text },
-        };
+        });
+        return;
+      }
+    }
 
-    await sendWithRetry(body);
+    const textBody = reply.buttons?.length ? formatTwilioBody(reply) : reply.text;
+    const chunks = splitWhatsAppMessage(textBody, META_TEXT_MAX_LEN);
+    for (const chunk of chunks) {
+      await sendWithRetry({
+        messaging_product: "whatsapp",
+        to: channelUserId,
+        type: "text",
+        text: { body: chunk },
+      });
+    }
   },
 };
 
 async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promise<void> {
-  const { whatsappAccessToken: ACCESS_TOKEN, whatsappAppSecret: APP_SECRET, whatsappPhoneNumberId: PHONE_NUMBER_ID, whatsappApiVersion: API_VERSION } = await getRegistrationConfig();
+  const {
+    whatsappAccessToken: ACCESS_TOKEN,
+    whatsappPhoneNumberId: PHONE_NUMBER_ID,
+    whatsappApiVersion: API_VERSION,
+  } = await getRegistrationConfig();
   const GRAPH_BASE = `https://graph.facebook.com/${API_VERSION}`;
-  const res = await fetch(`${GRAPH_BASE}/${PHONE_NUMBER_ID}/messages`, {
-    method: "POST",
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      Authorization: `Bearer ${ACCESS_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+
+  let res: Response;
+  try {
+    res = await fetch(`${GRAPH_BASE}/${encodeURIComponent(PHONE_NUMBER_ID)}/messages`, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      redirect: "error",
+      headers: {
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    if (attempt >= 3) {
+      throw new Error("WhatsApp send failed: network error");
+    }
+    await new Promise((r) => setTimeout(r, Math.min(5000, 1000 * 2 ** (attempt - 1))));
+    return sendWithRetry(body, attempt + 1);
+  }
+
   if (res.ok) return;
 
-  if (attempt >= 3) {
-    throw new Error(`WhatsApp send failed after ${attempt} attempts: ${res.status}`);
+  const retryable = res.status === 429 || res.status >= 500;
+  if (!retryable || attempt >= 3) {
+    throw new Error(`WhatsApp send failed: HTTP ${res.status}`);
   }
-  await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+
+  const delayMs = parseRetryAfterMs(
+    res.headers.get("retry-after"),
+    Math.min(5000, 1000 * 2 ** (attempt - 1)),
+  );
+  await new Promise((r) => setTimeout(r, delayMs));
   return sendWithRetry(body, attempt + 1);
 }

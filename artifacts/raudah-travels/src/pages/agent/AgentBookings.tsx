@@ -1,3 +1,4 @@
+import { fetchAgentWallet } from "@/lib/agent-wallet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React, { useEffect, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
@@ -206,7 +207,7 @@ export default function AgentBookings() {
   // Agent wallet balance
   const { data: walletData } = useQuery<{ balance: number }>({
     queryKey: ["agent-wallet"],
-    queryFn: () => fetch("/api/agents/wallet", { credentials: "include" }).then(r => r.json()),
+    queryFn: fetchAgentWallet,
     staleTime: 30000,
   });
   const walletBalance = walletData?.balance ?? 0;

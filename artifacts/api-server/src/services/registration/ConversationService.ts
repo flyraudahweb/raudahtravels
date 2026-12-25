@@ -49,7 +49,7 @@ export async function getOrCreateSession(
       return expired;
     }
   }
-  if (startNextPilgrim && previous?.status !== "pending_review") throw new Error("The previous pilgrim must be submitted before continuing a group");
+  if (startNextPilgrim && previous?.status !== "pending_review" && previous?.status !== "approved") throw new Error("The previous pilgrim must be submitted before continuing a group");
 
   const [created] = await db
     .insert(aiRegistrationSessionsTable)
@@ -101,9 +101,22 @@ export async function recordMessage(params: {
   }).onConflictDoNothing({ target: aiRegistrationMessagesTable.channelMessageId }).returning({ id: aiRegistrationMessagesTable.id });
   if (!inserted.length) return { created: false };
 
+  const [sessionRow] = await db
+    .select({ status: aiRegistrationSessionsTable.status })
+    .from(aiRegistrationSessionsTable)
+    .where(eq(aiRegistrationSessionsTable.id, params.sessionId))
+    .limit(1);
+  const preserveExpiry = Boolean(
+    sessionRow && ["expired", "approved", "rejected", "cancelled"].includes(sessionRow.status),
+  );
+
   await db
     .update(aiRegistrationSessionsTable)
-    .set({ lastMessageAt: new Date(), expiresAt: await newExpiry(), updatedAt: new Date() })
+    .set(
+      preserveExpiry
+        ? { lastMessageAt: new Date(), updatedAt: new Date() }
+        : { lastMessageAt: new Date(), expiresAt: await newExpiry(), updatedAt: new Date() },
+    )
     .where(eq(aiRegistrationSessionsTable.id, params.sessionId));
 
   return { created: true };
@@ -126,7 +139,14 @@ export async function mergeCollectedData(
     .limit(1);
   if (!session) throw new Error(`Session ${sessionId} not found`);
 
-  const collectedData = { ...(session.collectedData as Record<string, unknown>), ...patch };
+  const collectedData: Record<string, unknown> = { ...(session.collectedData as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      delete collectedData[key];
+    } else {
+      collectedData[key] = value;
+    }
+  }
   const missingFields = REQUIRED_FIELDS.filter((f) => !collectedData[f]);
   const currentStep = nextStep(missingFields, Boolean(collectedData.passportExtracted || collectedData.manualReview));
 
@@ -136,8 +156,11 @@ export async function mergeCollectedData(
     .where(eq(aiRegistrationSessionsTable.id, sessionId))
     .returning();
 
+  const internalKeys = new Set(["quickChoices", "lastFeedback", "packagePage", "awaitingBulkCount"]);
   for (const field of Object.keys(patch)) {
-    await recordAudit(sessionId, undefined, "field_corrected", actor, { field });
+    if (!internalKeys.has(field)) {
+      await recordAudit(sessionId, undefined, "field_corrected", actor, { field });
+    }
   }
 
   return updated;
@@ -234,7 +257,7 @@ export async function transitionStatus(
   if (!current) throw new Error("Registration session not found");
   const transitions: Record<string, string[]> = {
     collecting: ["ready_for_review", "pending_review", "expired", "cancelled"],
-    ready_for_review: ["pending_review", "cancelled"], pending_review: ["approved", "rejected"],
+    ready_for_review: ["pending_review", "approved", "cancelled"], pending_review: ["approved", "rejected"],
     expired: ["collecting", "cancelled"], approved: [], rejected: [], cancelled: [],
   };
   if (!transitions[current.status]?.includes(status)) throw new Error("Invalid registration state transition");

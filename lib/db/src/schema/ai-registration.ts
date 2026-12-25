@@ -8,12 +8,15 @@
   json,
   jsonb,
   bigint,
+  unique,
+  index,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { profilesTable } from "./profiles";
 import { bookingsTable } from "./bookings";
+import { agentsTable } from "./agents";
 
 /* ── Enums ─────────────────────────────────────────────────────────────── */
 
@@ -239,3 +242,69 @@ export const aiRegistrationJobsTable = pgTable("ai_registration_jobs", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   completedAt: timestamp("completed_at", { withTimezone: true }), lastError: text("last_error"),
 });
+
+/* ── Channel identity links (Staff, Agents, Normal Users) ──────────────── */
+
+export const aiChannelLinksTable = pgTable(
+  "ai_channel_links",
+  {
+    id: text("id").primaryKey().default(sql`gen_random_uuid()`),
+    channel: aiChannelEnum("channel").notNull(),
+    channelUserId: text("channel_user_id").notNull(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => profilesTable.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").references(() => agentsTable.id, {
+      onDelete: "set null",
+    }),
+    role: text("role").notNull().default("user"),
+    linkedVia: text("linked_via").notNull().default("portal_code"),
+    displayLabel: text("display_label"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    unique("ai_channel_links_channel_user_unique").on(
+      table.channel,
+      table.channelUserId,
+    ),
+    index("ai_channel_links_profile_idx").on(table.profileId),
+  ],
+);
+
+export const aiChannelLinkCodesTable = pgTable(
+  "ai_channel_link_codes",
+  {
+    id: text("id").primaryKey().default(sql`gen_random_uuid()`),
+    codeHash: text("code_hash").notNull().unique(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => profilesTable.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").references(() => agentsTable.id, {
+      onDelete: "set null",
+    }),
+    channel: aiChannelEnum("channel"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_channel_link_codes_profile_expires_idx").on(
+      table.profileId,
+      table.expiresAt,
+    ),
+  ],
+);
+
+export const insertAiChannelLinkSchema = createInsertSchema(
+  aiChannelLinksTable,
+).omit({ id: true, createdAt: true, updatedAt: true });
+
+export const insertAiChannelLinkCodeSchema = createInsertSchema(
+  aiChannelLinkCodesTable,
+).omit({ id: true, createdAt: true });
+
+export type AiChannelLink = typeof aiChannelLinksTable.$inferSelect;
+export type InsertAiChannelLink = z.infer<typeof insertAiChannelLinkSchema>;
+export type AiChannelLinkCode = typeof aiChannelLinkCodesTable.$inferSelect;
+export type InsertAiChannelLinkCode = z.infer<typeof insertAiChannelLinkCodeSchema>;

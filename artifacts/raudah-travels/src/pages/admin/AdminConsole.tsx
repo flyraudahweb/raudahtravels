@@ -328,8 +328,10 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         .filter(item => allowedLinks.has(item.href)).slice(0, 4)
     : MOBILE_NAV;
   const currentPage = location.replace(/\/+$/, "");
-  if (isStaffOnly && currentPage === "/admin" && !allowedLinks.has("/admin") && allowedLinks.has("/admin/ground-staff")) {
-    return <Redirect to="/admin/ground-staff" replace />;
+  if (isStaffOnly && currentPage === "/admin" && !allowedLinks.has("/admin")) {
+    const firstPage = allowedLinks.has("/admin/ground-staff") ? "/admin/ground-staff"
+      : Array.from(allowedLinks).find(path => path !== "/admin/ehajj");
+    if (firstPage) return <Redirect to={firstPage} replace />;
   }
 
   if (currentPage === "/admin/ehajj") {
@@ -500,7 +502,9 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/booking-form" component={AdminBookingForm} />
               <Route path="/admin/settings"     component={AdminSettings} />
               <Route path="/admin/ai"           component={AdminAiAssistant} />
-              <Route path="/admin/book-pilgrim" component={AdminBookPilgrim} />
+              <Route path="/admin/book-pilgrim">
+                <AdminBookPilgrim staffId={profile.id} canTakePayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
+              </Route>
               <Route path="/admin/passports"    component={AdminPassports} />
               <Route path="/admin/users"        component={AdminUsers} />
               <Route path="/admin/backup"       component={AdminBackup} />

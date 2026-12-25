@@ -31,6 +31,12 @@ it("starts a clean session and syncs the new profile after an in-tab account cha
   const render = () => act(async () => root.render(h(AccountSession, { children: h(Portal) })));
   try {
     await render();
+    await act(async () => {
+      sync.mock.calls[0][1].onError();
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(sync).toHaveBeenCalledTimes(2);
     const previous = client;
     previous.setQueryData(["profile"], "-private");
     await render();
@@ -40,7 +46,7 @@ it("starts a clean session and syncs the new profile after an in-tab account cha
     expect(container.textContent).toBe("second");
     expect(client).not.toBe(previous);
     expect(previous.getQueryData(["profile"])).toBeUndefined();
-    expect(sync.mock.calls.map(([payload]) => payload.data.clerkUserId)).toEqual(["first", "second"]);
+    expect(sync.mock.calls.map(([payload]) => payload.data.clerkUserId)).toEqual(["first", "first", "second"]);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

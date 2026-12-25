@@ -15,7 +15,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   UserCheck, CheckCircle2, XCircle, Building2, BadgeCheck, Plus, UserPlus,
   Wallet, TrendingUp, Percent, DollarSign, Tag, Trash2, Edit3,
-  Eye, EyeOff, Loader2, ChevronDown, Clock, RefreshCw, Users, CreditCard, Phone, Mail, MapPin, X, ChevronRight, Download, Search,
+  Loader2, ChevronDown, Clock, RefreshCw, Users, CreditCard, Phone, Mail, MapPin, X, ChevronRight, Download, Search,
   ShieldBan, ShieldCheck, Ban, AlertTriangle, ChevronLeft,
 } from "lucide-react";
 import { Minus } from "lucide-react";
@@ -42,10 +42,9 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
   const createAgent = useCreateAgentDirect();
   const [form, setForm] = useState({
     fullName: "", businessName: "", email: "", phone: "",
-    tempPassword: "", commissionType: "percentage", commissionRate: "0",
+    commissionType: "fixed", commissionRate: "0",
   });
-  const [showPw, setShowPw] = useState(false);
-  const [result, setResult] = useState<{ tempPassword: string; message: string } | null>(null);
+  const [result, setResult] = useState<{ message: string } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const set = (k: string, v: string) => {
@@ -54,12 +53,13 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
   };
 
   const handleCreate = () => {
+    const issue = rateIssue(form.commissionRate, form.commissionType);
+    if (issue) { toast({ title: issue, variant: "destructive" }); return; }
     const e: Record<string, string> = {};
     if (!form.fullName.trim()) e.fullName = "Required";
     if (!form.businessName.trim()) e.businessName = "Required";
     if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) e.email = "Valid email required";
     if (!form.phone.trim()) e.phone = "Required";
-    if (!form.tempPassword.trim() || form.tempPassword.length < 8) e.tempPassword = "Min 8 characters";
     if (Object.keys(e).length > 0) { setErrors(e); return; }
 
     createAgent.mutate({
@@ -68,15 +68,14 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
         businessName: form.businessName,
         email: form.email,
         phone: form.phone,
-        tempPassword: form.tempPassword,
         commissionRate: parseFloat(form.commissionRate) || 0,
         commissionType: form.commissionType as "percentage" | "fixed",
       },
     }, {
       onSuccess: (data) => {
-        setResult({ tempPassword: data.tempPassword || form.tempPassword, message: data.message });
+        setResult({ message: data.message });
         qc.invalidateQueries({ queryKey: getListAgentsQueryKey({}) });
-        toast({ title: (data as any).alreadyExisted ? "Agent account already exists — showing credentials." : "Agent account created!" });
+        toast({ title: (data as any).alreadyExisted ? "Agent account already exists." : "Agent account created!" });
       },
       onError: (err: any) => {
         const msg = err?.data?.error || err?.message || "";
@@ -84,7 +83,7 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
         if (msg.toLowerCase().includes("failed to fetch") || msg.toLowerCase().includes("network") || msg.toLowerCase().includes("timeout")) {
           toast({
             title: "Network timeout — but account may have been created",
-            description: "Please click 'Create Agent Account' again with the same email. If the account was created, it will show the credentials.",
+            description: "Please click 'Create Agent Account' again with the same email. If the account was created, the existing account will be shown.",
             variant: "destructive",
           });
         } else {
@@ -95,7 +94,7 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
   };
 
   const handleClose = () => {
-    setForm({ fullName: "", businessName: "", email: "", phone: "", tempPassword: "", commissionType: "percentage", commissionRate: "0" });
+    setForm({ fullName: "", businessName: "", email: "", phone: "", commissionType: "fixed", commissionRate: "0" });
     setResult(null);
     setErrors({});
     onClose();
@@ -119,11 +118,10 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
               </div>
             </div>
             <div className="rounded-2xl bg-[#F8FAFC] border border-[#DCE3F0] p-4 space-y-2">
-              <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Login Credentials</p>
+              <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Sign-in email</p>
               <div className="flex justify-between text-sm"><span className="text-[#94A3B8]">Email</span><span className="font-mono font-semibold text-[#0F172A]">{form.email}</span></div>
-              <div className="flex justify-between text-sm"><span className="text-[#94A3B8]">Temp Password</span><span className="font-mono font-semibold text-[#FF3B00] bg-[#FFF4F1] px-2 py-0.5 rounded">{result.tempPassword}</span></div>
             </div>
-            <p className="text-xs text-[#94A3B8] text-center">⚠️ Share these credentials with the agent. Ask them to change their password immediately.</p>
+            <p className="text-sm text-slate-600">The agent signs in privately by email. Never ask for their sign-in code.</p>
             <Button onClick={handleClose} className="w-full bg-[#2D3199] rounded-xl">Done</Button>
           </div>
         ) : (
@@ -155,23 +153,13 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold text-[#334155]">Temporary Password <span className="text-red-500">*</span></Label>
-              <div className="relative">
-                <Input value={form.tempPassword} onChange={e => set("tempPassword", e.target.value)} type={showPw ? "text" : "password"} placeholder="Min 8 characters" className={`pr-10 ${errors.tempPassword ? "border-red-400" : ""}`} />
-                <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#334155]">
-                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {errors.tempPassword && <p className="text-red-500 text-xs">{errors.tempPassword}</p>}
-            </div>
 
             {/* Commission */}
             <div className="rounded-xl bg-[#F8FAFC] border border-[#DCE3F0] p-4 space-y-3">
               <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Commission Settings</p>
               <div className="flex gap-2">
                 {["percentage", "fixed"].map(t => (
-                  <button key={t} type="button" onClick={() => set("commissionType", t)}
+                  <button key={t} type="button" onClick={() => { if (form.commissionType !== t) { set("commissionType", t); set("commissionRate", ""); } }}
                     className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold border transition-colors ${
                       form.commissionType === t ? "bg-[#2D3199] border-[#2D3199] text-white" : "bg-white border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/40"
                     }`}>
@@ -184,10 +172,10 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
                 <Label className="text-xs font-bold text-[#334155]">
                   {form.commissionType === "percentage" ? "Commission Rate (%)" : "Fixed Commission (₦)"}
                 </Label>
-                <Input value={form.commissionRate} onChange={e => set("commissionRate", e.target.value)} type="number" min="0" step={form.commissionType === "percentage" ? "0.5" : "100"} />
+                <Input value={form.commissionRate} onChange={e => set("commissionRate", e.target.value)} type="number" min="0" step="0.01" max={form.commissionType === "percentage" ? 100 : undefined} />
               </div>
               <p className="text-xs text-[#94A3B8]">
-                The agent will log in with these credentials. Remind them to update their password immediately.
+                Agents use their own email code or Forgot password to set up access.
               </p>
             </div>
 
@@ -203,18 +191,29 @@ function CreateAgentDialog({ open, onClose }: { open: boolean; onClose: () => vo
 
 /* ─── Approve Application Dialog ─────────────────────────────────────── */
 
+function rateIssue(value: string, type: string) {
+  const rate = Number(value);
+  if (!value.trim() || !Number.isFinite(rate) || rate < 0 || rate >= 10_000_000_000 || Math.round(rate * 100) / 100 !== rate)
+    return "Enter a non-negative amount with up to two decimal places.";
+  if (type === "percentage" && rate > 100)
+    return "Choose Fixed (₦) to enter a cash amount. Percentages cannot exceed 100%.";
+  return undefined;
+}
+
 function ApproveApplicationDialog({ app, onClose }: { app: any; onClose: () => void }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const approve = useApproveAgentApplication();
   const [commissionRate, setCommissionRate] = useState("0");
-  const [commissionType, setCommissionType] = useState("percentage");
-  const [result, setResult] = useState<{ tempPassword: string; message: string } | null>(null);
+  const [commissionType, setCommissionType] = useState("fixed");
+  const [result, setResult] = useState<{ message: string } | null>(null);
 
   const handleApprove = () => {
+    const issue = rateIssue(commissionRate, commissionType);
+    if (issue) { toast({ title: issue, variant: "destructive" }); return; }
     approve.mutate({ id: app.id, data: { commissionRate: parseFloat(commissionRate), commissionType: commissionType as any } }, {
       onSuccess: (data) => {
-        setResult({ tempPassword: data.tempPassword, message: data.message || "Agent account created." });
+        setResult({ message: data.message || "Agent account created." });
         qc.invalidateQueries({ queryKey: getListAgentApplicationsQueryKey() });
         qc.invalidateQueries({ queryKey: getListAgentsQueryKey({}) });
         toast({ title: (data as any).alreadyExisted ? "Agent account already exists!" : "Agent approved and account created!" });
@@ -224,7 +223,7 @@ function ApproveApplicationDialog({ app, onClose }: { app: any; onClose: () => v
         if (msg.toLowerCase().includes("failed to fetch") || msg.toLowerCase().includes("network") || msg.toLowerCase().includes("timeout")) {
           toast({
             title: "Network timeout — but account may have been created",
-            description: "Please try approving again. If the account was already created, it will show the credentials.",
+            description: "Please try approving again. If the account was already created, the existing account will be shown.",
             variant: "destructive",
           });
         } else {
@@ -249,11 +248,10 @@ function ApproveApplicationDialog({ app, onClose }: { app: any; onClose: () => v
               <p className="text-emerald-700 text-sm mt-1">{result.message}</p>
             </div>
             <div className="rounded-2xl bg-[#F8FAFC] border border-[#DCE3F0] p-4 space-y-2">
-              <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Login Credentials</p>
+              <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Sign-in email</p>
               <div className="flex justify-between text-sm"><span className="text-[#94A3B8]">Email</span><span className="font-mono font-semibold">{app.email}</span></div>
-              <div className="flex justify-between text-sm"><span className="text-[#94A3B8]">Temp Password</span><span className="font-mono font-semibold text-[#FF3B00] bg-[#FFF4F1] px-2 py-0.5 rounded">{result.tempPassword}</span></div>
             </div>
-            <p className="text-xs text-[#94A3B8] text-center">Share with the agent. Ask them to change their password.</p>
+            <p className="text-sm text-slate-600">The agent uses their own email to sign in. No password sharing is needed.</p>
             <Button onClick={onClose} className="w-full bg-[#2D3199] rounded-xl">Done</Button>
           </div>
         ) : (
@@ -262,7 +260,7 @@ function ApproveApplicationDialog({ app, onClose }: { app: any; onClose: () => v
               <p className="text-xs font-black text-[#2D3199] uppercase tracking-wider">Commission Settings</p>
               <div className="flex gap-2">
                 {["percentage", "fixed"].map(t => (
-                  <button key={t} type="button" onClick={() => setCommissionType(t)}
+                  <button key={t} type="button" onClick={() => { if (t !== commissionType) { setCommissionType(t); setCommissionRate(""); } }}
                     className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold border transition-colors ${
                       commissionType === t ? "bg-[#2D3199] border-[#2D3199] text-white" : "bg-white border-[#DCE3F0] text-[#64748B]"
                     }`}>
@@ -273,7 +271,7 @@ function ApproveApplicationDialog({ app, onClose }: { app: any; onClose: () => v
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold text-[#334155]">{commissionType === "percentage" ? "Commission %" : "Fixed Commission ₦"}</Label>
-                <Input value={commissionRate} onChange={e => setCommissionRate(e.target.value)} type="number" min="0" />
+                <Input value={commissionRate} onChange={e => setCommissionRate(e.target.value)} type="number" min="0" step="0.01" max={commissionType === "percentage" ? 100 : undefined} />
               </div>
             </div>
             <Button onClick={handleApprove} disabled={approve.isPending} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl">
@@ -693,6 +691,8 @@ function CommissionEditDialog({ agent, onClose }: { agent: any; onClose: () => v
   const [type, setType] = useState(agent.commissionType || "percentage");
 
   const handleSave = () => {
+    const issue = rateIssue(rate, type);
+    if (issue) { toast({ title: issue, variant: "destructive" }); return; }
     update.mutate({ id: agent.id, data: { commissionRate: parseFloat(rate), commissionType: type as any } }, {
       onSuccess: () => {
         qc.invalidateQueries({ queryKey: getListAgentsQueryKey({}) });
@@ -713,7 +713,7 @@ function CommissionEditDialog({ agent, onClose }: { agent: any; onClose: () => v
         <div className="space-y-4 py-2">
           <div className="flex gap-2">
             {["percentage", "fixed"].map(t => (
-              <button key={t} type="button" onClick={() => setType(t)}
+              <button key={t} type="button" onClick={() => { if (t !== type) { setType(t); setRate(""); } }}
                 className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold border transition-colors ${
                   type === t ? "bg-[#2D3199] border-[#2D3199] text-white" : "bg-white border-[#DCE3F0] text-[#64748B]"
                 }`}>
@@ -724,7 +724,7 @@ function CommissionEditDialog({ agent, onClose }: { agent: any; onClose: () => v
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs font-bold text-[#334155]">{type === "percentage" ? "Commission Rate (%)" : "Fixed Amount (₦)"}</Label>
-            <Input value={rate} onChange={e => setRate(e.target.value)} type="number" min="0" />
+            <Input value={rate} onChange={e => setRate(e.target.value)} type="number" min="0" step="0.01" max={type === "percentage" ? 100 : undefined} />
           </div>
           <Button onClick={handleSave} disabled={update.isPending} className="w-full bg-[#2D3199] text-white font-bold rounded-xl">
             {update.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null} Save Changes

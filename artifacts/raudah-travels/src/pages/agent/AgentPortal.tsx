@@ -109,7 +109,7 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
   const { user } = useUser();
   const { signOut } = useClerk();
   const { data: agentProfile, isError, isPending } = useGetAgentProfile({
-    query: { queryKey: getGetAgentProfileQueryKey() },
+    query: { queryKey: getGetAgentProfileQueryKey(), retry: 1, refetchOnWindowFocus: true },
   });
 
   const navItems = [
@@ -137,10 +137,13 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
   const [moreOpen, setMoreOpen] = useState(false);
 
   if (isPending) return <AccountStatus />;
-  if (isError || !agentProfile) return <AccountStatus problem="Your agency profile couldn’t be loaded. Please try again." />;
+  if (isError || !agentProfile || agentProfile.userId !== profile.id) return <AccountStatus problem="Your agency profile couldn’t be loaded. Please try again." />;
 
   // ── Block suspended/blocked agents with a notice ──────────────────────────
-  const agentStatus = (agentProfile as any)?.status;
+  const agentStatus = agentProfile.status;
+  if (!["active", "suspended", "blocked"].includes(agentStatus)) {
+    return <AccountStatus problem="Your agency needs approval before you can access this dashboard. Please contact support." />;
+  }
   if (agentStatus === "suspended" || agentStatus === "blocked") {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#F8FAFC]">

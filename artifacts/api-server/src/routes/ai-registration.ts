@@ -1,4 +1,4 @@
-import { getRegistrationConfig } from "../services/registration/config";
+import { getRegistrationConfig, resolveWhatsAppProvider } from "../services/registration/config";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { getAuth } from "@clerk/express";
 import { registrationDb as db, registrationTransaction } from "../services/registration/database";
@@ -107,7 +107,19 @@ router.get(
       );
 
     return res.json({
-      submissions: rows.map((r) => ({ ...r.submission, channel: r.session.channel, displayName: r.session.displayName, phone: r.session.phone })),
+      submissions: rows.map((r) => {
+        const snap = (r.submission.snapshot as Record<string, unknown>) || {};
+        return {
+          ...r.submission,
+          channel: r.session.channel,
+          displayName: r.session.displayName,
+          phone: r.session.phone,
+          actorRole: typeof snap.actorRole === "string" ? snap.actorRole : "user",
+          actorName: typeof snap.actorName === "string" ? snap.actorName : null,
+          agentId: typeof snap.agentId === "string" ? snap.agentId : null,
+          agentName: typeof snap.agentName === "string" ? snap.agentName : null,
+        };
+      }),
       total: Number(count),
       page,
       limit,
@@ -253,6 +265,8 @@ router.get(
       const file = await getFromR2(submission.passportImageR2Key);
       res.setHeader("Content-Type", file.contentType);
       res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
       // R2 Body shape varies with SDK version (Node stream vs web ReadableStream) — handle both at runtime.
       const body = file.body as any;
       if (typeof body?.pipe === "function") {
@@ -296,10 +310,10 @@ router.post("/admin/ai-registrations/:id/retry-extraction", requireAiRegistratio
       const submission = await lockPending(req.params.id);
       if (!submission.passportImageR2Key) throw new RegistrationError("No passport image on file", 400);
       const file = await getFromR2(submission.passportImageR2Key);
-      const bytes = await file.body!.transformToByteArray();
-      let outcome = await extractPassport(Buffer.from(bytes).toString("base64"), file.contentType, { forceProvider: "mistral" });
+      const buffer = await readR2BodyToBuffer(file.body);
+      let outcome = await extractPassport(buffer.toString("base64"), file.contentType, { forceProvider: "mistral" });
       if (!outcome.ok) {
-        const geminiOutcome = await extractPassport(Buffer.from(bytes).toString("base64"), file.contentType, { forceProvider: "gemini" });
+        const geminiOutcome = await extractPassport(buffer.toString("base64"), file.contentType, { forceProvider: "gemini" });
         if (geminiOutcome.ok) outcome = geminiOutcome;
       }
       if (!outcome.ok || !outcome.data || !outcome.data.isAcceptableQuality) throw new RegistrationError("Re-extraction failed; complete the fields manually or request a new photo", 422);
@@ -331,8 +345,15 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (!submission) throw new RegistrationError("Submission not found", 404);
       if (submission.status !== "pending_review") throw new RegistrationError(`Submission is already ${submission.status}`, 409);
       const { duplicateOverrideReason, packageDateId, agentId, ...patch } = parsed.data;
-      const merged = { ...(submission.snapshot as Record<string, unknown>), ...(submission.reviewData as Record<string, unknown> ?? {}), ...patch };
-      const fields = reviewFieldsSchema.parse(Object.fromEntries(Object.entries(merged).filter(([key]) => key in reviewFieldsSchema.shape)));
+      const snap = (submission.snapshot as Record<string, unknown>) || {};
+      const merged = { ...snap, ...(submission.reviewData as Record<string, unknown> ?? {}), ...patch };
+      const fields = reviewFieldsSchema.parse(
+        Object.fromEntries(
+          Object.entries(merged).filter(
+            ([key, val]) => key in reviewFieldsSchema.shape && val !== null && val !== undefined,
+          ),
+        ),
+      );
       if (!fields.packageId || !fields.fullName || !fields.phone || !fields.passportNumber || !fields.dateOfBirth || !fields.passportExpiry) {
         throw new RegistrationError("Package, full name, phone, passport number, date of birth and passport expiry must be completed before approval", 400);
       }
@@ -342,9 +363,27 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (duplicate.status === "duplicate_confirmed" && !duplicateOverrideReason) throw new RegistrationError("Duplicate confirmed: an override reason of at least five characters is required", 409);
       const session = await db.query.aiRegistrationSessionsTable.findFirst({ where: eq(aiRegistrationSessionsTable.id, submission.sessionId) });
       if (!session) throw new RegistrationError("Session not found", 404);
-      const { booking } = await createBooking({ ...fields, packageId: fields.packageId, packageDateId, agentId,
-        batchId: (submission.snapshot as Record<string, unknown>).bulkId as string | undefined,
-        registeredByStaffId: (req as any).staffProfile.id, reviewedById: (req as any).staffProfile.id,
+      const resolvedAgentId =
+        agentId ?? (typeof snap.agentId === "string" && snap.agentId.trim() ? snap.agentId : undefined);
+      const resolvedRegisteredByStaffId =
+        snap.actorRole === "staff" && typeof snap.actorProfileId === "string" && snap.actorProfileId.trim()
+          ? snap.actorProfileId
+          : (req as any).staffProfile.id;
+      let resolvedUserId: string | undefined;
+      if (snap.actorRole === "user" && typeof snap.actorProfileId === "string" && snap.actorProfileId.trim()) {
+        const linkedProfile = await db.query.profilesTable.findFirst({
+          where: and(
+            eq(profilesTable.id, snap.actorProfileId.trim()),
+            eq(profilesTable.accountStatus, "active"),
+          ),
+          columns: { id: true },
+        });
+        if (linkedProfile) resolvedUserId = linkedProfile.id;
+      }
+      const { booking } = await createBooking({ ...fields, packageId: fields.packageId, packageDateId, agentId: resolvedAgentId,
+        userId: resolvedUserId,
+        batchId: snap.bulkId as string | undefined,
+        registeredByStaffId: resolvedRegisteredByStaffId, reviewedById: (req as any).staffProfile.id,
         source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai", aiSessionId: session.id,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches,
         passportCopyUrl: submission.passportImageR2Key ? `/api/admin/ai-registrations/${submission.id}/passport-image` : undefined,
@@ -365,6 +404,21 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       paymentCheckout = await createChannelPaystackCheckout(result.booking);
       if (paymentCheckout) {
         const formattedAmt = `₦${paymentCheckout.amountNgn.toLocaleString("en-NG")}`;
+        const regConfig = await getRegistrationConfig().catch(() => null);
+        const twilioContent =
+          result.session.channel === "whatsapp" &&
+          regConfig &&
+          resolveWhatsAppProvider(regConfig) === "twilio" &&
+          regConfig.twilioPaymentContentSid
+            ? {
+                contentSid: regConfig.twilioPaymentContentSid,
+                variables: {
+                  "1": result.booking.reference || result.booking.id.slice(0, 8),
+                  "2": formattedAmt,
+                  "3": paymentCheckout.checkoutUrl,
+                },
+              }
+            : undefined;
         const payText = result.session.channel === "telegram"
           ? `Ready to complete payment for booking ${result.booking.reference} (${formattedAmt})?\n\nTap the button below to open Paystack checkout. Your confirmation receipt will arrive right here in Telegram automatically.`
           : `Ready to complete payment for booking ${result.booking.reference} (${formattedAmt})?\n\nPay securely via Paystack:\n${paymentCheckout.checkoutUrl}\n\nYour confirmation receipt will arrive here automatically once paid.`;
@@ -376,6 +430,7 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
             buttons: result.session.channel === "telegram"
               ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} with Paystack`, url: paymentCheckout.checkoutUrl }]
               : undefined,
+            ...(twilioContent ? { twilioContent } : {}),
           },
           `paystack_link:${result.booking.id}`,
           result.session.id,
@@ -412,6 +467,19 @@ router.post("/admin/ai-registrations/:id/reject", requireAiRegistrationAccess() 
 /* ── GET /admin/ai-registrations/stats ────────────────────────────────────── */
 
 
+async function readR2BodyToBuffer(body: unknown): Promise<Buffer> {
+  const b = body as any;
+  if (!b) throw new RegistrationError("Passport image body is empty", 422);
+  if (typeof b.transformToByteArray === "function") {
+    return Buffer.from(await b.transformToByteArray());
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of b as AsyncIterable<Uint8Array | string>) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
 async function lockPending(id: string) {
   await db.execute(sql`SELECT id FROM ai_registration_submissions WHERE id = ${id} FOR UPDATE`);
   const row = await db.query.aiRegistrationSubmissionsTable.findFirst({ where: eq(aiRegistrationSubmissionsTable.id, id) });
@@ -427,9 +495,23 @@ function reviewError(req: Request, res: Response, err: unknown) {
 }
 async function enqueueOutcome(session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string }, id: string, status: string, reference: string) {
   const config = await getRegistrationConfig();
-  const template = session.channel === "whatsapp" && config.whatsappReviewTemplate ? {
+  const waProvider = session.channel === "whatsapp" ? resolveWhatsAppProvider(config) : null;
+  const template = session.channel === "whatsapp" && waProvider === "meta" && config.whatsappReviewTemplate ? {
     name: config.whatsappReviewTemplate, language: config.whatsappTemplateLanguage, parameters: [status, reference],
   } : undefined;
-  await enqueueReply(session.channel, session.channelUserId, { text: `Your registration was ${status}. ${reference}`, template }, `review:${id}:${status}`, session.id);
+  const twilioContent = session.channel === "whatsapp" && waProvider === "twilio" && config.twilioReviewContentSid ? {
+    contentSid: config.twilioReviewContentSid, variables: { "1": status, "2": reference },
+  } : undefined;
+  await enqueueReply(
+    session.channel,
+    session.channelUserId,
+    {
+      text: `Your registration was ${status}. ${reference}`,
+      ...(template ? { template } : {}),
+      ...(twilioContent ? { twilioContent } : {}),
+    },
+    `review:${id}:${status}`,
+    session.id,
+  );
 }
 export default router;

@@ -9,9 +9,20 @@ interface FormFieldSetting {
 
 export type FieldCfgFn = (fieldName: string) => { visible: boolean; required: boolean };
 
+// Omitted registration fields still exist on saved pilgrim records. Legacy
+// required flags must not block a booking, even while settings are loading.
+const omittedFields = new Set([
+  "civility", "placeOfBirth", "ethnicGroup", "levelOfStudy", "underCover",
+  "observation", "roomPreference", "passportExpiry", "passportIssuingAuthority",
+]);
+
+export function isRegistrationField(fieldName: string) {
+  return !omittedFields.has(fieldName);
+}
+
 export function useFormFieldConfig(): FieldCfgFn {
   const { data } = useQuery<{ fields: FormFieldSetting[] }>({
-    queryKey: ["admin-booking-form-fields"],
+    queryKey: ["admin-booking-form-fields", "public"],
     queryFn: () => fetch("/api/public/booking-form-fields").then(r => r.json()),
     staleTime: 60_000,
   });
@@ -22,6 +33,7 @@ export function useFormFieldConfig(): FieldCfgFn {
   }
 
   return (fieldName: string): { visible: boolean; required: boolean } => {
+    if (!isRegistrationField(fieldName)) return { visible: false, required: false };
     const f = map.get(fieldName);
     if (!f) return { visible: true, required: false };
     return { visible: f.enabled, required: f.required };

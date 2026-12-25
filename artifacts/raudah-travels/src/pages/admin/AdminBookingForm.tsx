@@ -1,3 +1,4 @@
+import { isRegistrationField } from "@/hooks/useFormFieldConfig";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -75,7 +76,7 @@ export default function AdminBookingForm() {
     queryKey: ["admin-booking-form-fields"],
     queryFn: () => api("/admin/booking-form-fields"),
   });
-  const fields: FormField[] = data?.fields || [];
+  const fields: FormField[] = (data?.fields || []).filter((field: FormField) => !field.isSystem || isRegistrationField(field.fieldName));
 
   const filteredFields = filterSection === "all" ? fields : fields.filter(f => f.section === filterSection);
   const systemFields = filteredFields.filter(f => f.isSystem);

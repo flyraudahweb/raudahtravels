@@ -425,7 +425,6 @@ export interface AgentApprovalData {
   businessName: string;
   email: string;
   loginEmail: string;
-  tempPassword?: string;
   agentCode: string;
   isExistingUser: boolean;
   loginUrl?: string;
@@ -456,20 +455,9 @@ function buildNewAgentEmail(data: AgentApprovalData): string {
           <td style="padding:8px 0;border-bottom:1px solid #E2E8F0;color:#64748B;font-size:13px;font-weight:600;">Email</td>
           <td style="padding:8px 0;border-bottom:1px solid #E2E8F0;color:#0F172A;font-size:13px;font-weight:600;">${data.loginEmail}</td>
         </tr>
-        ${data.tempPassword ? `
-        <tr>
-          <td style="padding:8px 0;color:#64748B;font-size:13px;font-weight:600;">Temporary Password</td>
-          <td style="padding:8px 0;color:#FF3B00;font-size:14px;font-weight:800;font-family:'Courier New',monospace;">${data.tempPassword}</td>
-        </tr>` : ""}
       </table>
     </div>
-    ${data.tempPassword ? `
-    <div style="background:#FFF7F5;border:1px solid #FFDDD5;border-radius:12px;padding:16px;margin-bottom:24px;">
-      <p style="margin:0;color:#FF3B00;font-size:12px;font-weight:700;">⚠️ Important</p>
-      <p style="margin:6px 0 0;color:#64748B;font-size:12px;line-height:1.6;">
-        Please change your password after your first login. Do <strong>not</strong> share your login credentials with anyone.
-      </p>
-    </div>` : ""}
+    <p style="color:#334155;font-size:14px;line-height:1.6;">Sign in with your email. Use the email code option or choose <strong>Forgot password?</strong> to set your own password. Never share a sign-in code with staff.</p>
     <div style="text-align:center;margin-bottom:28px;">
       <a href="${loginUrl}" style="display:inline-block;background:linear-gradient(135deg,#2D3199 0%,#4C56B8 100%);color:#ffffff;font-size:14px;font-weight:800;padding:14px 40px;border-radius:12px;text-decoration:none;">Sign In to Agent Portal</a>
     </div>
@@ -534,7 +522,7 @@ export async function sendAgentApprovalEmail(data: AgentApprovalData): Promise<b
 
   const textBody = data.isExistingUser
     ? `As-salamu alaykum ${data.agentName}, congratulations! Your agent application for "${data.businessName}" has been approved. Your agent code is ${data.agentCode}. Sign in with your existing credentials at https://flyraudah.com.ng/sign-in`
-    : `As-salamu alaykum ${data.agentName}, your agent application for "${data.businessName}" has been approved! Your agent code is ${data.agentCode}. Login: ${data.loginEmail}${data.tempPassword ? `, Temp Password: ${data.tempPassword}` : ""}. Sign in at https://flyraudah.com.ng/sign-in`;
+    : `As-salamu alaykum ${data.agentName}, your agent application for "${data.businessName}" has been approved! Your agent code is ${data.agentCode}. Login: ${data.loginEmail}. Use an email code or Forgot password to set up access. Sign in at https://flyraudah.com.ng/sign-in`;
 
   return sendEmail({ to: data.email, subject, html, text: textBody });
 }

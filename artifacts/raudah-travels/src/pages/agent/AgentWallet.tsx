@@ -1,3 +1,5 @@
+import { fetchAgentWallet } from "@/lib/agent-wallet";
+import WalletApprovals from "@/components/booking/WalletApprovals";
 import { useQuery } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -6,6 +8,10 @@ import {
   Wallet, TrendingUp, ArrowDownLeft, ArrowUpRight, Clock, CheckCircle2,
   XCircle, MessageSquare, Plus, RefreshCw, Printer,
 } from "lucide-react";
+
+function escapeReceipt(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
 
 function printReceipt(t: WalletTransaction, balance: number) {
   const isCredit = ["topup", "commission"].includes(t.type);
@@ -35,9 +41,9 @@ function printReceipt(t: WalletTransaction, balance: number) {
 <div class="amount">${isCredit ? "+" : "−"}₦${Math.abs(t.amount).toLocaleString()}</div>
 <div class="row"><span class="label">Transaction Type</span><span class="val">${typeLabel}</span></div>
 <div class="row"><span class="label">Date &amp; Time</span><span class="val">${date}</span></div>
-${t.description ? `<div class="row"><span class="label">Description</span><span class="val">${t.description}</span></div>` : ""}
-<div class="row"><span class="label">Reference</span><span class="val">${t.id.slice(0, 14).toUpperCase()}</span></div>
-<div class="row"><span class="label">Status</span><span class="val">${t.status.charAt(0).toUpperCase() + t.status.slice(1)}</span></div>
+${t.description ? `<div class="row"><span class="label">Description</span><span class="val">${escapeReceipt(t.description)}</span></div>` : ""}
+<div class="row"><span class="label">Reference</span><span class="val">${escapeReceipt(t.id.slice(0, 14).toUpperCase())}</span></div>
+<div class="row"><span class="label">Status</span><span class="val">${escapeReceipt(t.status.charAt(0).toUpperCase() + t.status.slice(1))}</span></div>
 <div class="row"><span class="label">Wallet Balance</span><span class="val">₦${balance.toLocaleString()}</span></div>
 <div class="footer">Raudah Travels &amp; Tours · Official Hajj &amp; Umrah Operator<br>This is a computer-generated receipt and does not require a signature.</div>
 <script>window.onload=()=>{window.print();}<\/script>
@@ -54,6 +60,7 @@ interface WalletData { balance: number; transactions: WalletTransaction[]; }
 const TYPE_CFG: Record<string, { label: string; color: string; icon: typeof ArrowDownLeft; dir: "in" | "out" }> = {
   topup:      { label: "Top-up",      color: "text-emerald-600", icon: ArrowDownLeft, dir: "in" },
   commission: { label: "Commission",  color: "text-emerald-600", icon: ArrowDownLeft, dir: "in" },
+  deduction:  { label: "Deduction", color: "text-red-500", icon: ArrowUpRight, dir: "out" },
   debit:      { label: "Debit",       color: "text-red-500",     icon: ArrowUpRight,  dir: "out" },
   withdrawal: { label: "Withdrawal",  color: "text-red-500",     icon: ArrowUpRight,  dir: "out" },
   payment:    { label: "Payment",     color: "text-[#2D3199]",   icon: ArrowUpRight,  dir: "out" },
@@ -67,12 +74,15 @@ const STATUS_CFG: Record<string, { label: string; icon: typeof Clock }> = {
 };
 
 export default function AgentWallet() {
-  const { data, isLoading, refetch, isFetching } = useQuery<WalletData>({
+  const { data, isError, isLoading, refetch, isFetching } = useQuery<WalletData>({
     queryKey: ["agent-wallet"],
-    queryFn: () => fetch("/api/agents/wallet", { credentials: "include" }).then(r => r.json()),
-    staleTime: 30000,
+    queryFn: fetchAgentWallet,
+    refetchOnWindowFocus: true,
+    refetchInterval: 30_000,
+    staleTime: 0,
   });
 
+  if (isError) return <div role="alert" className="rounded-xl bg-white p-5">Could not load your wallet. <Button onClick={() => void refetch()}>Retry</Button></div>;
   const balance = data?.balance ?? 0;
   const transactions = data?.transactions ?? [];
 
@@ -154,6 +164,8 @@ export default function AgentWallet() {
           </div>
         </div>
       </div>
+
+      <WalletApprovals owner />
 
       {/* Transaction history */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">

@@ -55,3 +55,82 @@ it("checks the existing AI Integration keys when dedicated registration keys are
   expect((await checkRegistrationConnections()).find(check => check.integration === "Gemini")?.status).toBe("passed");
   expect(fetch.mock.calls[0][1].headers["x-goog-api-key"]).toBe("legacy-private-key");
 });
+
+it("validates Twilio WhatsApp active accounts with Basic auth and read-only GET", async () => {
+  const sid = "AC" + "1".repeat(32);
+  mocks.config.mockResolvedValue({
+    whatsappProvider: "twilio",
+    twilioAccountSid: sid,
+    twilioAuthToken: "super-secret-twilio-token",
+    twilioWhatsAppNumber: "whatsapp:+14155238886",
+  });
+  const fetch = vi.fn(async () => Response.json({ sid, status: "active" }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await checkRegistrationConnections();
+  const wa = result.find(check => check.integration === "WhatsApp");
+  expect(wa?.status).toBe("passed");
+  expect(wa?.message).toContain("whatsapp:+14155238886");
+  expect(wa?.message).toContain("/api/whatsapp/twilio/webhook");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const [url, options] = fetch.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${sid}.json`);
+  expect(options.method).toBeUndefined();
+  expect(options.redirect).toBe("error");
+  expect((options.headers as Record<string, string>).Authorization).toBe(
+    `Basic ${Buffer.from(`${sid}:super-secret-twilio-token`).toString("base64")}`,
+  );
+  expect(JSON.stringify(result)).not.toContain("super-secret-twilio-token");
+});
+
+it("warns when Twilio WhatsApp sender number is missing and fails on inactive or unauthorized Twilio accounts without leaking secrets", async () => {
+  const sid = "AC" + "2".repeat(32);
+  mocks.config.mockResolvedValue({
+    whatsappProvider: "twilio",
+    twilioAccountSid: sid,
+    twilioAuthToken: "secret-twilio-auth",
+    twilioWhatsAppNumber: "",
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ sid, status: "active" })));
+  const missingSender = (await checkRegistrationConnections()).find(c => c.integration === "WhatsApp");
+  expect(missingSender?.status).toBe("passed");
+  expect(missingSender?.message).toContain("Save a Twilio WhatsApp Number before enabling");
+
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ sid, status: "suspended" })));
+  const inactive = (await checkRegistrationConnections()).find(c => c.integration === "WhatsApp");
+  expect(inactive?.status).toBe("failed");
+  expect(inactive?.message).toContain("not active");
+
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Unauthorized secret-twilio-auth", { status: 401 })));
+  const rejected = await checkRegistrationConnections();
+  const waRejected = rejected.find(c => c.integration === "WhatsApp");
+  expect(waRejected?.status).toBe("failed");
+  expect(waRejected?.message).toContain("rejected");
+  expect(JSON.stringify(rejected)).not.toContain("secret-twilio-auth");
+  expect(JSON.stringify(rejected)).not.toContain("https://");
+});
+
+it("respects whatsappProvider preference when both Twilio and Meta credentials are saved", async () => {
+  const sid = "AC" + "3".repeat(32);
+  const base = {
+    twilioAccountSid: sid,
+    twilioAuthToken: "twilio-tok",
+    twilioWhatsAppNumber: "+14155238886",
+    whatsappAccessToken: "meta-tok",
+    whatsappPhoneNumberId: "998877",
+    whatsappApiVersion: "v21.0",
+  };
+
+  mocks.config.mockResolvedValue({ ...base, whatsappProvider: "twilio" });
+  const fetchTwilio = vi.fn(async (url: string) => Response.json(url.includes("api.twilio.com") ? { sid, status: "active" } : { id: "998877" }));
+  vi.stubGlobal("fetch", fetchTwilio);
+  expect((await checkRegistrationConnections()).find(c => c.integration === "WhatsApp")?.status).toBe("passed");
+  expect(fetchTwilio.mock.calls.some(([u]) => String(u).includes("api.twilio.com"))).toBe(true);
+  expect(fetchTwilio.mock.calls.some(([u]) => String(u).includes("graph.facebook.com"))).toBe(false);
+
+  mocks.config.mockResolvedValue({ ...base, whatsappProvider: "meta" });
+  const fetchMeta = vi.fn(async (url: string) => Response.json(url.includes("graph.facebook.com") ? { id: "998877" } : { sid, status: "active" }));
+  vi.stubGlobal("fetch", fetchMeta);
+  expect((await checkRegistrationConnections()).find(c => c.integration === "WhatsApp")?.status).toBe("passed");
+  expect(fetchMeta.mock.calls.some(([u]) => String(u).includes("graph.facebook.com"))).toBe(true);
+  expect(fetchMeta.mock.calls.some(([u]) => String(u).includes("api.twilio.com"))).toBe(false);
+});

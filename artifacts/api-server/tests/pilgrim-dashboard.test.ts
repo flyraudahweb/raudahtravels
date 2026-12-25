@@ -40,7 +40,7 @@ vi.mock("@workspace/api-client-react", () => ({
 
 import UserDashboard from "../../raudah-travels/src/pages/dashboard/UserDashboard";
 import RouteErrorBoundary from "../../raudah-travels/src/components/RouteErrorBoundary";
-import AccountGate from "../../raudah-travels/src/components/AccountGate";
+import AccountGate, { AuthEntry } from "../../raudah-travels/src/components/AccountGate";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -60,6 +60,16 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+it.each([["user", "/dashboard"], ["agent", "/agent"], ["staff", "/admin"], ["admin", "/admin"]])(
+  "recovers from revisiting the sign-in challenge as %s", async (role, destination) => {
+    window.history.replaceState({}, "", "/sign-in/factor-one");
+    currentProfile.mockReturnValue({ data: { ...profile, role } });
+    await act(async () => root.render(h(AuthEntry, { children: "Sign in form" })));
+    expect(location.pathname).toBe(destination);
+    expect(container.textContent).not.toContain("Sign in form");
+  }
+);
 
 async function openDashboard(path = "/dashboard") {
   window.history.replaceState({}, "", path);

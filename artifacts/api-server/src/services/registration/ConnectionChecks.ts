@@ -19,8 +19,31 @@ export async function checkRegistrationConnections(): Promise<ConnectionCheck[]>
   const keys = Object.fromEntries(legacy.map(row => [row.key, cleanKey(row.value)]));
   const geminiKey = cleanKey(config.geminiKey) || keys.gemini_api_key;
   const mistralKey = cleanKey(config.mistralKey) || keys.mistral_api_key;
+  const hasTwilio = Boolean(config.twilioAccountSid && config.twilioAuthToken);
+  const hasMeta = Boolean(config.whatsappAccessToken && config.whatsappPhoneNumberId);
+  const preferredWaProvider = config.whatsappProvider === "meta" ? "meta" : "twilio";
+  const activeWaProvider: "twilio" | "meta" | null =
+    preferredWaProvider === "twilio"
+      ? (hasTwilio ? "twilio" : hasMeta ? "meta" : null)
+      : (hasMeta ? "meta" : hasTwilio ? "twilio" : null);
   const jobs: Array<{ integration: string; configured: boolean; run: () => Promise<string> }> = [
-    { integration: "WhatsApp", configured: Boolean(config.whatsappAccessToken && config.whatsappPhoneNumberId), run: async () => {
+    { integration: "WhatsApp", configured: activeWaProvider !== null, run: async () => {
+      if (activeWaProvider === "twilio") {
+        const auth = Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64");
+        const account = await readJson(
+          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}.json`,
+          z.object({ sid: z.string(), status: z.string() }),
+          { Authorization: `Basic ${auth}` },
+        );
+        if (account.sid !== config.twilioAccountSid || account.status !== "active") {
+          throw new Error(account.sid === config.twilioAccountSid ? "twilio_inactive" : "invalid_response");
+        }
+        const sender = String(config.twilioWhatsAppNumber || "").trim();
+        const senderNote = sender
+          ? `Sender ${sender} is configured.`
+          : "Save a Twilio WhatsApp Number before enabling.";
+        return `Twilio WhatsApp account is active. ${senderNote} Point your Twilio webhook to /api/whatsapp/twilio/webhook and verify delivery with a live chat test.`;
+      }
       const data = await readJson(`https://graph.facebook.com/${config.whatsappApiVersion}/${config.whatsappPhoneNumberId}?fields=id`, z.object({ id: z.string() }), { Authorization: `Bearer ${config.whatsappAccessToken}` });
       if (data.id !== config.whatsappPhoneNumberId) throw new Error("invalid_response");
       return "Token can access the configured phone number. Template approval and message delivery still require a live chat test.";
@@ -60,6 +83,7 @@ export async function checkRegistrationConnections(): Promise<ConnectionCheck[]>
       const reason = err instanceof Error ? err.message : "";
       const message = reason === "webhook_mismatch" ? "Bot token accepted; register the displayed webhook URL in Telegram."
         : reason === "unsupported_model" ? "Choose an available model with the required generation/vision support."
+        : reason === "twilio_inactive" ? "Twilio account is not active. Check your Twilio console account status."
         : /^http:(401|403)$/.test(reason) ? "Credentials or account permissions were rejected."
         : reason === "http:429" ? "Provider rate limit reached; retry later."
         : "Connection check failed. Check credentials, resource IDs, permissions and network access.";

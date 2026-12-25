@@ -449,8 +449,7 @@ export default function AdminCommissionPayments() {
             Agent Commission Payments
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Track earned commissions, process bank & cash payouts, manage approvals,
-            and reconcile online & offline bookings.
+            Commissions are recorded at booking. Customer payments and agent payouts are tracked separately.
           </p>
         </div>
 
@@ -510,12 +509,20 @@ export default function AdminCommissionPayments() {
         </div>
       )}
 
+      {summary && (summary.unpaidBookingCount > 0 || summary.cancelledBookingCount > 0) && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950">
+          <p className="font-bold">Included in recorded commissions</p>
+          {summary.unpaidBookingCount > 0 && <p>{fmtNaira(summary.unpaidBookingCommission)} across {summary.unpaidBookingCount} bookings with no customer payment recorded.</p>}
+          {summary.cancelledBookingCount > 0 && <p>{fmtNaira(summary.cancelledBookingCommission)} on cancelled bookings. Payouts for these records are blocked.</p>}
+        </div>
+      )}
+
       {/* 8 Dashboard KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-2xl p-5 text-white shadow-md bg-gradient-to-br from-[#12145C] to-[#2D3199]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-black uppercase tracking-wider text-white/70">
-              Total Commission Earned
+              Total Commission Recorded
             </span>
             <TrendingUp className="w-4 h-4 text-white/75" />
           </div>
@@ -531,7 +538,7 @@ export default function AdminCommissionPayments() {
         <div className="rounded-2xl p-5 text-white shadow-md bg-gradient-to-br from-[#FF3B00] to-[#F97316]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-black uppercase tracking-wider text-white/80">
-              Awaiting Payment
+              Outstanding Commission
             </span>
             <Wallet className="w-4 h-4 text-white/80" />
           </div>
@@ -1058,6 +1065,8 @@ export default function AdminCommissionPayments() {
                             <p className="text-[10px] font-normal text-[#94A3B8]">
                               Book: {fmtNaira(rec.bookingAmount)}
                             </p>
+                            {rec.bookingCancelled ? <span className="text-xs text-rose-700">Booking cancelled</span>
+                              : rec.possibleDiscount && rec.availableToPay > 0 && <span className="text-xs text-amber-700">Check agent discount</span>}
                           </td>
                           <td className="py-3 px-3 text-right font-bold text-emerald-700 tabular-nums">
                             {fmtNaira(rec.amountPaid)}

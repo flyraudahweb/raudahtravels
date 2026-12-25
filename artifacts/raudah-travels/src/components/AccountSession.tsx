@@ -19,24 +19,35 @@ function ProfileSyncer() {
   const qc = useQueryClient();
 
   useEffect(() => {
-    if (!isLoaded || !user?.primaryEmailAddress?.emailAddress || synced.current) return;
-    synced.current = true;
-    syncProfile.mutate(
-      {
-        data: {
-          clerkUserId: user.id,
-          email: user.primaryEmailAddress?.emailAddress ?? "",
-          fullName: user.fullName?.trim() || user.firstName?.trim() || "Pilgrim",
-          avatarUrl: user.imageUrl,
+    if (!isLoaded || !user?.primaryEmailAddress?.emailAddress) return;
+    function attempt() {
+      if (!user || synced.current) return;
+      synced.current = true;
+      syncProfile.mutate(
+        {
+          data: {
+            clerkUserId: user.id,
+            email: user.primaryEmailAddress?.emailAddress ?? "",
+            fullName: user.fullName?.trim() || user.firstName?.trim() || "Pilgrim",
+            avatarUrl: user.imageUrl,
+          },
         },
-      },
-      {
-        onSuccess: () => {
-          qc.invalidateQueries({ queryKey: getGetProfileQueryKey() });
+        {
+          onError: () => { synced.current = false; },
+          onSuccess: () => {
+            qc.invalidateQueries({ queryKey: getGetProfileQueryKey() });
+          },
         },
-      },
-    );
-  }, [isLoaded, user]);
+      );
+    }
+    attempt();
+    window.addEventListener("focus", attempt);
+    window.addEventListener("online", attempt);
+    return () => {
+      window.removeEventListener("focus", attempt);
+      window.removeEventListener("online", attempt);
+    };
+  }, [isLoaded, user, qc, syncProfile.mutate]);
 
   return null;
 }

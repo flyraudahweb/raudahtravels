@@ -2430,7 +2430,7 @@ components:
           type: boolean
         status:
           type: string
-          enum: [pending, active, suspended]
+          enum: [pending, active, suspended, blocked]
         bio:
           type: string
           nullable: true
@@ -2861,19 +2861,15 @@ components:
         commissionType:
           type: string
           enum: [percentage, fixed]
-        tempPassword:
-          type: string
 
     ApproveApplicationResponse:
       type: object
       properties:
         agent:
           $ref: "#/components/schemas/AgentProfile"
-        tempPassword:
-          type: string
         message:
           type: string
-      required: [agent, tempPassword, message]
+      required: [agent, message]
 
     RejectApplicationBody:
       type: object
@@ -2892,14 +2888,12 @@ components:
           type: string
         phone:
           type: string
-        tempPassword:
-          type: string
         commissionRate:
           type: number
         commissionType:
           type: string
           enum: [percentage, fixed]
-      required: [fullName, businessName, email, phone, tempPassword]
+      required: [fullName, businessName, email, phone]
 
     CreateAgentDirectResponse:
       type: object
@@ -2908,9 +2902,6 @@ components:
           $ref: "#/components/schemas/AgentProfile"
         message:
           type: string
-        tempPassword:
-          type: string
-          nullable: true
       required: [agent, message]
 
     UpdateCommissionBody:

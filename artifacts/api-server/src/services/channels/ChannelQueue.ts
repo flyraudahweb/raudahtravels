@@ -3,13 +3,35 @@ import { sql } from "drizzle-orm";
 import { registrationDb as db, registrationTransaction } from "../registration/database";
 import { handleInboundMessage } from "../registration/RegistrationAgentService";
 import { recordMessage } from "../registration/ConversationService";
-import { WhatsAppAdapter } from "./WhatsAppAdapter";
-import { TelegramAdapter } from "./TelegramAdapter";
+import { getActiveWhatsAppAdapter } from "./WhatsAppAdapter";
+import {
+  TelegramAdapter,
+  answerCallbackQuery as answerTelegramCallbackQuery,
+} from "./TelegramAdapter";
 import { UnsupportedMediaError } from "./media";
 import type { NormalizedInboundMessage, OutboundReply, AiChannel } from "./ChannelAdapter";
 import { logger } from "../../lib/logger";
 
 export const rowsOf = <T>(result: unknown): T[] => (result as { rows?: T[] }).rows ?? [];
+
+/**
+ * Produces a safe, short diagnostic error string for `ai_registration_jobs.last_error`
+ * while stripping URLs, tokens, SIDs, and credentials.
+ */
+export function sanitizeQueueError(raw: string): string {
+  const cleaned = raw
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "[redacted]")
+    .replace(/\bbot\d+:[A-Za-z0-9_-]+/gi, "bot[redacted]")
+    .replace(/\b(?:AC|SK|HX)[a-f0-9]{32}\b/gi, "[sid]")
+    .replace(/\b(?:token|secret|password|apikey|api_key|auth)[=:\s]+\S+/gi, "[redacted]")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (!cleaned) return "Channel processing failed";
+  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+}
 
 // Persist before acknowledging the platform. Duplicate retries are harmless.
 export async function enqueueInbound(messages: NormalizedInboundMessage[]) {
@@ -37,13 +59,22 @@ export async function enqueueReply(channel: AiChannel, userId: string, reply: Ou
     ON CONFLICT (dedupe_key) DO NOTHING`);
 }
 
-interface Job { id: string; dedupe_key: string; direction: string; channel: AiChannel; channel_user_id: string;
-  session_id: string | null; payload: NormalizedInboundMessage & OutboundReply; attempts: number }
+interface Job {
+  id: string;
+  dedupe_key: string;
+  direction: string;
+  channel: AiChannel;
+  channel_user_id: string;
+  session_id: string | null;
+  payload: NormalizedInboundMessage & OutboundReply;
+  attempts: number;
+}
 
 export async function processNextJob(): Promise<boolean> {
   let job: Job | undefined;
+  let telegramCallbackQueryId: string | undefined;
   try {
-    return await registrationTransaction(async () => {
+    const processed = await registrationTransaction(async () => {
       // Preserve sender order, even when an earlier message is backing off.
       [job] = rowsOf<Job>(await db.execute(sql`SELECT j.* FROM ai_registration_jobs j
         WHERE j.status = 'pending' AND j.available_at <= now()
@@ -52,9 +83,12 @@ export async function processNextJob(): Promise<boolean> {
           AND earlier.direction = j.direction AND earlier.sequence < j.sequence)
         ORDER BY j.sequence FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
       if (!job) return false;
-      const adapter = job.channel === "whatsapp" ? WhatsAppAdapter : TelegramAdapter;
+      const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
       if (job.direction === "inbound") {
         let msg = job.payload;
+        if (job.channel === "telegram" && msg.callbackQueryId) {
+          telegramCallbackQueryId = msg.callbackQueryId;
+        }
         try {
           if ((msg.type === "image" || msg.type === "document") && msg.text) {
             const media = await adapter.fetchMedia({ mediaId: msg.text });
@@ -74,12 +108,20 @@ export async function processNextJob(): Promise<boolean> {
       await db.execute(sql`UPDATE ai_registration_jobs SET status = 'completed', payload = '{}'::jsonb, completed_at = now(), last_error = NULL WHERE id = ${job.id}`);
       return true;
     });
-  } catch {
+    if (telegramCallbackQueryId) {
+      void answerTelegramCallbackQuery(telegramCallbackQueryId);
+    }
+    return processed;
+  } catch (err) {
+    if (telegramCallbackQueryId) {
+      void answerTelegramCallbackQuery(telegramCallbackQueryId);
+    }
     if (!job) throw new Error("Channel queue unavailable");
     const failed = job.attempts + 1 >= 6;
+    const safeError = err instanceof Error ? sanitizeQueueError(err.message) : "Channel processing failed";
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
-      available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = 'Channel processing failed' WHERE id = ${job.id} AND status = 'pending'`);
-    logger.warn({ jobId: job.id, failed }, "Channel job failed; see admin queue metrics");
+      available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
+    logger.warn({ jobId: job.id, failed, error: safeError }, "Channel job failed; see admin queue metrics");
     return true;
   }
 }

@@ -555,6 +555,7 @@ export type AgentProfileStatus =
   (typeof AgentProfileStatus)[keyof typeof AgentProfileStatus];
 
 export const AgentProfileStatus = {
+  blocked: "blocked",
   pending: "pending",
   active: "active",
   suspended: "suspended",
@@ -803,12 +804,10 @@ export const ApproveApplicationBodyCommissionType = {
 export interface ApproveApplicationBody {
   commissionRate?: number;
   commissionType?: ApproveApplicationBodyCommissionType;
-  tempPassword?: string;
 }
 
 export interface ApproveApplicationResponse {
   agent: AgentProfile;
-  tempPassword: string;
   message: string;
 }
 
@@ -829,7 +828,6 @@ export interface CreateAgentDirectBody {
   businessName: string;
   email: string;
   phone: string;
-  tempPassword: string;
   commissionRate?: number;
   commissionType?: CreateAgentDirectBodyCommissionType;
 }
@@ -837,7 +835,6 @@ export interface CreateAgentDirectBody {
 export interface CreateAgentDirectResponse {
   agent: AgentProfile;
   message: string;
-  tempPassword?: string | null;
 }
 
 export type UpdateCommissionBodyCommissionType =

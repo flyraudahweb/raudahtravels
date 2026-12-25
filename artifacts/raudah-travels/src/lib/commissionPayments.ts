@@ -49,6 +49,10 @@ export interface CommissionAccessInfo {
 }
 
 export interface CommissionDashboardSummary {
+  cancelledBookingCount: number;
+  cancelledBookingCommission: number;
+  unpaidBookingCount: number;
+  unpaidBookingCommission: number;
   totalCommissionEarned: number;
   totalCommissionAwaitingPayment: number;
   totalCommissionPaid: number;
@@ -92,6 +96,8 @@ export interface CommissionRecordPaymentRef {
 }
 
 export interface CommissionRecordItem {
+  possibleDiscount?: boolean;
+  bookingCancelled?: boolean;
   id: string;
   commissionReference: string;
   sourceCommissionId: string | null;

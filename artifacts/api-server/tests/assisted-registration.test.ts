@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import WalletApprovals from "../../raudah-travels/src/components/booking/WalletApprovals";
+import AdminBookPilgrim from "../../raudah-travels/src/pages/admin/AdminBookPilgrim";
+import AgentClients from "../../raudah-travels/src/pages/agent/AgentClients";
+import { fetchAgentWallet } from "../../raudah-travels/src/lib/agent-wallet";
+import { childPricing, detectPilgrimType, registrationDepartureCity } from "../../raudah-travels/src/lib/package-registration";
+
+vi.mock("wouter", () => ({
+  useSearch: () => "?packageId=package1",
+  Link: ({ children }: any) => children,
+}));
+vi.mock("@/components/PassportScanner", () => ({ default: () => null }));
+vi.mock("@/components/BatchPassportUpload", () => ({
+  default: ({ onBatchReady, formConfig }: any) => h("button", {
+    onClick: () => {
+      for (const field of fields) expect(formConfig(field)).toEqual({ visible: false, required: false });
+      onBatchReady(["a", "b"].map(id => ({
+        id, packageDateId: id, firstName: "Test", lastName: id, dateOfBirth: "1990-01-01",
+        passportNumber: "TEST" + id, phone: "8000000000", nationality: "Nigerian", gender: "male",
+      })));
+    },
+  }, "Finish scans"),
+}));
+vi.mock("@/lib/upload", () => ({ uploadScannedImage: async (value: string) => value }));
+vi.mock("@/lib/package-payment", () => ({ openAgentPackagePayment: async () => false }));
+
+const schedule = [
+  { id: "a", outboundRoute: "KANO-JEDDAH" },
+  { id: "b", outboundRoute: "LAGOS - MEDINA" },
+];
+const fields = ["passportExpiry", "passportIssuingAuthority", "civility", "placeOfBirth",
+  "ethnicGroup", "levelOfStudy", "underCover", "observation", "roomPreference"];
+const omitted = /Civility|Place of Birth|Ethnic Group|Level of Study|Under Cover|Observation|Issuing Authority|Expiration Date|Expiry Date|Room Preference|Bank Transfer|Cash|Mark as verified/i;
+let root: Root, client: QueryClient;
+const request = vi.fn();
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", request.mockReset());
+  client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(["admin-booking-form-fields", "public"], {
+    fields: fields.map(fieldName => ({ fieldName, enabled: true, required: true })),
+  });
+  client.setQueryData(["app-config"], { paystackEnabled: true });
+  const pkg = { id: "package1", name: "Test package", type: "umrah", price: 100000, maxCapacity: 20, currentBookings: 0 };
+  client.setQueryData(["packages-for-booking"], { packages: [{ ...pkg, packageDates: schedule }] });
+  client.setQueryData(["packages-active"], { packages: [pkg] });
+  client.setQueryData(["agent-wallet"], { balance: 200000 });
+  client.setQueryData(["agent-clients", 1, "", "all"], { clients: [], total: 0 });
+  client.setQueryData(["agent-package-discounts"], { discounts: [] });
+  client.setQueryData(["public-settings"], {});
+  client.setQueryData(["admin-agents-list"], { agents: [] });
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  client.clear();
+  localStorage.clear();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+const click = async (label: string) => {
+  const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label);
+  expect(button, label).toBeDefined();
+  expect(button!.disabled, label).toBe(false);
+  await act(async () => button!.click());
+};
+const render = async (child: ReturnType<typeof h>) => {
+  await act(async () => root.render(h(QueryClientProvider, { client }, child)));
+};
+
+it("rejects wallet errors and malformed responses before they reach the shared cache", async () => {
+  request.mockResolvedValueOnce(Response.json({ error: "Denied" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ balance: 0, transactions: [] }));
+  await expect(fetchAgentWallet()).rejects.toThrow("Wallet unavailable");
+  await expect(fetchAgentWallet()).rejects.toThrow("Wallet unavailable");
+  await expect(fetchAgentWallet()).resolves.toMatchObject({ balance: 0 });
+});
+
+it("handles both legacy and current child pricing settings", () => {
+  const fees = { childPrice: 0, infantPrice: 15000 };
+  expect(childPricing(fees)).toEqual(fees);
+  expect(childPricing(JSON.stringify(fees))).toEqual(fees);
+});
+
+it("resumes a family draft with the same parent and child registration IDs", async () => {
+  const parent = crypto.randomUUID(), child = crypto.randomUUID();
+  const draft = JSON.stringify({
+    registrationId: parent, step: 5, packageId: "package1", packageDateId: "a",
+    pilgrim: { firstName: "Test", lastName: "Person", phone: "8000000000" },
+    childEntries: [{ id: child, type: "child", firstName: "Test", lastName: "Child" }],
+  });
+  request.mockImplementation(async (_url, opts) => {
+    const { registrationId } = JSON.parse(opts.body);
+    return Response.json({ reference: "PILGRIM-REF", booking: { id: registrationId } });
+  });
+  for (const key of ["before", "restored"]) {
+    localStorage.setItem("admin_pilgrim_draft:desk", draft);
+    await render(h(AdminBookPilgrim, { key, staffId: "desk", canTakePayment: false }));
+    await click("Create Booking");
+  }
+  const calls = request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim").map(([, options]) => JSON.parse(options.body));
+  expect(calls.map(body => body.registrationId)).toEqual([parent, child, parent, child]);
+  for (const row of [calls[1], calls[3]]) expect(row).toMatchObject({ batchId: parent, parentBookingId: parent });
+});
+
+it("classifies ages on the exact second and twelfth birthdays", () => {
+  const day = "2026-06-01";
+  expect(detectPilgrimType("2024-06-02", day)).toBe("infant");
+  expect(detectPilgrimType("2024-06-01", day)).toBe("child");
+  expect(detectPilgrimType("2014-06-02", day)).toBe("child");
+  expect(detectPilgrimType("2014-06-01", day)).toBe("adult");
+});
+
+it("uses the individual flight in a batch and ignores a stale contact city", () => {
+  expect(registrationDepartureCity(schedule, "b", "KANO")).toBe("LAGOS");
+  expect(registrationDepartureCity(schedule, "missing", "KANO")).toBeUndefined();
+  expect(registrationDepartureCity([], undefined, "Abuja")).toBe("Abuja");
+});
+
+const registration = {
+  bookingId: "saved", name: "Test Pilgrim", business: "Agency", staff: "Desk", reference: "PILGRIM-REF",
+  packageName: "Test package", amount: 100000, snapshot: "version1", approvalId: null, expiresAt: null,
+};
+
+it("requires a fresh agent review after edits, allows 24 hours and revokes without charging", async () => {
+  const key = ["wallet-approvals", true];
+  const item = { ...registration, snapshot: "version2" };
+  client.setQueryData(key, [registration]);
+  request.mockImplementation(async (_url, opts) => opts.method
+    ? Response.json({ id: "approval" }) : Response.json({ items: [{ ...item, approvalId: "approval" }] }));
+  await render(h(WalletApprovals, { owner: true }));
+  await click("Review");
+  await act(async () => { client.setQueryData(key, [item]); });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(document.querySelector("select")).toBeNull();
+  });
+  expect(request).not.toHaveBeenCalled();
+  await click("Review");
+  const select = document.querySelector("select")!;
+  await act(async () => {
+    select.value = "1440";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const confirm = document.querySelector("article button") as HTMLButtonElement;
+  expect(confirm.textContent).toContain("Approve");
+  await act(async () => confirm.click());
+  expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({ bookingId: "saved", snapshot: "version2", minutes: 1440 });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(document.body.textContent).toContain("Revoke");
+  });
+  await click("Revoke");
+  await click("Confirm revocation");
+  const posts = request.mock.calls.filter(([, opts]) => opts.method === "POST");
+  expect(posts.map(([url]) => url)).toEqual(Array(2).fill("/api/payments/wallet/approvals"));
+  expect(JSON.parse(posts[1][1].body)).toEqual({ bookingId: "saved", revokeId: "approval" });
+});
+
+it("waits for an agent and charges only the reviewed booking on staff confirmation", async () => {
+  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 5, packageId: "package1", packageDateId: "a", selectedAgentId: "agency", waitForAgent: true,
+    pilgrim: { firstName: "Test", lastName: "Pilgrim", phone: "8000000000" },
+  }));
+  client.setQueryData(["wallet-approvals", false], [
+    { ...registration, approvalId: "authorized" },
+    { ...registration, name: "Other Pilgrim", bookingId: "other", approvalId: "other-approval" },
+  ]);
+  request.mockImplementation(async url => url === "/api/admin/book-pilgrim"
+    ? Response.json({ reference: "PILGRIM-REF", booking: { id: "saved" } })
+    : url === "/api/payments/admin-record" ? Response.json({ payment: { status: "verified" } }) : Response.json({ items: [] }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  await click("Create Booking");
+  expect(document.body.textContent).not.toContain("Other Pilgrim");
+  const submitted = request.mock.calls.find(([url]) => url === "/api/admin/book-pilgrim")!;
+  expect(JSON.parse(submitted[1].body)).toMatchObject({ requestWalletApproval: true, registrationId: expect.any(String) });
+  await click("Charge wallet");
+  expect(request.mock.calls.some(([url]) => url.startsWith("/api/payments/"))).toBe(false);
+  const pay = document.querySelector("article button") as HTMLButtonElement;
+  expect(pay.textContent).toContain("Pay");
+  await act(async () => pay.click());
+  expect(document.body.textContent).toContain("Payment verified");
+  const charges = request.mock.calls.filter(([url]) => url === "/api/payments/admin-record");
+  expect(charges).toHaveLength(1);
+  expect(JSON.parse(charges[0][1].body)).toEqual({ method: "approved_wallet", checkoutId: "authorized", bookingId: "saved", amount: 100000 });
+  expect(request.mock.calls.some(([url]) => url.includes("paystack"))).toBe(false);
+});
+
+it.each([true, false])("saves staff registrations without crediting an old cash draft (payment access %s)", async canTakePayment => {
+  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 2, packageId: "package1", packageDateId: "a",
+    pilgrim: { firstName: "Test", lastName: "Person", phone: "8000000000", passportExpiry: "2099-10-10" },
+    travel: { departureCity: "Lagos" },
+    payment: { method: "cash", amountPaid: "100000", markVerified: true, paymentReference: "old" },
+  }));
+  const resumeTransaction = vi.fn((_code, options) => options.onCancel());
+  vi.stubGlobal("PaystackPop", class { resumeTransaction = resumeTransaction; });
+  request.mockImplementation(async (url: string) => url === "/api/admin/book-pilgrim"
+    ? Response.json({ reference: "PILGRIM-REF", booking: { id: "saved" } })
+    : Response.json({ accessCode: "access" }));
+  await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk" }));
+  for (let step = 2; step <= 4; step++) {
+    expect(document.body.textContent).not.toMatch(omitted);
+    if (step === 4) expect(document.body.textContent).not.toContain("Departure City");
+    await click("Continue");
+  }
+  expect(document.body.textContent).toContain("Pay Online");
+  expect(document.body.textContent).not.toMatch(omitted);
+  await click("Create Booking");
+  expect(document.body.textContent).toContain("PILGRIM-REF");
+  const registration = request.mock.calls.find(([url]) => url === "/api/admin/book-pilgrim")!;
+  const body = JSON.parse(registration[1].body);
+  expect(body).toMatchObject({ paymentMethod: "paystack", amountPaid: 0, markVerified: false, departureCity: "KANO", passportExpiry: "2099-10-10" });
+  expect(body.requestWalletApproval).toBe(false);
+  expect(body).not.toHaveProperty("paymentReference");
+  expect(resumeTransaction).toHaveBeenCalledTimes(canTakePayment ? 1 : 0);
+  if (canTakePayment) await click("Pay Online");
+  expect(request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim")).toHaveLength(1);
+  const attempts = request.mock.calls.filter(([url]) => url === "/api/payments/paystack/initialize");
+  expect(attempts).toHaveLength(canTakePayment ? 2 : 0);
+  for (const [, options] of attempts) expect(JSON.parse(options.body)).toEqual({ bookingId: "saved" });
+});
+
+it.each(["paystack", "wallet"])("limits agent registration to Pay Online or wallet (%s)", async method => {
+  request.mockImplementation(async () => Response.json({ id: "saved", reference: "A1", status: "pending" }));
+  await render(h(AgentClients));
+  for (let step = 1; step <= 4; step++) {
+    expect(document.body.textContent).not.toMatch(omitted);
+    if (step === 4) expect(document.body.textContent).not.toContain("Departure City");
+    await click("Next Step");
+  }
+  expect(document.body.textContent).not.toMatch(omitted);
+  expect(document.body.textContent).toMatch(/Pay Online.*Wallet/);
+  const wallet = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.startsWith("Wallet"))!;
+  expect(wallet.getAttribute("aria-pressed")).toBe("false");
+  if (method === "wallet") await act(async () => wallet.click());
+  await click("Complete Registration");
+  const registration = request.mock.calls.find(([url]) => url === "/api/agent/register-client")!;
+  const body = JSON.parse(registration[1].body);
+  expect(body.paymentMethod).toBe(method);
+  expect(body.expectedWalletAmount).toBe(method === "wallet" ? 100000 : undefined);
+  expect(body.amountPaid).toBe(method === "wallet" ? undefined : 0);
+  expect(body.checkoutId).toBeTruthy();
+});
+
+it.each(["staff", "agent"])("registers each %s batch traveller once, without opening checkout mid-batch", async role => {
+  const staff = role === "staff";
+  const path = staff ? "/api/admin/book-pilgrim" : "/api/agent/register-client";
+  request.mockImplementation(async (url, options) => {
+    if (url !== path) return Response.json({});
+    const id = JSON.parse(options.body).packageDateId;
+    return Response.json({ id, booking: { id }, reference: "REF-" + id, status: "pending" });
+  });
+  if (staff) {
+    localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({ packageId: "package1", packageDateId: "a" }));
+    await render(h(AdminBookPilgrim, { canTakePayment: true, staffId: "desk" }));
+  } else {
+    await render(h(AgentClients));
+  }
+  const batch = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Batch"))!;
+  await act(async () => batch.click());
+  await click(staff ? "Continue" : "Next Step");
+  await click("Finish scans");
+  expect(document.body.textContent).not.toMatch(omitted);
+  expect(document.body.textContent).not.toContain("Departure City");
+  await click("Next →");
+  await click("Continue to Payment →");
+  expect(document.body.textContent).not.toMatch(omitted);
+  if (!staff) await click("Wallet");
+  await click(staff ? "Create 2 Bookings" : "Register 2 Clients");
+  expect(document.body.textContent).toContain("REF-b");
+  const payloads = request.mock.calls.filter(([url]) => url === path).map(([, options]) => JSON.parse(options.body));
+  expect(payloads.map(body => body.paymentMethod)).toEqual([staff ? "paystack" : "wallet", "paystack"]);
+  if (staff) expect(payloads.map(body => body.departureCity)).toEqual(["KANO", "LAGOS"]);
+  expect(request.mock.calls.some(([url]) => url === "/api/payments/paystack/initialize")).toBe(false);
+});

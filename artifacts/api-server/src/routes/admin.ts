@@ -1,3 +1,5 @@
+import { agentCommission, commissionRateError } from "../services/commissions/rates";
+import { changeAgentStatus } from "../services/agentStatus";
 import { registrationTransaction, registrationDb } from "../services/registration/database";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { getAuth } from "@clerk/express";
@@ -21,7 +23,7 @@ import {
   agentPackageDiscountsTable, agentWalletsTable, walletTransactionsTable,
   adminOtpRequestsTable, contactMessagesTable,
   notificationsTable, supportMessagesTable, loginSessionsTable, commissionsTable,
-  commissionRecordsTable,
+  commissionRecordsTable, aiRegistrationSubmissionsTable,
 } from "@workspace/db";
 import { eq, ilike, and, sql, or, desc, ne, gte, lte, inArray, isNull, isNotNull, lt, gt } from "drizzle-orm";
 import { createHash } from "crypto";
@@ -94,6 +96,9 @@ function requireStaffGrant(...permissions: string[]) {
 router.use("/admin/pilgrims", requireStaffGrant("pilgrims", "id_tags", "agents"));
 router.use("/admin/bookings", requireStaffGrant("bookings", "pilgrims"));
 router.use("/admin/book-pilgrim", requireStaffGrant("register_pilgrim"));
+router.use("/admin/agents", requireStaffGrant("agents"));
+router.use("/admin/agent-applications", requireStaffGrant("agents"));
+router.use("/admin/agents-list", requireStaffGrant("register_pilgrim", "agents", "bookings", "pilgrims", "payments", "commission_view", "commission_payments", "commission_approve"));
 router.use("/admin/bank-accounts", requireStaffGrant("bank_accounts"));
 router.use("/admin/passports", requireStaffGrant("passports"));
 router.use("/admin/passports-stats", requireStaffGrant("passports"));
@@ -863,7 +868,9 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
             unitPrice = Math.max(0, unitPrice - Math.round(discount.discountType === "percentage" ? unitPrice * value / 100 : value * 100));
           } else if (agent && Number(agent.commissionRate) > 0) {
             const rate = Number(agent.commissionRate);
-            const perTraveller = Math.min(unitPrice, Math.round(agent.commissionType === "percentage" ? unitPrice * rate / 100 : rate * 100));
+            const error = commissionRateError(agent.commissionType, rate);
+            if (error) throw new PackageUpgradeError(error, 400);
+            const perTraveller = Math.round(agentCommission(unitPrice / 100, agent.commissionType, rate) * 100);
             unitPrice -= perTraveller;
             commission = perTraveller * booking.pilgrimCount;
           }
@@ -1085,6 +1092,54 @@ router.get("/admin/passports/:bookingId/file", async (req, res) => {
     return res.status(404).json({ error: "No passport document uploaded" });
 
   const stored = booking.passportCopyUrl;
+  const aiMatch = stored.match(/^\/api\/admin\/ai-registrations\/([A-Za-z0-9-]+)\/passport-image$/);
+  if (aiMatch) {
+    const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({
+      where: eq(aiRegistrationSubmissionsTable.id, aiMatch[1]),
+      columns: { passportImageR2Key: true, bookingId: true },
+    });
+    if (
+      !submission?.passportImageR2Key ||
+      submission.bookingId !== req.params.bookingId ||
+      !submission.passportImageR2Key.startsWith("passports/ai/")
+    ) {
+      return res.status(404).json({ error: "Passport document is unavailable" });
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+    const filename = "passport-" + (booking.reference || "document").replace(/[^a-zA-Z0-9_-]/g, "");
+    try {
+      const object = await getFromR2(submission.passportImageR2Key);
+      const type = safeDocumentContentType(object.contentType);
+      if (!object.body || !type || (object.contentLength && object.contentLength > 15 * 1024 * 1024)) {
+        (object.body as Readable | undefined)?.destroy?.();
+        return res.status(404).json({ error: "Passport document is unavailable" });
+      }
+      const ext =
+        type === "image/png"
+          ? ".png"
+          : type === "image/webp"
+            ? ".webp"
+            : type === "application/pdf"
+              ? ".pdf"
+              : ".jpg";
+      res.attachment(filename + ext).type(type);
+      if (object.contentLength) res.setHeader("Content-Length", object.contentLength);
+      const body = object.body as any;
+      if (typeof body?.pipe === "function") {
+        await pipeline(body as Readable, res);
+      } else {
+        res.send(Buffer.from(await body.transformToByteArray()));
+      }
+      return;
+    } catch {
+      if (!res.headersSent && !res.destroyed)
+        return res.status(503).json({ error: "Passport document is temporarily unavailable" });
+      return;
+    }
+  }
+
   const key = privateDocumentKey(stored, "passports");
   const legacy = key ? undefined : storedDocumentData(stored);
   if (!key && !legacy)
@@ -2677,6 +2732,13 @@ router.post("/admin/book-pilgrim", async (req, res) => {
   }
 
   const actor = (req as any).adminProfile as typeof profilesTable.$inferSelect;
+  const { registrationId, requestWalletApproval } = req.body;
+  if (registrationId !== undefined && (typeof registrationId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(registrationId)))
+    return res.status(400).json({ error: "Invalid registration reference." });
+  if (requestWalletApproval === true && (!agentId || markVerified || Number(amountPaid ?? 0) !== 0 ||
+      !await hasStaffGrant(actor, "payments")))
+    return res.status(403).json({ error: "Choose an agent and request approval for an unpaid registration with payment access." });
   if (markVerified === true && !await hasStaffGrant(actor, "payments"))
     return res.status(403).json({ error: "Payment verification permission required" });
   if (!(await Promise.all([
@@ -2709,11 +2771,12 @@ router.post("/admin/book-pilgrim", async (req, res) => {
       meningitisVaccineDate, fathersName, mothersName,
       mahramName, mahramRelationship, mahramPassport,
       pilgrimType, parentBookingId, batchId,
-      customCommission,
+      customCommission, registrationId, requestWalletApproval: requestWalletApproval === true,
       registeredByStaffId: actor.id,
     });
     booking = result.booking;
     reference = result.reference;
+    if (result.replayed) return res.status(201).json({ booking, reference });
   } catch (err: any) {
     if (err instanceof RegistrationError) {
       return res.status(err.status).json({ error: err.message });
@@ -2809,10 +2872,10 @@ router.get("/admin/agent-applications", async (_req, res) => {
 
 router.put("/admin/agent-applications/:id/approve", async (req, res) => {
   try {
-    const { id } = req.params;
-    const { commissionRate = 0, commissionType = "percentage", tempPassword } = req.body as {
-      commissionRate?: number; commissionType?: string; tempPassword?: string;
-    };
+    const id = String(req.params.id);
+    const { commissionRate = 0, commissionType = "fixed" } = req.body;
+    const rateError = commissionRateError(commissionType, commissionRate);
+    if (rateError) return res.status(400).json({ error: rateError });
 
     const app = await db.query.agentApplicationsTable.findFirst({
       where: eq(agentApplicationsTable.id, id),
@@ -2820,7 +2883,8 @@ router.put("/admin/agent-applications/:id/approve", async (req, res) => {
     if (!app) return res.status(404).json({ error: "Application not found" });
     if (app.status !== "pending") return res.status(400).json({ error: "Application already processed" });
 
-    const password = tempPassword || `Raudah@${Math.random().toString(36).slice(-6)}`;
+    // The creator must never know a credential that could authorize wallet payments.
+    const password = randomUUID() + randomUUID();
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
     if (!clerkSecretKey) return res.status(500).json({ error: "Clerk not configured" });
 
@@ -2903,89 +2967,32 @@ router.put("/admin/agent-applications/:id/approve", async (req, res) => {
     }
   }
 
-  // Mark the email address as verified — fire-and-forget
-  if (!usedExistingClerkUser) {
-    const emailAddressId: string | undefined = clerkUser?.email_addresses?.[0]?.id;
-    if (emailAddressId) {
-      setImmediate(() => {
-        fetch(`https://api.clerk.com/v1/email_addresses/${emailAddressId}`, {
-          method: "PATCH",
-          headers: clerkHeaders,
-          body: JSON.stringify({ verified: true }),
-        }).catch(() => {});
-      });
-    }
-  }
-
-  // Step 2: Check if a profile already exists for this Clerk user
-  let profileId: string;
-  const existingProfile = await db.query.profilesTable.findFirst({
-    where: eq(profilesTable.clerkUserId, clerkUser.id),
-  });
-
-  if (existingProfile) {
-    profileId = existingProfile.id;
-    // Promote the existing user to agent role if they were a regular user
-    if (existingProfile.role !== "agent") {
-      await db.update(profilesTable)
-        .set({ role: "agent", updatedAt: new Date() })
-        .where(eq(profilesTable.id, existingProfile.id));
-    }
-  } else {
-    profileId = randomUUID();
-    await db.insert(profilesTable).values({
-      id: profileId,
-      clerkUserId: clerkUser.id,
-      email: app.email,
-      fullName: app.contactPerson,
-      role: "agent",
-    });
-  }
-
-  // Step 3: Check if an agent record already exists (idempotent safety)
-  const existingAgent = await db.query.agentsTable.findFirst({
-    where: eq(agentsTable.userId, profileId),
-  });
-
-  if (existingAgent) {
-    // Agent already created (previous attempt succeeded) — mark application and return
-    await db.update(agentApplicationsTable)
+  const { agent, existing } = await db.transaction(async tx => {
+    const [application] = await tx.update(agentApplicationsTable)
       .set({ status: "approved", updatedAt: new Date() })
-      .where(eq(agentApplicationsTable.id, id));
-
-    return res.json({
-      agent: { ...existingAgent, walletBalance: 0 },
-      tempPassword: password,
-      message: "Agent account already exists — credentials shown.",
-      alreadyExisted: true,
-    });
-  }
-
-  // Step 4: Create agent record + wallet
-  const agentCode = `AG${Date.now().toString(36).toUpperCase().slice(-6)}`;
-  const [agent] = await db.insert(agentsTable).values({
-    id: randomUUID(),
-    userId: profileId,
-    companyName: app.businessName,
-    businessName: app.businessName,
-    contactPerson: app.contactPerson,
-    email: app.email,
-    phone: app.phone,
-    agentCode,
-    commissionRate: String(commissionRate),
-    commissionType,
-    status: "active",
-  }).returning();
-
-  await db.insert(agentWalletsTable).values({
-    id: randomUUID(),
-    agentId: agent.id,
-    balance: "0",
-  }).onConflictDoNothing();
-
-  await db.update(agentApplicationsTable)
-    .set({ status: "approved", updatedAt: new Date() })
-    .where(eq(agentApplicationsTable.id, id));
+      .where(and(eq(agentApplicationsTable.id, id), eq(agentApplicationsTable.status, "pending"))).returning();
+    if (!application) throw new RegistrationError("Application already processed", 409);
+    await tx.insert(profilesTable).values({
+      id: randomUUID(), clerkUserId: clerkUser.id, email: app.email, fullName: app.contactPerson, role: "agent",
+    }).onConflictDoNothing({ target: profilesTable.clerkUserId });
+    const [profile] = await tx.select().from(profilesTable)
+      .where(eq(profilesTable.clerkUserId, clerkUser.id)).for("update");
+    if (!profile || profile.accountStatus !== "active" || !["user", "agent"].includes(profile.role))
+      throw new RegistrationError("Use an active customer account. Staff and administrator roles cannot be replaced.", 409);
+    if (profile.role === "user") await tx.update(profilesTable)
+      .set({ role: "agent", updatedAt: new Date() }).where(eq(profilesTable.id, profile.id));
+    const existing = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
+    if (existing && existing.status !== "active") throw new RegistrationError("Review the existing agency status before approving.", 409);
+    const agent = existing ?? (await tx.insert(agentsTable).values({
+      id: randomUUID(), userId: profile.id, companyName: app.businessName, businessName: app.businessName,
+      contactPerson: app.contactPerson, email: app.email, phone: app.phone,
+      agentCode: "AG" + randomUUID().slice(0, 8).toUpperCase(),
+      commissionRate: String(commissionRate), commissionType, status: "active",
+    }).returning())[0];
+    await tx.insert(agentWalletsTable).values({ id: randomUUID(), agentId: agent.id, balance: "0" }).onConflictDoNothing();
+    return { agent, existing };
+  });
+  if (existing) return res.json({ agent, alreadyExisted: true, message: "Agent account already exists. Use the current sign-in method." });
 
   // Send approval notification email (fire-and-forget)
   setImmediate(() => {
@@ -2994,8 +3001,7 @@ router.put("/admin/agent-applications/:id/approve", async (req, res) => {
       businessName: app.businessName,
       email: app.email,
       loginEmail: app.email,
-      tempPassword: usedExistingClerkUser ? undefined : password,
-      agentCode,
+      agentCode: agent.agentCode || "",
       isExistingUser: usedExistingClerkUser,
     }).catch(() => {});
   });
@@ -3005,14 +3011,14 @@ router.put("/admin/agent-applications/:id/approve", async (req, res) => {
 
     return res.json({
       agent: { ...agent, walletBalance: 0 },
-      tempPassword: password,
       message: usedExistingClerkUser
         ? "Agent account created using existing login. The agent can sign in with their current credentials."
-        : "Agent account created. Share the login credentials with the agent.",
+        : "Account created. The agent can set up sign-in privately using their email.",
     });
   } catch (err: any) {
-    console.error("[agent-approve] Error:", err);
-    return res.status(500).json({ error: err.message || "Failed to approve agent application" });
+    if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message });
+    console.error("[agent-approve] Account setup failed");
+    return res.status(500).json({ error: "Failed to approve agent application" });
   }
 });
 
@@ -3041,13 +3047,11 @@ router.put("/admin/agent-applications/:id/reject", async (req, res) => {
 
 router.post("/admin/agents/create", async (req, res) => {
   try {
-    const { fullName, businessName, email, phone, tempPassword, commissionRate = 0, commissionType = "percentage" } = req.body as {
-      fullName: string; businessName: string; email: string; phone: string;
-      tempPassword: string; commissionRate?: number; commissionType?: string;
-    };
-
-    if (!fullName || !businessName || !email || !phone || !tempPassword) {
-      return res.status(400).json({ error: "fullName, businessName, email, phone and tempPassword are required" });
+    const { fullName, businessName, email, phone, commissionRate = 0, commissionType = "fixed" } = req.body;
+    const rateError = commissionRateError(commissionType, commissionRate);
+    if (rateError) return res.status(400).json({ error: rateError });
+    if (![fullName, businessName, email, phone].every(v => typeof v === "string" && v.trim())) {
+      return res.status(400).json({ error: "fullName, businessName, email, phone are required" });
     }
 
     // Check if email already exists in our DB — if agent was already fully created
@@ -3057,12 +3061,9 @@ router.post("/admin/agents/create", async (req, res) => {
     if (existingProfile) {
       const existingAgent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, existingProfile.id) });
       if (existingAgent) {
-        // Account was fully created on a previous attempt — return success so
-        // the frontend shows the credentials dialog instead of an error toast.
         return res.status(200).json({
           agent: { ...existingAgent, commissionRate: Number(existingAgent.commissionRate), walletBalance: 0 },
           profile: existingProfile,
-          tempPassword,
           message: "Agent account already exists (previous request completed successfully).",
           alreadyExisted: true,
         });
@@ -3085,7 +3086,7 @@ router.post("/admin/agents/create", async (req, res) => {
         first_name: nameParts[0],
         last_name: nameParts.slice(1).join(" ") || "",
         email_address: [email],
-        password: tempPassword,
+        password: randomUUID() + randomUUID(),
         skip_password_checks: true,
         skip_legal_checks: true,
       }),
@@ -3093,7 +3094,6 @@ router.post("/admin/agents/create", async (req, res) => {
 
     // Attempt 2: if Clerk rejects the password field (e.g. password auth disabled),
     // retry without the password so the account is still created.
-    let passwordlessMode = false;
     if (!clerkRes.ok) {
       const errBody = await clerkRes.json() as any;
       const errCode: string = errBody?.errors?.[0]?.code ?? "";
@@ -3109,10 +3109,9 @@ router.post("/admin/agents/create", async (req, res) => {
             skip_legal_checks: true,
           }),
         });
-        passwordlessMode = true;
       }
       if (!clerkRes.ok) {
-        const err2 = await clerkRes.json() as any;
+        const err2 = clerkRes.bodyUsed ? errBody : await clerkRes.json() as any;
         const msg = err2?.errors?.[0]?.long_message || err2?.errors?.[0]?.message || errBody?.errors?.[0]?.long_message || "Failed to create Clerk user";
         return res.status(400).json({ error: msg });
       }
@@ -3120,49 +3119,24 @@ router.post("/admin/agents/create", async (req, res) => {
 
     const clerkUser = await clerkRes.json() as any;
 
-    // Mark the email address as verified — fire-and-forget to reduce response time.
-    // This was previously awaited and added ~1-2s latency, contributing to client timeouts.
-    const emailAddressId: string | undefined = clerkUser?.email_addresses?.[0]?.id;
-    if (emailAddressId) {
-      setImmediate(() => {
-        fetch(`https://api.clerk.com/v1/email_addresses/${emailAddressId}`, {
-          method: "PATCH",
-          headers: clerkHeaders,
-          body: JSON.stringify({ verified: true }),
-        }).catch(() => {}); // non-fatal, fire-and-forget
-      });
-    }
-
-    void passwordlessMode; // used for response message only
-    const profileId = randomUUID();
-    const [profile] = await db.insert(profilesTable).values({
-      id: profileId,
-      clerkUserId: clerkUser.id,
-      email,
-      fullName,
-      role: "agent",
-    }).returning();
-
-    const agentCode = `AG${Date.now().toString(36).toUpperCase().slice(-6)}`;
-    const [agent] = await db.insert(agentsTable).values({
-      id: randomUUID(),
-      userId: profileId,
-      companyName: businessName,
-      businessName,
-      contactPerson: fullName,
-      email,
-      phone,
-      agentCode,
-      commissionRate: String(commissionRate),
-      commissionType,
-      status: "active",
-    }).returning();
-
-    await db.insert(agentWalletsTable).values({
-      id: randomUUID(),
-      agentId: agent.id,
-      balance: "0",
-    }).onConflictDoNothing();
+    const agentCode = "AG" + randomUUID().slice(0, 8).toUpperCase();
+    const { profile, agent } = await db.transaction(async tx => {
+      // First sign-in may already have synced the Clerk identity.
+      const [profile] = await tx.insert(profilesTable).values({
+        id: randomUUID(), clerkUserId: clerkUser.id, email, fullName, role: "agent",
+      }).onConflictDoUpdate({
+        target: profilesTable.clerkUserId,
+        set: { role: "agent", updatedAt: new Date() },
+        setWhere: and(eq(profilesTable.role, "user"), eq(profilesTable.accountStatus, "active")),
+      }).returning();
+      if (!profile) throw new RegistrationError("Account changed. Refresh and check the agent list.", 409);
+      const [agent] = await tx.insert(agentsTable).values({
+        id: randomUUID(), userId: profile.id, companyName: businessName, businessName, contactPerson: fullName,
+        email, phone, agentCode, commissionRate: String(commissionRate), commissionType, status: "active",
+      }).returning();
+      await tx.insert(agentWalletsTable).values({ id: randomUUID(), agentId: agent.id, balance: "0" });
+      return { profile, agent };
+    });
 
     // Send welcome email to directly created agent (fire-and-forget)
     setImmediate(() => {
@@ -3171,7 +3145,6 @@ router.post("/admin/agents/create", async (req, res) => {
         businessName,
         email,
         loginEmail: email,
-        tempPassword,
         agentCode,
         isExistingUser: false,
       }).catch(() => {});
@@ -3180,12 +3153,12 @@ router.post("/admin/agents/create", async (req, res) => {
     return res.status(201).json({
       agent: { ...agent, commissionRate: Number(agent.commissionRate), walletBalance: 0 },
       profile,
-      tempPassword,
       message: "Agent account created successfully.",
     });
   } catch (err: any) {
-    console.error("[agents-create] Error:", err);
-    return res.status(500).json({ error: err.message || "Failed to create agent" });
+    if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message });
+    console.error("[agents-create] Account creation failed");
+    return res.status(500).json({ error: "Could not create the agent. Check the agent list before retrying." });
   }
 });
 
@@ -3195,16 +3168,8 @@ router.put("/admin/agents/:id/commission", async (req, res) => {
   try {
     const { commissionRate, commissionType } = req.body as { commissionRate: number; commissionType: string };
 
-    // Validate commission values
-    if (commissionRate == null || typeof commissionRate !== "number" || isNaN(commissionRate) || commissionRate < 0) {
-      return res.status(400).json({ error: "commissionRate must be a non-negative number" });
-    }
-    if (!["percentage", "fixed"].includes(commissionType)) {
-      return res.status(400).json({ error: "commissionType must be 'percentage' or 'fixed'" });
-    }
-    if (commissionType === "percentage" && commissionRate > 100) {
-      return res.status(400).json({ error: "Percentage commission cannot exceed 100%" });
-    }
+    const rateError = commissionRateError(commissionType, commissionRate);
+    if (rateError) return res.status(400).json({ error: rateError });
 
     const [agent] = await db.update(agentsTable)
       .set({ commissionRate: String(commissionRate), commissionType, updatedAt: new Date() })
@@ -3227,13 +3192,9 @@ router.put("/admin/agents/:id/status", async (req, res) => {
     return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
   }
 
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.id, req.params.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
-
-  const [updated] = await db.update(agentsTable)
-    .set({ status: status as any, updatedAt: new Date() })
-    .where(eq(agentsTable.id, req.params.id))
-    .returning();
+  const result = await changeAgentStatus(req.params.id, status as typeof agentsTable.$inferSelect.status);
+  if ("error" in result) return res.status(result.code!).json({ error: result.error });
+  const { agent: updated, previous: agent } = result;
 
   // Activity log
   try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); if (_c) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "user_status_changed", metadata: { actorName: _c.fullName, actorRole: _c.role, targetName: agent.businessName, oldStatus: agent.status, newStatus: status } }); } } catch (_) { /* non-blocking */ }

@@ -1,11 +1,35 @@
+import { timingSafeEqual } from "node:crypto";
 import { getRegistrationConfig } from "../registration/config";
 import { downloadImage } from "./media";
-import { timingSafeEqual } from "crypto";
+import { splitWhatsAppMessage } from "./TwilioWhatsAppAdapter";
 import type { ChannelAdapter, NormalizedInboundMessage, OutboundReply } from "./ChannelAdapter";
+
+const TELEGRAM_TEXT_MAX_LEN = 4000;
 
 export async function isTelegramConfigured(): Promise<boolean> {
   const config = await getRegistrationConfig();
   return Boolean(config.telegramBotToken && config.telegramWebhookSecret);
+}
+
+/**
+ * Best-effort acknowledgement of a Telegram inline keyboard button tap so the
+ * client loading spinner clears immediately. Swallows errors so it never fails a turn.
+ */
+export async function answerCallbackQuery(callbackQueryId: string): Promise<void> {
+  if (!callbackQueryId) return;
+  try {
+    const { telegramBotToken } = await getRegistrationConfig();
+    if (!telegramBotToken) return;
+    await fetch(`https://api.telegram.org/bot${telegramBotToken}/answerCallbackQuery`, {
+      method: "POST",
+      signal: AbortSignal.timeout(5000),
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackQueryId }),
+    });
+  } catch {
+    // Best-effort — never fail message processing on callback acknowledgement.
+  }
 }
 
 interface TelegramPhotoSize {
@@ -25,28 +49,42 @@ interface TelegramUpdate {
     document?: { file_id: string; mime_type?: string };
   };
   callback_query?: {
-    id: string;
+    id?: string;
     data?: string;
     message?: { chat: { id: number; type?: string } };
-    from?: { username?: string };
+    from?: { username?: string; first_name?: string; last_name?: string };
   };
 }
 
 function timingSafeStringEqual(a: string, b: string): boolean {
-  const aBuf = Buffer.from(a);
-  const bBuf = Buffer.from(b);
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
   if (aBuf.length !== bBuf.length) return false;
   return timingSafeEqual(aBuf, bBuf);
+}
+
+function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
+  if (!header) return fallbackMs;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(5000, Math.max(0, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(5000, Math.max(0, dateMs - Date.now()));
+  }
+  return fallbackMs;
 }
 
 export const TelegramAdapter: ChannelAdapter = {
   channel: "telegram",
 
   async verifyWebhook(req) {
-    const { telegramBotToken: BOT_TOKEN, telegramWebhookSecret: WEBHOOK_SECRET } = await getRegistrationConfig();
-  const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
+    const { telegramWebhookSecret: WEBHOOK_SECRET } = await getRegistrationConfig();
     if (!WEBHOOK_SECRET) return false;
-    const header = req.headers["x-telegram-bot-api-secret-token"];
+    const header =
+      req.headers["x-telegram-bot-api-secret-token"] ??
+      req.headers["X-Telegram-Bot-Api-Secret-Token"];
     const provided = Array.isArray(header) ? header[0] : header;
     if (!provided || typeof provided !== "string") return false;
     return timingSafeStringEqual(provided, WEBHOOK_SECRET);
@@ -83,13 +121,19 @@ export const TelegramAdapter: ChannelAdapter = {
     } else if (update.callback_query?.message) {
       if (update.callback_query.message.chat.type && update.callback_query.message.chat.type !== "private") return [];
       const chatId = String(update.callback_query.message.chat.id);
+      const displayName =
+        [update.callback_query.from?.first_name, update.callback_query.from?.last_name]
+          .filter(Boolean)
+          .join(" ") || undefined;
       out.push({
         channel: "telegram",
         channelUserId: chatId,
         channelMessageId: String(update.update_id),
         type: "button",
         text: update.callback_query.data,
+        displayName,
         telegramUsername: update.callback_query.from?.username,
+        ...(update.callback_query.id ? { callbackQueryId: update.callback_query.id } : {}),
       });
     }
 
@@ -97,45 +141,80 @@ export const TelegramAdapter: ChannelAdapter = {
   },
 
   async fetchMedia({ mediaId }) {
-    const { telegramBotToken: BOT_TOKEN, telegramWebhookSecret: WEBHOOK_SECRET } = await getRegistrationConfig();
-  const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
-    const fileRes = await fetch(`${API_BASE}/getFile?file_id=${encodeURIComponent(mediaId)}`, { signal: AbortSignal.timeout(15000) });
-    if (!fileRes.ok) throw new Error(`Telegram getFile failed: ${fileRes.status}`);
-    const fileJson = (await fileRes.json()) as { result: { file_path: string } };
+    const { telegramBotToken: BOT_TOKEN } = await getRegistrationConfig();
+    const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
+    const fileRes = await fetch(`${API_BASE}/getFile?file_id=${encodeURIComponent(mediaId)}`, {
+      signal: AbortSignal.timeout(15000),
+      redirect: "error",
+    });
+    if (!fileRes.ok) throw new Error(`Telegram getFile failed: HTTP ${fileRes.status}`);
+    const fileJson = (await fileRes.json()) as { result?: { file_path?: string } };
+    const filePath = fileJson.result?.file_path;
+    if (!filePath || filePath.includes("..") || filePath.startsWith("/") || /^[a-z]+:/i.test(filePath)) {
+      throw new Error("Telegram file path unavailable");
+    }
 
-    const downloadRes = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${fileJson.result.file_path}`, { signal: AbortSignal.timeout(15000) });
-    if (!downloadRes.ok) throw new Error(`Telegram file download failed: ${downloadRes.status}`);
+    const downloadRes = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${filePath}`, {
+      signal: AbortSignal.timeout(15000),
+      redirect: "error",
+    });
+    if (!downloadRes.ok) throw new Error(`Telegram file download failed: HTTP ${downloadRes.status}`);
     return downloadImage(downloadRes);
   },
 
   async sendReply(channelUserId, reply: OutboundReply) {
-    const body: Record<string, unknown> = {
-      chat_id: channelUserId,
-      text: reply.text,
-    };
-    if (reply.buttons?.length) {
-      body.reply_markup = {
-        inline_keyboard: reply.buttons.map((b) => [b.url ? { text: b.label, url: b.url } : { text: b.label, callback_data: b.id }]),
+    const chunks = splitWhatsAppMessage(reply.text, TELEGRAM_TEXT_MAX_LEN);
+    if (chunks.length === 0) return;
+
+    for (let i = 0; i < chunks.length; i++) {
+      const body: Record<string, unknown> = {
+        chat_id: channelUserId,
+        text: chunks[i],
       };
+      if (i === chunks.length - 1 && reply.buttons?.length) {
+        body.reply_markup = {
+          inline_keyboard: reply.buttons.map((b) => [
+            b.url ? { text: b.label, url: b.url } : { text: b.label, callback_data: b.id },
+          ]),
+        };
+      }
+      await sendWithRetry(body);
     }
-    await sendWithRetry(body);
   },
 };
 
 async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promise<void> {
-  const { telegramBotToken: BOT_TOKEN, telegramWebhookSecret: WEBHOOK_SECRET } = await getRegistrationConfig();
+  const { telegramBotToken: BOT_TOKEN } = await getRegistrationConfig();
   const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
-  const res = await fetch(`${API_BASE}/sendMessage`, {
-    method: "POST",
-    signal: AbortSignal.timeout(15000),
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/sendMessage`, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    if (attempt >= 3) {
+      throw new Error("Telegram send failed: network error");
+    }
+    await new Promise((r) => setTimeout(r, Math.min(5000, 1000 * 2 ** (attempt - 1))));
+    return sendWithRetry(body, attempt + 1);
+  }
+
   if (res.ok) return;
 
-  if (attempt >= 3) {
-    throw new Error(`Telegram send failed after ${attempt} attempts: ${res.status}`);
+  const retryable = res.status === 429 || res.status >= 500;
+  if (!retryable || attempt >= 3) {
+    throw new Error(`Telegram send failed: HTTP ${res.status}`);
   }
-  await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+
+  const delayMs = parseRetryAfterMs(
+    res.headers.get("retry-after"),
+    Math.min(5000, 1000 * 2 ** (attempt - 1)),
+  );
+  await new Promise((r) => setTimeout(r, delayMs));
   return sendWithRetry(body, attempt + 1);
 }

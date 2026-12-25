@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { isRegistrationField, type FieldCfgFn } from "@/hooks/useFormFieldConfig";
 import { uploadFile } from "@/lib/upload";
 
 export interface BatchPilgrim {
@@ -45,7 +46,7 @@ export interface BatchPilgrim {
   errorMessage?: string;
 }
 
-export type FieldCfgFn = (fieldName: string) => { visible: boolean; required: boolean };
+
 
 interface Props {
   maxPilgrims?: number;
@@ -115,7 +116,8 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
   });
 
   const show = (field: string) => {
-    if (!formConfig) return true; // Show by default if no config passed
+    if (!isRegistrationField(field)) return false;
+    if (!formConfig) return true;
     return formConfig(field).visible !== false;
   };
 
@@ -520,16 +522,13 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
               <Input type="date" value={selected.passportIssueDate} onChange={e => updatePilgrim(selected.id, { passportIssueDate: e.target.value })}
                 className="rounded-xl h-10 text-sm" />
             </div>
-            <div>
-              <Label className="text-[10px] font-bold text-[#64748B] uppercase">Passport Expiry *</Label>
-              <Input type="date" value={selected.passportExpiry} onChange={e => updatePilgrim(selected.id, { passportExpiry: e.target.value })}
-                className="rounded-xl h-10 text-sm" />
-            </div>
-            <div className="col-span-2">
-              <Label className="text-[10px] font-bold text-[#64748B] uppercase">Issuing Authority</Label>
-              <Input value={selected.passportIssuingAuthority} onChange={e => updatePilgrim(selected.id, { passportIssuingAuthority: e.target.value })}
-                placeholder="e.g. Immigration" className="rounded-xl h-10 text-sm" />
-            </div>
+            {selected.passportExpiry && new Date(selected.passportExpiry) < new Date() && (
+              <div className="col-span-2">
+                <Label className="text-xs font-semibold text-red-700">Expired passport — check the scanned expiry date</Label>
+                <Input type="date" value={selected.passportExpiry} onChange={e => updatePilgrim(selected.id, { passportExpiry: e.target.value })}
+                  className="rounded-xl h-10 text-sm" />
+              </div>
+            )}
             {show("visaNumber") && (
               <div>
                 <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("visaNumber", "N° Visa")}</Label>
@@ -644,17 +643,6 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
                 <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("address", "Full Address")}</Label>
                 <Input value={selected.address} onChange={e => updatePilgrim(selected.id, { address: e.target.value })}
                   placeholder="Residential address" className="rounded-xl h-10 text-sm" />
-              </div>
-            )}
-            {show("departureCity") && (
-              <div className="col-span-2">
-                <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("departureCity", "Departure City")}</Label>
-                <Select value={selected.departureCity} onValueChange={v => updatePilgrim(selected.id, { departureCity: v })}>
-                  <SelectTrigger className="rounded-xl h-10 text-sm"><SelectValue placeholder="Select…" /></SelectTrigger>
-                  <SelectContent>
-                    {["Lagos", "Abuja", "Kano", "Port Harcourt", "Ibadan", "Enugu"].map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                  </SelectContent>
-                </Select>
               </div>
             )}
           </div>

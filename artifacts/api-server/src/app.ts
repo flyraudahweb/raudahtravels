@@ -3,7 +3,7 @@ import path from "path";
 import cors from "cors";
 import helmet from "helmet";
 import pinoHttp from "pino-http";
-import { clerkMiddleware } from "@clerk/express";
+import { clerkMiddleware, getAuth } from "@clerk/express";
 import { publishableKeyFromHost } from "@clerk/shared/keys";
 import router from "./routes";
 import otaRouter from "./routes/ota.js";
@@ -72,9 +72,10 @@ if (process.env.NODE_ENV !== "production") {
   corsOrigins.push("http://127.0.0.1:5173");
 }
 
+// Fail closed: never reflect arbitrary origins on credentialed requests.
 app.use(cors({
   credentials: true,
-  origin: corsOrigins.length > 0 ? corsOrigins : true,
+  origin: corsOrigins.length > 0 ? corsOrigins : false,
 }));
 
 app.use([
@@ -89,6 +90,16 @@ app.use(express.json({
     (req as any).rawBody = buf;
   },
 }));
+app.use(
+  ["/api/whatsapp/webhook", "/api/whatsapp/twilio/webhook"],
+  express.urlencoded({
+    extended: false,
+    limit: "1mb",
+    verify: (req, _res, buf) => {
+      (req as any).rawBody = buf;
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 app.use(
@@ -99,6 +110,39 @@ app.use(
     ),
   })),
 );
+
+// Abuse throttle. Signed-in callers are limited per account. Anonymous callers
+// are limited per IP only when TRUST_PROXY_HOPS is set, because behind a proxy
+// every visitor would otherwise share one address and lock each other out.
+const apiBuckets = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of apiBuckets) if (now > bucket.resetAt) apiBuckets.delete(key);
+}, 60_000).unref();
+const throttleExempt = /^\/api\/(payments\/paystack\/webhook|ota\/payments\/webhook|ota\/duffel\/webhook\/|telegram\/webhook|whatsapp\/webhook|whatsapp\/twilio\/webhook)/;
+app.use("/api", (req, res, next) => {
+  if (req.method === "OPTIONS" || throttleExempt.test(req.originalUrl)) return next();
+  let userId: string | null = null;
+  try {
+    userId = getAuth(req).userId;
+  } catch {
+    userId = null;
+  }
+  if (!userId && !proxyHops) return next();
+  const key = userId ? `u:${userId}` : `ip:${req.ip}`;
+  const limit = userId ? 900 : 400;
+  const now = Date.now();
+  const bucket = apiBuckets.get(key);
+  if (!bucket || now > bucket.resetAt) {
+    apiBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    return next();
+  }
+  if (++bucket.count > limit) {
+    res.setHeader("Retry-After", String(Math.ceil((bucket.resetAt - now) / 1000)));
+    return res.status(429).json({ error: "Too many requests. Please slow down and try again shortly." });
+  }
+  return next();
+});
 
 app.use("/api/ota/v1", mobileOtaRouter(otaRouter));
 app.use("/api", otaRouter);

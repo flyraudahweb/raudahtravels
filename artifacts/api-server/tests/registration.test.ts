@@ -54,10 +54,11 @@ beforeAll(async () => {
     { cwd: path.join(root, "lib/db"), env: { ...process.env }, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   await dbModule.pool.query(schema);
   // Exercise the actual additive migrations against a base application schema.
-  await dbModule.pool.query("DROP TABLE ai_registration_jobs, ai_registration_audit, ai_registration_messages, ai_registration_submissions, ai_registration_sessions CASCADE");
+  await dbModule.pool.query("DROP TABLE IF EXISTS ai_channel_link_codes, ai_channel_links, ai_registration_jobs, ai_registration_audit, ai_registration_messages, ai_registration_submissions, ai_registration_sessions CASCADE");
   await dbModule.pool.query("DROP TYPE ai_channel, ai_session_status, ai_session_step, ai_duplicate_status, ai_extraction_provider, ai_submission_status, ai_message_direction, ai_message_type CASCADE");
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0007_ai_registration.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0008_ai_registration_reliability.sql"), "utf8"));
+  await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0031_ai_channel_links.sql"), "utf8"));
   queue = await import("../src/services/channels/ChannelQueue");
   transaction = await import("../src/services/registration/database");
   conversation = await import("../src/services/registration/ConversationService");
@@ -137,7 +138,8 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect(config.telegramBotToken).toBe("rotated-bot-token"); expect(config.rateLimitPerMin).toBe(30);
   });
   it("applies webhook secret rotation and enabling without a process restart", async () => {
-    expect((await api("/admin/registration-settings", "PUT", { telegramWebhookSecret: "new-secret", enabled: true })).status).toBe(200);
+    const rotation = await api("/admin/registration-settings", "PUT", { telegramWebhookSecret: "new-secret", enabled: true });
+    expect(rotation.status, rotation.ok ? undefined : (await rotation.json()).error).toBe(200);
     const body = { update_id: ++sequence, message: { message_id: sequence, chat: { id: 800, type: "private" }, text: "/start" } };
     const webhook = (secret: string) => fetch(`${baseUrl}/telegram/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(body) });
     expect((await webhook("test-secret")).status).toBe(401);

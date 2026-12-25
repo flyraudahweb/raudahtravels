@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { PackageAvailability } from "@/components/PackageAvailability";
 import { PackageCancellationPolicy } from "@/components/CancellationPolicy";
+import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
 import { getPackageImage, packageBookingHref } from "@/lib/packagePresentation";
 
@@ -263,6 +264,16 @@ export default function PackageDetail() {
                         ? "Registration Closed"
                         : "Sold Out"}
                     </Button>
+                  )}
+
+                  {!closed && (
+                    <ChannelRegistrationCard
+                      mode="user"
+                      compact
+                      packageId={pkg.id}
+                      packageName={pkg.name}
+                      className="mt-4"
+                    />
                   )}
 
                   <p className="text-xs text-center text-muted-foreground mt-4">

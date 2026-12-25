@@ -39,6 +39,9 @@ it("flags luxury, premium, dependants, missing room details and written exceptio
   }
   expect(checkRoom(roomGuidance({ ...base, request: "Private room" }), 4, true)).toContain("Do not mix");
   expect(checkRoom(roomGuidance({ ...base, request: "Ground floor" }), 4, true)).toContain("Hold");
+  expect(roomGuidance({ ...base, category: "luxury" })).toMatchObject({ separate: true, attention: true });
+  expect(roomGuidance({ ...base, lead: upgraded })).toMatchObject({ maximum: 2, upgraded: true });
+  expect(roomGuidance({ ...base, lead: { ...base, room: "Single" } }).maximum).toBe(1);
   expect(roomGuidance({ ...base, type: "visa_only" }).hasRoom).toBe(false);
   expect(matchesSearch({ ...base, lead: upgraded }, "RDH-101 upgrade")).toBe(true);
   expect(matchesSearch(base, "#320 guest")).toBe(true);
@@ -91,7 +94,7 @@ it("loads a profile only on demand and saves the selected check without completi
 it("surfaces requests, filters by transport and hides stale data when access is revoked", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const get = vi.fn().mockResolvedValueOnce(Response.json([
-    upgraded, { ...base, name: "Guest Two", id: "2", request: "Wheelchair",
+    upgraded, { ...base, name: "Guest Two", id: "2", request: "Wheelchair", checks: { ...base.checks, arrival: { ...pending, done: true } },
       addons: [{ id: "vip_transport", name: "VIP Transport", category: "transport" }] },
   ])).mockResolvedValueOnce(new Response("", { status: 403 }));
   vi.stubGlobal("fetch", get);
@@ -108,6 +111,31 @@ it("surfaces requests, filters by transport and hides stale data when access is 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AdminGroundStaff))));
     await see("Double · 2 max");
+    await act(async () => button("Rooms to verify").click());
+    expect(container.textContent).not.toContain("Guest Two");
+    expect(button("Mark as done").disabled).toBe(true);
+    const people = container.querySelector<HTMLInputElement>("article input[type=number]")!;
+    const sharing = container.querySelector<HTMLSelectElement>("article select")!;
+    async function enter(size: string) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(people, size);
+        people.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await enter("4");
+    await act(async () => {
+      sharing.value = "no";
+      sharing.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("exceeds the recorded limit");
+    expect(button("Mark as done").disabled).toBe(true);
+    await enter("2");
+    const confirm = container.querySelector<HTMLInputElement>("article input[type=checkbox]")!;
+    await act(async () => confirm.click());
+    expect(button("Mark as done").disabled).toBe(false);
+    await act(async () => button("Missing tickets").click());
+    expect(container.textContent).toContain("Guest Two");
+    expect(button("Mark as done").disabled).toBe(true);
     await act(async () => button("Visas").click());
     expect(container.textContent).toContain("Visa review");
     expect(container.querySelector("a")?.getAttribute("href")).toContain("/documents/visa");

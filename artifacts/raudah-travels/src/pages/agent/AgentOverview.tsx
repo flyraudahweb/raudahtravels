@@ -1,3 +1,4 @@
+import { fetchAgentWallet } from "@/lib/agent-wallet";
 import { useGetAgentOverview, getGetAgentOverviewQueryKey, useGetAgentProfile, getGetAgentProfileQueryKey } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
 import { useUser } from "@clerk/react";
@@ -55,6 +56,7 @@ const STATUS_PILL: Record<string, string> = {
 };
 
 import TravelUpdates from "@/components/ota/TravelUpdates";
+import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
 export default function AgentOverview() {
   const { user } = useUser();
@@ -62,7 +64,7 @@ export default function AgentOverview() {
   const { data: agentProfile } = useGetAgentProfile({ query: { queryKey: getGetAgentProfileQueryKey() } });
   const { data: walletData } = useQuery<{ balance: number; transactions: WalletTx[] }>({
     queryKey: ["agent-wallet"],
-    queryFn: () => fetch("/api/agents/wallet", { credentials: "include" }).then(r => r.json()),
+    queryFn: fetchAgentWallet,
     staleTime: 30000,
   });
   const recentTxs = (walletData?.transactions ?? []).slice(0, 4);
@@ -174,6 +176,9 @@ export default function AgentOverview() {
           })}
         </div>
       )}
+
+      {/* WhatsApp & Telegram Agent Registration */}
+      <ChannelRegistrationCard mode="agent" compact />
 
       {/* Wallet Card */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#2D3199] via-[#3D4699] to-[#1C1F66] shadow-xl text-white">

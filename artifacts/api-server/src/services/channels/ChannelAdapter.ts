@@ -21,20 +21,31 @@ export interface NormalizedInboundMessage {
   displayName?: string;
   phone?: string;
   telegramUsername?: string;
+  /** Telegram callback_query.id so the queue/route can acknowledge button taps cleanly */
+  callbackQueryId?: string;
 }
 
 export interface OutboundReply {
   template?: { name: string; language: string; parameters: string[] };
+  /** Twilio Content API template (ContentSid + numbered template variables) */
+  twilioContent?: { contentSid: string; variables: Record<string, string> };
   text: string;
   /** Rendered as quick-reply buttons where the platform supports them */
   buttons?: Array<{ id: string; label: string; url?: string }>;
+  /** When true, text-only adapters skip appending a duplicate numbered button menu */
+  suppressButtonMenu?: boolean;
 }
 
 export interface ChannelAdapter {
   readonly channel: AiChannel;
 
   /** True if the inbound webhook request is authentically from this platform. */
-  verifyWebhook(req: { headers: Record<string, unknown>; rawBody?: Buffer }): Promise<boolean>;
+  verifyWebhook(req: {
+    headers: Record<string, unknown>;
+    rawBody?: Buffer;
+    body?: Record<string, unknown>;
+    url?: string;
+  }): Promise<boolean>;
 
   /** Parse a verified webhook body into zero or more normalized messages (a payload can batch several). */
   parseInbound(body: unknown): NormalizedInboundMessage[];

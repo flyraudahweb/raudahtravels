@@ -73,7 +73,7 @@ function DocumentLink({ row, kind }: { row: GroundRecord; kind: "visa" | "ticket
   </div>;
 }
 
-export function GroundActions({ row, task }: { row: GroundRecord; task: GroundTask }) {
+export function GroundActions({ row, task, roomBlocked }: { row: GroundRecord; task: GroundTask; roomBlocked: boolean }) {
   const [open, setOpen] = useState(false);
   const { user } = useUser();
   const client = useQueryClient();
@@ -114,10 +114,10 @@ export function GroundActions({ row, task }: { row: GroundRecord; task: GroundTa
         </p>
         {state.done && state.at ? <p className="text-xs text-slate-600">{state.by} · {new Date(state.at).toLocaleString("en-GB", {
           timeZone: "Asia/Riyadh", dateStyle: "medium", timeStyle: "short",
-        })} KSA</p> : <p className="text-xs text-slate-600">{unavailable ? "Check with the booking team before proceeding."
+        })} KSA</p> : <p className="text-xs text-slate-600">{roomBlocked ? "Complete the proposed room check above before marking arrival." : unavailable ? "Check with the booking team before proceeding."
           : task === "arrival" ? "Confirm the package, room and requests first." : "Open and verify the document first."}</p>}
       </div>
-      <button type="button" disabled={save.isPending || (!state.done && unavailable)} onClick={() => save.mutate()}
+      <button type="button" disabled={save.isPending || (!state.done && (unavailable || roomBlocked))} onClick={() => save.mutate()}
         aria-label={(state.done ? "Reopen " : "Mark as done for ") + label + " · " + row.name}
         className={"min-h-11 rounded-xl px-4 text-sm font-bold disabled:opacity-50 " +
           (state.done ? "border border-slate-300 bg-white text-slate-700" : "bg-[#2D3199] text-white")}>

@@ -404,7 +404,7 @@ export default function TravelCheckout({
                       </p>
                       <div className="grid gap-4 sm:grid-cols-2">
                         <label className="text-sm">
-                          {kind === "flight" ? "First Name" : "Given names"}
+                          First Name
                           <input
                             name={`given_${i}`}
                             defaultValue={saved?.given_name}
@@ -414,7 +414,7 @@ export default function TravelCheckout({
                           />
                         </label>
                         <label className="text-sm">
-                          {kind === "flight" ? "Last Name" : "Family name"}
+                          Last Name
                           <input
                             name={`family_${i}`}
                             defaultValue={saved?.family_name}

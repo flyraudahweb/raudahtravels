@@ -1,3 +1,4 @@
+import WalletApprovals from "@/components/booking/WalletApprovals";
 import { uploadScannedImage } from "@/lib/upload";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { uploadFile } from "@/lib/upload";
@@ -14,7 +15,9 @@ import {
 } from "lucide-react";
 import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
+import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
+import { onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
@@ -43,6 +46,7 @@ interface PackageOption {
   id: string; name: string; type: string; price: number;
   departureDate: string; capacity: number; currentBookings: number;
   packageDates?: any[];
+  pricingOverrides?: { childPrice?: number; infantPrice?: number };
 }
 
 const formatDate = (dateStr: string) => {
@@ -307,10 +311,22 @@ const DEFAULT_PILGRIM: PilgrimState = {
 
 type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
 
-export default function AdminBookPilgrim() {
+export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakePayment: boolean; staffId: string }) {
+  const draftKey = "admin_pilgrim_draft:" + staffId;
+  const [waitForAgent, setWaitForAgent] = useState(false);
   const { toast } = useToast();
   const [step, setStep]     = useState(1);
-  const [result, setResult] = useState<{ reference: string } | null>(null);
+  const [result, setResult] = useState<{ reference: string; bookingId: string; linked: string[]; failed: number } | null>(null);
+  const [paidIds, setPaidIds] = useState<string[]>([]);
+  const [paying, setPaying] = useState(false);
+  const paymentLock = useRef(false);
+  const registering = useRef(false);
+  const registrationId = useRef("");
+  const batchKeys = useRef(new Map<string, string>());
+  function keyFor(person: string) {
+    if (!batchKeys.current.has(person)) batchKeys.current.set(person, crypto.randomUUID());
+    return batchKeys.current.get(person)!;
+  }
 
   const [packageId, setPackageId] = useState("");
   const [packageDateId, setPackageDateId] = useState("");
@@ -319,13 +335,11 @@ export default function AdminBookPilgrim() {
   const [travel, setTravel]       = useState({
     departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] as string[],
   });
-  const [payment, setPayment] = useState({ method: "cash", markVerified: false, amountPaid: "", paymentReference: "", paymentProofUrl: "" });
   const [pkgTab, setPkgTab]     = useState<"all" | "hajj" | "umrah" | "other">("all");
   const [pkgSearch, setPkgSearch] = useState("");
   const [phoneCode, setPhoneCode] = useState("+234");
   const [isRestored, setIsRestored] = useState(false);
   const [pilgrimType, setPilgrimType] = useState<"adult" | "child" | "infant">("adult");
-  const [isCustomAmount, setIsCustomAmount] = useState(false);
   const [aiFields, setAiFields] = useState<string[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [customCommission, setCustomCommission] = useState<string>("");
@@ -349,31 +363,25 @@ export default function AdminBookPilgrim() {
   const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrimWithAddons[]>([]);
   const [batchStep, setBatchStep] = useState<"upload" | "details" | "payment">("upload");
   const [batchActiveIndex, setBatchActiveIndex] = useState(0);
-  const [batchPayments, setBatchPayments] = useState<Array<{
-    method: string;
-    amountPaid: string;
-    markVerified: boolean;
-    paymentReference: string;
-    paymentProofUrl: string;
-  }>>([]);
   const [batchCropTarget, setBatchCropTarget] = useState<{ index: number; imageUrl: string } | null>(null);
   const [batchCropState, setBatchCropState] = useState<any>(null);
   const batchCropImgRef = useRef<HTMLImageElement>(null);
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
-  const [batchResults, setBatchResults] = useState<{ name: string; success: boolean; reference?: string; error?: string }[]>([]);
+  const [batchResults, setBatchResults] = useState<{ name: string; success: boolean; reference?: string; bookingId?: string; error?: string }[]>([]);
   const paystackScriptLoaded = useRef(false);
   const { isOnline, wasOffline } = useOnlineStatus();
 
   // Restore draft on mount
   useEffect(() => {
     try {
-      const draft = localStorage.getItem("admin_pilgrim_draft");
+      // An unscoped legacy draft cannot be attributed safely on a shared desk.
+      const draft = localStorage.getItem(draftKey);
       if (draft) {
         const parsed = JSON.parse(draft);
         if (parsed.packageId) setPackageId(parsed.packageId);
         if (parsed.packageDateId) setPackageDateId(parsed.packageDateId);
-        if (parsed.pilgrim) setPilgrim(parsed.pilgrim);
+        if (parsed.pilgrim) setPilgrim({ ...DEFAULT_PILGRIM, ...parsed.pilgrim });
         if (parsed.travel) {
           setTravel({
             departureCity: "",
@@ -385,18 +393,13 @@ export default function AdminBookPilgrim() {
               : [],
           });
         }
-        if (parsed.payment) {
-          setPayment(parsed.payment);
-          // We defer custom amount check because singleTotalPrice is not known yet
-          if (parsed.payment.amountPaid && !["", "500000", "1000000"].includes(String(parsed.payment.amountPaid))) {
-            setIsCustomAmount(true);
-          }
-        }
-        if (parsed.step) setStep(parsed.step);
+        if (Number.isInteger(parsed.step) && parsed.step >= 1 && parsed.step <= 5) setStep(parsed.step);
+        if (typeof parsed.registrationId === "string") registrationId.current = parsed.registrationId;
         if (parsed.phoneCode) setPhoneCode(parsed.phoneCode);
         if (parsed.pilgrimType) setPilgrimType(parsed.pilgrimType);
         if (parsed.childEntries) setChildEntries(parsed.childEntries);
         if (parsed.selectedAgentId) setSelectedAgentId(parsed.selectedAgentId);
+        if (parsed.waitForAgent === true) setWaitForAgent(true);
         if (parsed.customCommission) setCustomCommission(parsed.customCommission);
       }
     } catch (e) {
@@ -408,13 +411,15 @@ export default function AdminBookPilgrim() {
   // Save draft on changes
   useEffect(() => {
     if (!isRestored) return;
-    // Don't save draft if we are on the success step
-    if (step === 6) {
-      localStorage.removeItem("admin_pilgrim_draft");
-      return;
-    }
-    localStorage.setItem("admin_pilgrim_draft", JSON.stringify({ packageId, packageDateId, pilgrim, travel, payment, step, phoneCode, pilgrimType, childEntries, selectedAgentId, customCommission }));
-  }, [packageId, packageDateId, pilgrim, travel, payment, step, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, customCommission]);
+    try {
+      if (step === 6) {
+        localStorage.removeItem(draftKey);
+        return;
+      }
+      registrationId.current ||= crypto.randomUUID();
+      localStorage.setItem(draftKey, JSON.stringify({ registrationId: registrationId.current, packageId, packageDateId, pilgrim, travel, step, phoneCode, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission }));
+    } catch { /* Keep the in-memory form usable when storage is unavailable. */ }
+  }, [packageId, packageDateId, pilgrim, travel, step, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission]);
 
   const { data: pkgData } = useQuery({ queryKey: ["packages-for-booking"], queryFn: fetchPackages });
 
@@ -427,12 +432,6 @@ export default function AdminBookPilgrim() {
     },
   });
   
-  const { data: bankAccountsData } = useQuery<{ accounts: any[] }>({
-    queryKey: ["public-bank-accounts"],
-    queryFn: () => fetch("/api/bank-accounts").then(r => r.json()),
-    staleTime: 60000,
-  });
-  const bankAccounts = bankAccountsData?.accounts || [];
 
   // Fetch room surcharges and child/infant pricing from admin settings
   const { data: pubSettings } = useQuery<Record<string, any>>({
@@ -440,18 +439,16 @@ export default function AdminBookPilgrim() {
     queryFn: () => fetch("/api/public/settings").then(r => r.json()),
     staleTime: 60_000,
   });
-  const childInfantPricing: { childPrice?: number; infantPrice?: number } = (() => {
-    const raw = pubSettings?.["child_infant_pricing"];
-    if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
-    return {};
-  })();
+  const defaultChildPricing = childPricing(pubSettings?.child_infant_pricing);
 
   const { data: appConfig } = useQuery<{ paystackPublicKey: string; paystackEnabled: boolean }>({
     queryKey: ["app-config"],
     queryFn: () => fetch("/api/config").then(r => r.json()),
     staleTime: 30000,
   });
-  const paystackEnabled = appConfig?.paystackEnabled ?? true;
+  const paystackEnabled = appConfig?.paystackEnabled === true;
+  const approvalRequested = Boolean(canTakePayment && selectedAgentId && waitForAgent);
+  const canRegister = !canTakePayment || paystackEnabled || approvalRequested;
 
   useEffect(() => {
     if (!paystackScriptLoaded.current) {
@@ -470,14 +467,9 @@ export default function AdminBookPilgrim() {
   );
 
   // Calculate single mode total price
-  const detectPilgrimType = (dob: string): string => {
-    const birth = new Date(dob); const now = new Date();
-    let years = now.getFullYear() - birth.getFullYear();
-    const m = now.getMonth() - birth.getMonth();
-    if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) years--;
-    if (years < 2) return "infant";
-    if (years < 12) return "child";
-    return "adult";
+  const childInfantPricing = {
+    childPrice: Number(selectedPkg?.pricingOverrides?.childPrice ?? defaultChildPricing.childPrice ?? 0),
+    infantPrice: Number(selectedPkg?.pricingOverrides?.infantPrice ?? defaultChildPricing.infantPrice ?? 0),
   };
   const ciExtraSingle = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
   const selectedSingleAddons = travel.specialRequestAddonIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
@@ -486,7 +478,7 @@ export default function AdminBookPilgrim() {
   const childrenTotalSingle = childEntries.reduce((sum, c) => {
     const t = c.dateOfBirth ? detectPilgrimType(c.dateOfBirth) : c.type;
     const actualType = t === "adult" ? c.type : t;
-    return sum + (actualType === "infant" ? (childInfantPricing.infantPrice || 0) : (childInfantPricing.childPrice || 0));
+    return sum + Number(selectedPkg?.price || 0) + (actualType === "infant" ? (childInfantPricing.infantPrice || 0) : (childInfantPricing.childPrice || 0));
   }, 0);
   const singleTotalPrice = Number(selectedPkg?.price || 0) + ciExtraSingle + singleSpecialRequestsTotal + childrenTotalSingle;
 
@@ -542,19 +534,26 @@ export default function AdminBookPilgrim() {
   const showIdentitySection   = show("civility") || show("gender") || show("firstName") || show("lastName") || show("dateOfBirth") || show("placeOfBirth") || show("nationality") || show("ethnicGroup");
   const showAdditionalSection = show("maritalStatus") || show("levelOfStudy") || show("partner") || show("underCover") || show("observation");
 
-  const handlePaystackPayment = async (bookingId: string, serverBooking?: { totalPrice?: string }) => {
+  const handlePaystackPayment = async (bookingId: string) => {
+    if (!canTakePayment || paymentLock.current || !paystackEnabled || paidIds.includes(bookingId)) return;
+    paymentLock.current = true;
+    setPaying(true);
+    const finish = () => { paymentLock.current = false; setPaying(false); };
+    const verified = () => {
+      setPaidIds(ids => [...ids, bookingId]);
+      finish();
+    };
     try {
-      const amount = (Number(serverBooking?.totalPrice) || singleTotalPrice) ?? 0;
       const res = await fetch("/api/payments/paystack/initialize", {
         method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
-        body: JSON.stringify({ bookingId, amount, email: pilgrim.email || "admin@raudah.com" }),
+        body: JSON.stringify({ bookingId }),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error((errBody as any).error || "Initialize failed");
       }
       const data = await res.json() as { reference?: string; accessCode?: string; verified?: boolean };
-      if (data.verified) { setResult({ reference: data.reference || bookingId }); setStep(6); return; }
+      if (data.verified) { verified(); return; }
       if (!data.accessCode) throw new Error("Open the saved booking to check its payment status.");
       if (!window.PaystackPop) throw new Error("Paystack script not loaded");
       const popup = new window.PaystackPop();
@@ -564,37 +563,39 @@ export default function AdminBookPilgrim() {
             method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ reference }),
           }).catch(() => null);
-          if (!verification?.ok) {
+          const receipt = verification?.ok ? await verification.json().catch(() => null) : null;
+          if (receipt?.verified !== true) {
+            finish();
             toast({ title: "Payment verification pending", description: "Check the saved booking before making another payment." });
             return;
           }
-          setResult({ reference }); setStep(6);
+          verified();
         },
         onCancel: () => {
+          finish();
           toast({ title: "Payment cancelled", description: "The booking is saved. Check its payment status before retrying." });
         },
         onError: (err) => {
+          finish();
           toast({ title: "Payment error", description: err.message || "The booking is saved. Check its payment status before retrying.", variant: "destructive" });
         }
       });
     } catch (err: any) {
+      finish();
       toast({ title: "Payment error", description: err.message || "The booking is saved. Check its payment status before retrying.", variant: "destructive" });
     }
   };
 
   const bookMutation = useMutation({
     mutationFn: bookPilgrim,
-    onSuccess: async (data, variables) => {
-      // Skip automatic navigation during batch submission — batch handler manages its own flow
-      if (isBatchSubmitting) return;
-      // If this was a child booking submitted by the loop below, do nothing
-      if ((variables as any).parentBookingId) return;
-
+    onSuccess: async (data) => {
+      const linked: string[] = [];
       if (childEntries.length > 0) {
-        const batchId = crypto.randomUUID();
+        const batchId = registrationId.current;
         for (const child of childEntries) {
           try {
-            await bookMutation.mutateAsync({
+            const childType = detectPilgrimType(child.dateOfBirth);
+            const savedChild = await bookPilgrim({
               packageId,
               packageDateId: packageDateId || undefined,
               pilgrimCount: 1,
@@ -614,30 +615,32 @@ export default function AdminBookPilgrim() {
               country: pilgrim.country,
               city: pilgrim.city,
               roomPreference: roomPreference(selectedSingleAddons),
-              pilgrimType: child.type,
+              pilgrimType: childType === "adult" ? child.type : childType,
               parentBookingId: data.booking.id,
+              registrationId: child.id,
+              requestWalletApproval: approvalRequested,
+              agentId: selectedAgentId || undefined,
               batchId,
-              paymentMethod: payment.method === "online" ? "paystack" : payment.method,
-              amountPaid: 0,
-              markVerified: false,
-              totalPrice: child.type === "infant" ? childInfantPricing.infantPrice : childInfantPricing.childPrice,
+              departureCity: registrationDepartureCity(selectedPkg?.packageDates, packageDateId, travel.departureCity),
+              ...onlineRegistration,
             } as any);
-          } catch (err) {
-            console.error(`Failed to create booking for child: ${child.firstName}`, err);
+            linked.push(savedChild.booking.id);
+          } catch {
+            // Report incomplete registrations without logging a child's personal data.
           }
         }
       }
 
-      if (payment.method === "online") {
-        await handlePaystackPayment(data.booking.id, data.booking);
-      } else {
-        localStorage.removeItem("admin_pilgrim_draft");
-        setResult({ reference: data.reference });
-        setStep(6);
-      }
+      // Save the reference before opening Paystack. Cancellation resumes this
+      // booking instead of sending the registration request again.
+      const failed = childEntries.length - linked.length;
+      setResult({ reference: data.reference, bookingId: data.booking.id, linked, failed });
+      setStep(6);
+      if (!failed && canTakePayment && !approvalRequested) await handlePaystackPayment(data.booking.id);
     },
-    onError: () => {
-      if (!isBatchSubmitting) toast({ title: "Failed to create booking", variant: "destructive" });
+    onError: (error: Error) => {
+      registering.current = false;
+      toast({ title: "Failed to create booking", description: error.message, variant: "destructive" });
     },
   });
 
@@ -647,10 +650,8 @@ export default function AdminBookPilgrim() {
     if (req("lastName") && !pilgrim.lastName) { toast({ title: "Last name is required", variant: "destructive" }); return; }
     if (req("gender") && !pilgrim.gender) { toast({ title: "Sex is required", variant: "destructive" }); return; }
     if (req("phone") && !pilgrim.phone) { toast({ title: "Phone number is required", variant: "destructive" }); return; }
-    if (payment.method !== "online" && payment.markVerified && !(Number(payment.amountPaid) > 0)) {
-      toast({ title: "Enter the amount received before verifying payment", variant: "destructive" });
-      return;
-    }
+    if (registering.current || !canRegister) return;
+    registering.current = true;
     bookMutation.mutate({
       packageId,
       packageDateId: packageDateId || undefined,
@@ -660,11 +661,10 @@ export default function AdminBookPilgrim() {
       ...travel,
       roomPreference: roomPreference(selectedSingleAddons),
       specialRequestAddonIds: selectedSingleAddons,
-      paymentMethod: payment.method === "online" ? "paystack" : payment.method,
-      paymentReference: payment.paymentReference || undefined,
-      paymentProofUrl: payment.paymentProofUrl || undefined,
-      markVerified: payment.method === "online" ? false : payment.markVerified,
-      amountPaid: payment.method === "online" ? 0 : (payment.amountPaid ? Number(payment.amountPaid) : undefined),
+      departureCity: registrationDepartureCity(selectedPkg?.packageDates, packageDateId, travel.departureCity),
+      ...onlineRegistration,
+      requestWalletApproval: approvalRequested,
+      registrationId: registrationId.current ||= crypto.randomUUID(),
       totalPrice: singleTotalPrice,
       pilgrimType,
       agentId: selectedAgentId || undefined,
@@ -721,34 +721,46 @@ export default function AdminBookPilgrim() {
   };
 
   const resetForm = () => {
-    localStorage.removeItem("admin_pilgrim_draft");
-    setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
-    setSelectedAgentId(""); setCustomCommission("");
+    registering.current = false;
+    registrationId.current = "";
+    batchKeys.current.clear();
+    setPaidIds([]);
+    try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
+    setStep(1); setResult(null); setPackageId(""); setPackageDateId(""); setDepartureCityFilter("");
+    setSelectedAgentId(""); setCustomCommission(""); setWaitForAgent(false);
     setPilgrim(DEFAULT_PILGRIM);
     setTravel({ departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] });
-    setPayment({ method: "cash", markVerified: false, amountPaid: "", paymentReference: "", paymentProofUrl: "" });
     setPilgrimType("adult");
     setChildEntries([]);
     setBatchMode(false); setBatchPilgrims([]); setBatchStep("upload");
     setIsBatchSubmitting(false); setBatchProgress(0); setBatchResults([]);
-    setBatchCropTarget(null); setBatchActiveIndex(0); setBatchPayments([]);
+    setBatchCropTarget(null); setBatchActiveIndex(0);
   };
 
   const registerAnother = () => {
-    // Keep packageId and payment, but reset personal details and add-ons
+    registering.current = false;
+    registrationId.current = "";
+    batchKeys.current.clear();
+    setPaidIds([]);
+    // Keep packageId, but reset personal details and add-ons
     setResult(null);
     setPilgrim(DEFAULT_PILGRIM);
     setTravel(t => ({ ...t, specialRequests: "", specialRequestAddonIds: [] }));
     setPilgrimType("adult");
     setChildEntries([]);
-    setBatchCropTarget(null); setBatchActiveIndex(0); setBatchPayments([]);
+    setBatchCropTarget(null); setBatchActiveIndex(0);
     setStep(2);
   };
 
   if (result || batchResults.length > 0) {
     const isBatch = batchResults.length > 0;
+    const payAction = (id: string) => {
+      if (!canTakePayment) return <span className="text-sm text-slate-600">Awaiting online payment</span>;
+      if (paidIds.includes(id)) return <span className="text-sm font-semibold text-emerald-700">Payment verified</span>;
+      if (approvalRequested) return <span className="text-sm font-semibold text-indigo-900">Awaiting agent wallet payment</span>;
+      return <Button size="sm" disabled={paying || !paystackEnabled} onClick={() => void handlePaystackPayment(id)}>Pay Online</Button>;
+    };
     const successes = batchResults.filter(r => r.success);
-    const failures = batchResults.filter(r => !r.success);
     return (
       <div className="max-w-lg mx-auto text-center space-y-6 py-12" data-testid="page-admin-book-pilgrim">
         <div className="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mx-auto">
@@ -768,10 +780,11 @@ export default function AdminBookPilgrim() {
           <div className="bg-[#F0F2FF] rounded-2xl p-4 space-y-2 text-left">
             <p className="text-xs font-bold text-[#2D3199] uppercase tracking-widest mb-2">Batch Results</p>
             {batchResults.map((r, i) => (
-              <div key={i} className={`flex items-center gap-2 text-sm ${r.success ? "text-emerald-700" : "text-red-600"}`}>
+              <div key={i} className={`flex flex-wrap items-center gap-2 text-sm ${r.success ? "text-emerald-700" : "text-red-600"}`}>
                 {r.success ? <CheckCircle2 className="w-4 h-4 flex-shrink-0" /> : <AlertTriangle className="w-4 h-4 flex-shrink-0" />}
                 <span className="font-medium">{r.name}</span>
                 {r.reference && <span className="ml-auto font-mono text-xs text-[#64748B]">{r.reference}</span>}
+                {r.bookingId && payAction(r.bookingId)}
                 {r.error && <span className="ml-auto text-xs">{r.error}</span>}
               </div>
             ))}
@@ -780,16 +793,28 @@ export default function AdminBookPilgrim() {
           <div className="bg-[#F0F2FF] rounded-2xl p-6">
             <p className="text-xs font-bold text-[#2D3199] uppercase tracking-widest mb-2">Reference Number</p>
             <p className="text-3xl font-black text-[#0F172A] font-mono">{result!.reference}</p>
+            <div className="mt-3">{payAction(result!.bookingId)}</div>
           </div>
         )}
+        {!!result?.linked.length && !approvalRequested && <div className="space-y-2 text-sm">
+          {result.linked.map((child, index) => <div key={child} className="flex items-center justify-between">
+            Child or infant {index + 1}{payAction(child)}
+          </div>)}
+        </div>}
+        {!!result?.failed && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+          {result.failed} child or infant registration(s) could not be confirmed. Check the saved bookings before retrying or taking payment.
+        </p>}
+        {approvalRequested && <WalletApprovals
+          bookingIds={result ? [result.bookingId, ...result.linked] : successes.flatMap(r => r.bookingId ? [r.bookingId] : [])}
+          onPaid={id => setPaidIds(prev => [...prev, id])} />}
         <div className="flex flex-col sm:flex-row gap-3">
-          {!isBatch && payment.method !== "online" && (
+          {!isBatch && !paying && (
             <Button variant="outline" onClick={registerAnother} className="flex-1 rounded-xl border-[#DCE3F0]">
               <UserPlus className="w-4 h-4 mr-2" />
               Register Another for this Package
             </Button>
           )}
-          <Button variant="outline" onClick={resetForm} className="flex-1 rounded-xl border-[#DCE3F0]">
+          <Button variant="outline" onClick={resetForm} disabled={paying} className="flex-1 rounded-xl border-[#DCE3F0]">
             Start New Booking
           </Button>
           <Link href="/admin/pilgrims" className="flex-1">
@@ -808,6 +833,8 @@ export default function AdminBookPilgrim() {
         <p className="text-[#64748B] text-sm mt-0.5">Multi-step wizard for walk-in or phone bookings</p>
       </div>
 
+      <ChannelRegistrationCard mode="staff" compact className="mb-4" />
+
       <div className="bg-white rounded-2xl border border-[#DCE3F0] p-6">
         {/* Offline/Online status */}
         {!isOnline && (
@@ -825,6 +852,7 @@ export default function AdminBookPilgrim() {
             <p className="text-sm font-medium text-green-800">Connection restored ✓</p>
           </div>
         )}
+        {step === 1 && canTakePayment && <div className="mb-5"><WalletApprovals /></div>}
         <StepIndicator current={step} />
 
         {/* ── Step 1: Package ──────────────────────────────────────── */}
@@ -890,7 +918,7 @@ export default function AdminBookPilgrim() {
                 ) : (
                   <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
                     {visiblePackages.map(pkg => (
-                      <div key={pkg.id} onClick={() => { setPackageId(pkg.id); setPackageDateId(""); }}
+                      <div key={pkg.id} onClick={() => { setPackageId(pkg.id); setPackageDateId(""); setDepartureCityFilter(""); setTravel(t => ({ ...t, departureCity: "" })); }}
                         className={`cursor-pointer rounded-2xl border-2 p-4 transition-all ${packageId === pkg.id ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] hover:border-[#2D3199]/30"}`}>
                         <div className="flex items-center justify-between">
                           <div className="min-w-0 flex-1">
@@ -968,18 +996,22 @@ export default function AdminBookPilgrim() {
               </h4>
               <select
                 value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value)}
+                onChange={(e) => { setSelectedAgentId(e.target.value); setWaitForAgent(false); setCustomCommission(""); }}
                 className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
               >
                 <option value="">Direct Registration (No Agent)</option>
                 {agentsList?.agents?.filter((a: any) => a.status === 'active').map((agent: any) => (
                   <option key={agent.id} value={agent.id}>
-                    {agent.businessName} ({agent.agentCode || 'No code'}) — Commission: {agent.commissionRate}% ({agent.commissionType})
+                    {agent.businessName} ({agent.agentCode || 'No code'}) — Commission: {agent.commissionType === "fixed" ? `₦${Number(agent.commissionRate).toLocaleString()}` : `${agent.commissionRate}%`}
                   </option>
                 ))}
               </select>
               {selectedAgentId && (
                 <div className="mt-3">
+                  {canTakePayment && <label className="mb-3 flex items-start gap-2 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-950">
+                    <input type="checkbox" className="mt-1" checked={waitForAgent} onChange={e => setWaitForAgent(e.target.checked)} />
+                    <span><strong>Wait for agent wallet approval</strong><br />The agent reviews each saved booking under Wallet. You can charge it once after approval. No money moves when you register.</span>
+                  </label>}
                   <label className="text-xs text-slate-500">Custom Commission Override (optional, leave empty for default)</label>
                   <input
                     type="number"
@@ -1034,12 +1066,7 @@ export default function AdminBookPilgrim() {
                   {batchPilgrims.map((p, i) => {
                     const isComplete = !!(p.firstName && p.lastName && p.dateOfBirth && p.gender);
                     const isActive = batchActiveIndex === i;
-                    let detType: "adult" | "child" | "infant" = "adult";
-                    if (p.dateOfBirth) {
-                      const birth = new Date(p.dateOfBirth), now = new Date();
-                      const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
-                      if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
-                    }
+                    const detType = detectPilgrimType(p.dateOfBirth);
                     return (
                       <button key={p.id} type="button" onClick={() => setBatchActiveIndex(i)}
                         className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border-2 text-xs font-bold transition-all ${
@@ -1063,12 +1090,7 @@ export default function AdminBookPilgrim() {
                   const updateAP = (updates: Partial<BatchPilgrimWithAddons>) =>
                     setBatchPilgrims(prev => prev.map((p, i) => i === batchActiveIndex ? { ...p, ...updates } : p));
 
-                  let detType: "adult" | "child" | "infant" = "adult";
-                  if (ap.dateOfBirth) {
-                    const birth = new Date(ap.dateOfBirth), now = new Date();
-                    const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
-                    if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
-                  }
+                  const detType = detectPilgrimType(ap.dateOfBirth);
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
 
                   return (
@@ -1187,13 +1209,6 @@ export default function AdminBookPilgrim() {
                             compact
                           />
                         </div>
-                        {show("departureCity") && (
-                          <div className="col-span-2"><label className="text-[10px] font-bold text-[#64748B] uppercase">Departure City</label>
-                            <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" value={ap.departureCity} onChange={e => updateAP({ departureCity: e.target.value })}>
-                              <option value="">Select…</option>
-                              {["Lagos", "Abuja", "Kano", "Port Harcourt", "Ibadan", "Enugu"].map(c => <option key={c} value={c}>{c}</option>)}
-                            </select></div>
-                        )}
                         {selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && (
                           <div className="col-span-2">
                             <label className="text-[10px] font-bold text-[#64748B] uppercase">Flight Schedule *</label>
@@ -1252,7 +1267,6 @@ export default function AdminBookPilgrim() {
                                 return;
                               }
                             }
-                            setBatchPayments(batchPilgrims.map(() => ({ method: "cash", amountPaid: "", markVerified: false, paymentReference: "", paymentProofUrl: "" })));
                             setBatchStep("payment");
                           }} className="rounded-xl text-xs font-black h-9 bg-[#FF3B00] text-white">Continue to Payment →</Button>
                         )}
@@ -1268,17 +1282,11 @@ export default function AdminBookPilgrim() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-black text-[#1C1F66] text-sm">Payment — {batchPilgrims.length} Pilgrim{batchPilgrims.length !== 1 ? "s" : ""}</h3>
-                  <Button type="button" variant="outline" onClick={() => { setBatchActiveIndex(batchPilgrims.length - 1); setBatchStep("details"); }} className="rounded-xl text-xs font-bold h-8">← Back to Details</Button>
+                  <Button type="button" variant="outline" disabled={isBatchSubmitting} onClick={() => { setBatchActiveIndex(batchPilgrims.length - 1); setBatchStep("details"); }} className="rounded-xl text-xs font-bold h-8">← Back to Details</Button>
                 </div>
+                <p className="text-sm text-slate-600">{approvalRequested ? "Each booking needs a separate approval in the agent’s Wallet." : !canTakePayment ? "Bookings will be saved for online payment by an authorized colleague." : paystackEnabled ? "Pay online for each booking separately after registration." : "Online payment is currently unavailable."}</p>
                 {batchPilgrims.map((p, i) => {
-                  const pm = batchPayments[i] || { method: "cash", amountPaid: "", markVerified: false };
-                  const updatePM = (updates: Partial<typeof pm>) => setBatchPayments(prev => prev.map((x, j) => j === i ? { ...x, ...updates } : x));
-                  let detType: "adult" | "child" | "infant" = "adult";
-                  if (p.dateOfBirth) {
-                    const birth = new Date(p.dateOfBirth), now = new Date();
-                    const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
-                    if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
-                  }
+                  const detType = detectPilgrimType(p.dateOfBirth);
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                   const batchAddonIds = p.specialRequestAddonIds || [];
                   const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
@@ -1303,36 +1311,7 @@ export default function AdminBookPilgrim() {
                           {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(["cash", "bank_transfer"] as const).map(method => (
-                          <button key={method} type="button" onClick={() => updatePM({ method })}
-                            className={`p-2 rounded-xl border-2 text-xs font-bold transition-all ${
-                              pm.method === method ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B]"
-                            }`}>{method === "cash" ? "💵 Cash" : "🏦 Bank Transfer"}</button>
-                        ))}
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-bold text-[#64748B] uppercase">Amount Paid (₦)</label>
-                        <div className="grid grid-cols-3 gap-1.5 mt-1">
-                          {[{ label: "Full", amount: String(totalPrice) }, { label: "₦500k", amount: "500000" }, { label: "Custom", amount: "custom" }].map(opt => (
-                            <button key={opt.label} type="button"
-                              onClick={() => updatePM({ amountPaid: opt.label === "Custom" ? "" : opt.amount })}
-                              className={`p-2 rounded-xl border-2 text-[10px] font-bold transition-all ${
-                                pm.amountPaid === opt.amount && opt.label !== "Custom" ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] text-[#64748B]"
-                              }`}>{opt.label}{opt.label !== "Custom" && <span className="block text-[9px] font-normal">₦{Number(opt.amount).toLocaleString()}</span>}</button>
-                          ))}
-                        </div>
-                        {(pm.amountPaid === "" || (pm.amountPaid && pm.amountPaid !== String(totalPrice) && pm.amountPaid !== "500000")) && (
-                          <input type="number" className="w-full mt-2 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm" placeholder="Enter amount" value={pm.amountPaid} onChange={e => updatePM({ amountPaid: e.target.value })} />
-                        )}
-                        {pm.amountPaid && Number(pm.amountPaid) > 0 && Number(pm.amountPaid) < totalPrice && (
-                          <p className="text-xs text-amber-600 mt-1 font-semibold">Partial — ₦{(totalPrice - Number(pm.amountPaid)).toLocaleString()} balance remaining</p>
-                        )}
-                      </div>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={pm.markVerified} onChange={e => updatePM({ markVerified: e.target.checked })} className="w-4 h-4 accent-emerald-600" />
-                        <span className="text-xs font-semibold text-emerald-700">Mark as verified</span>
-                      </label>
+                      <p className="text-sm font-semibold text-[#2D3199]">{approvalRequested ? "Agent wallet · Approval required" : "Pay Online"}</p>
                     </div>
                   );
                 })}
@@ -1342,25 +1321,22 @@ export default function AdminBookPilgrim() {
                     <div className="w-full bg-[#E2E8F0] rounded-full h-2 mt-2"><div className="bg-[#2D3199] h-2 rounded-full transition-all" style={{ width: `${(batchProgress / batchPilgrims.length) * 100}%` }} /></div>
                   </div>
                 )}
-                <Button type="button" disabled={isBatchSubmitting} onClick={async () => {
-                  if (isBatchSubmitting) return;
+                <Button type="button" disabled={isBatchSubmitting || !canRegister} onClick={async () => {
+                  if (registering.current || !canRegister) return;
+                  registering.current = true;
                   setIsBatchSubmitting(true); setBatchProgress(0);
-                  const batchId = crypto.randomUUID();
-                  const results: { name: string; success: boolean; reference?: string; error?: string }[] = [];
+                  const batchId = keyFor("batch");
+                  const results: { name: string; success: boolean; reference?: string; bookingId?: string; error?: string }[] = [];
                   for (let i = 0; i < batchPilgrims.length; i++) {
                     const p = batchPilgrims[i];
-                    const pm = batchPayments[i] || { method: "cash", amountPaid: "0", markVerified: false };
                     setBatchProgress(i + 1);
-                    let detType: "adult" | "child" | "infant" = "adult";
-                    if (p.dateOfBirth) {
-                      const birth = new Date(p.dateOfBirth), now = new Date();
-                      const ageM = (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
-                      if (ageM <= 23) detType = "infant"; else if (ageM <= 132) detType = "child";
-                    }
+                    const detType = detectPilgrimType(p.dateOfBirth);
                     const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                     try {
-                      const data = await bookMutation.mutateAsync({
-                        packageId, packageDateId: p.packageDateId || packageDateId || undefined, civility: p.civility, firstName: p.firstName, lastName: p.lastName,
+                      const data = await bookPilgrim({
+                        packageId, packageDateId: p.packageDateId || packageDateId || undefined,
+                        agentId: selectedAgentId || undefined, customCommission: customCommission === "" ? undefined : Number(customCommission),
+                        civility: p.civility, firstName: p.firstName, lastName: p.lastName,
                         fullName: `${p.firstName} ${p.lastName}`.trim(),
                         passportNumber: p.passportNumber, passportIssueDate: p.passportIssueDate,
                         passportExpiry: p.passportExpiry, passportIssuingAuthority: p.passportIssuingAuthority,
@@ -1371,19 +1347,20 @@ export default function AdminBookPilgrim() {
                         passportCopyUrl: p.passportCopyUrl, profilePhotoUrl: p.profilePhotoUrl,
                         phone: p.phone, email: p.email, country: p.country, city: p.city, address: p.address,
                         roomPreference: roomPreference(p.specialRequestAddonIds),
-                        departureCity: p.departureCity || undefined,
+                        departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId || packageDateId, p.departureCity),
                         specialRequestAddonIds: p.specialRequestAddonIds || [],
-                        paymentMethod: pm.method, amountPaid: pm.amountPaid ? Number(pm.amountPaid) : 0,
-                        markVerified: pm.markVerified, pilgrimType: detType, batchId,
+                        ...onlineRegistration, pilgrimType: detType, batchId,
+                        registrationId: keyFor("row-" + p.id), requestWalletApproval: approvalRequested,
                       });
-                      results.push({ name: `${p.firstName} ${p.lastName}`, success: true, reference: data.reference });
+                      results.push({ name: `${p.firstName} ${p.lastName}`, success: true, reference: data.reference, bookingId: data.booking.id });
                     } catch (err: any) {
                       results.push({ name: `${p.firstName} ${p.lastName}`, success: false, error: err.message || "Failed" });
                     }
                   }
                   setIsBatchSubmitting(false);
+                  registering.current = false;
                   const successes = results.filter(r => r.success);
-                  if (successes.length > 0) { localStorage.removeItem("admin_pilgrim_draft"); setBatchResults(results); setStep(6); }
+                  if (successes.length > 0) { setBatchResults(results); setStep(6); }
                   const failures = results.filter(r => !r.success);
                   if (failures.length > 0) toast({ title: `${failures.length} booking(s) failed`, description: failures.map(f => f.name).join(", "), variant: "destructive" });
                 }} className="w-full bg-[#FF3B00] hover:bg-[#CC2E00] text-white rounded-xl font-black h-11">
@@ -1443,7 +1420,7 @@ export default function AdminBookPilgrim() {
                   <Input type="date" value={pilgrim.passportIssueDate} onChange={setInput("passportIssueDate")} className={`mt-1 rounded-xl ${aiClass("passportIssueDate")}`} />
                 </div>
               )}
-              {show("passportExpiry") && (
+              {passportExpiryWarning(pilgrim.passportExpiry) && (
                 <div>
                   <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">{lbl("passportExpiry", "Expiration Date")}</Label>
                   <Input type="date" value={pilgrim.passportExpiry} onChange={setInput("passportExpiry")} className={`mt-1 rounded-xl ${aiClass("passportExpiry")}`} />
@@ -1539,14 +1516,7 @@ export default function AdminBookPilgrim() {
                     setPilgrim(p => ({ ...p, dateOfBirth: e.target.value }));
                     // Auto-detect pilgrim type from DOB
                     if (e.target.value) {
-                      const birth = new Date(e.target.value);
-                      const now = new Date();
-                      let years = now.getFullYear() - birth.getFullYear();
-                      const m = now.getMonth() - birth.getMonth();
-                      if (m < 0 || (m === 0 && now.getDate() < birth.getDate())) years--;
-                      if (years < 2) setPilgrimType("infant");
-                      else if (years < 12) setPilgrimType("child");
-                      else setPilgrimType("adult");
+                      setPilgrimType(detectPilgrimType(e.target.value));
                     }
                   }} className={`mt-1 rounded-xl ${aiClass("dateOfBirth")}`} />
                 </div>
@@ -1668,7 +1638,7 @@ export default function AdminBookPilgrim() {
                   </Button>
                 </div>
               </div>
-              <p className="text-xs text-[#64748B] mb-4 font-medium">Child (≤11 years): ₦{(childInfantPricing.childPrice || 1200000).toLocaleString()} · Infant (0-23 months): ₦{(childInfantPricing.infantPrice || 1200000).toLocaleString()}</p>
+              <p className="text-xs text-[#64748B] mb-4 font-medium">Each child has a separate booking. Child (2–11 years) ₦{(Number(selectedPkg?.price || 0) + childInfantPricing.childPrice).toLocaleString()} · Infant (0–23 months) ₦{(Number(selectedPkg?.price || 0) + childInfantPricing.infantPrice).toLocaleString()} before agency discounts.</p>
               
               <div className="space-y-4">
                 {childEntries.map((child, idx) => {
@@ -1873,11 +1843,12 @@ export default function AdminBookPilgrim() {
                   <div>
                     <p className="font-black text-[#0F172A]">{selectedPkg.name}</p>
                     <p className="text-sm text-[#64748B]">
-                      {pilgrim.civility && `${pilgrim.civility} `}{pilgrim.firstName} {pilgrim.lastName}
+                      {pilgrim.firstName} {pilgrim.lastName}
                       {pilgrim.passportNumber && ` · ${pilgrim.passportNumber}`}
                     </p>
                   </div>
                   <div className="text-right">
+                    {selectedAgentId && <p className="text-xs text-slate-600">Before agency discounts</p>}
                     <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
                     {ciExtraSingle > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtraSingle.toLocaleString()} {pilgrimType}</p>}
                     {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
@@ -1908,168 +1879,29 @@ export default function AdminBookPilgrim() {
                 })()}
               </div>
             )}
-            <div>
-              <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">Payment Method</Label>
-              <div className={`grid gap-3 mt-1 ${paystackEnabled ? "grid-cols-3" : "grid-cols-2"}`}>
-                {paystackEnabled && (
-                  <div onClick={() => setPayment(p => ({ ...p, method: "online" }))}
-                    className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${payment.method === "online" ? "border-[#FF3B00] bg-[#FFF0EC] text-[#FF3B00]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#FF3B00]/30"}`}>
-                    💳 Pay Online
-                    <span className="block text-[10px] mt-0.5 font-normal opacity-70">Paystack — Instant</span>
-                  </div>
-                )}
-                <div onClick={() => setPayment(p => ({ ...p, method: "cash" }))}
-                  className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${payment.method === "cash" ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/30"}`}>
-                  💵 Cash
-                  <span className="block text-[10px] mt-0.5 font-normal opacity-70">Paid in Office</span>
-                </div>
-                <div onClick={() => setPayment(p => ({ ...p, method: "bank_transfer" }))}
-                  className={`cursor-pointer rounded-xl border-2 p-3 text-sm font-semibold text-center transition-all ${payment.method === "bank_transfer" ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]" : "border-[#DCE3F0] text-[#64748B] hover:border-[#2D3199]/30"}`}>
-                  🏦 Bank Transfer
-                  <span className="block text-[10px] mt-0.5 font-normal opacity-70">Transfer & confirm</span>
-                </div>
-              </div>
+            <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm">
+              <p className="font-bold text-[#1C1F66]">{approvalRequested ? "Agent wallet · Approval required" : "Pay Online"}</p>
+              <p className="mt-1 text-slate-700">{approvalRequested ? "The agent must approve the final balance in their Wallet before you can charge it." : !canTakePayment ? "This booking will be saved for online payment by an authorized colleague." : paystackEnabled
+                ? "Paystack opens after the booking is saved."
+                : "Online payment is currently unavailable. Please try again later."}</p>
             </div>
-            {payment.method !== "online" && (
-              <>
-                {payment.method === "bank_transfer" && (
-                  <div className="mt-4 p-4 rounded-xl border border-[#DCE3F0] bg-white space-y-4">
-                    <div>
-                      <p className="text-xs font-bold text-[#64748B] uppercase tracking-wider mb-2">Transfer To</p>
-                      {bankAccounts.length > 0 ? (
-                        <div className="space-y-3">
-                          {bankAccounts.map(b => (
-                            <div key={b.id} className="bg-[#F8FAFC] p-3 rounded-lg border border-[#E2E8F0]">
-                              <p className="font-bold text-[#0F172A] text-sm">{b.bankName}</p>
-                              <p className="font-mono text-[#2D3199] font-black">{b.accountNumber} {b.sortCode ? `· ${b.sortCode}` : ""}</p>
-                              <p className="text-xs text-[#64748B]">{b.accountName}</p>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="bg-[#F8FAFC] p-3 rounded-lg border border-[#E2E8F0]">
-                          <p className="font-bold text-[#0F172A] text-sm">GTBank</p>
-                          <p className="font-mono text-[#2D3199] font-black">0123456789</p>
-                          <p className="text-xs text-[#64748B]">Raudah Travels & Tours Ltd</p>
-                        </div>
-                      )}
-                    </div>
-                    
-                    <div className="space-y-1.5">
-                      <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">Transaction Reference (Optional)</Label>
-                      <Input value={payment.paymentReference} onChange={e => setPayment(p => ({ ...p, paymentReference: e.target.value }))} placeholder="e.g. FT234567890" className="rounded-xl border-[#E2E8F0] h-11 bg-white" />
-                    </div>
-
-                    <FileUploadBox
-                      label="Proof of Payment (Optional)"
-                      accept="image/*,application/pdf"
-                      previewType="file"
-                      value={payment.paymentProofUrl}
-                      onChange={v => setPayment(p => ({ ...p, paymentProofUrl: v }))}
-                      folder="receipts"
-                    />
-                  </div>
-                )}
-
-                {/* Structured payment amount options */}
-                <div>
-                  <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider mb-2 block">Payment Amount</Label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { key: "full", label: "Full Payment", amount: String(singleTotalPrice) },
-                      { key: "500000", label: "Minimum Deposit", amount: "500000" },
-                      { key: "1000000", label: "₦1,000,000", amount: "1000000" },
-                      { key: "custom", label: "Custom Amount", amount: "custom" },
-                    ].map(opt => (
-                      <button key={opt.key} type="button"
-                        onClick={() => {
-                          if (opt.key === "custom") {
-                            setIsCustomAmount(true);
-                            setPayment(p => ({ ...p, amountPaid: "" }));
-                          } else {
-                            setIsCustomAmount(false);
-                            setPayment(p => ({ ...p, amountPaid: opt.amount }));
-                          }
-                        }}
-                        className={`p-3 rounded-xl border-2 text-left transition-all ${
-                          payment.amountPaid === opt.amount || (opt.key === "custom" && isCustomAmount) ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] hover:border-[#2D3199]/30"
-                        }`}>
-                        <span className="text-xs font-bold text-[#0F172A] block">{opt.label}</span>
-                        {opt.amount && opt.amount !== "custom" && <span className="text-[10px] text-[#64748B]">₦{Number(opt.amount).toLocaleString()}</span>}
-                      </button>
-                    ))}
-                  </div>
-                  {/* Custom amount input */}
-                  {isCustomAmount && (
-                    <div className="mt-2 relative">
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-[#64748B] font-bold">₦</span>
-                      <Input type="number" value={payment.amountPaid}
-                        onChange={e => setPayment(p => ({ ...p, amountPaid: e.target.value }))}
-                        placeholder="Enter amount" className="pl-8 rounded-xl font-mono h-11" min={0} />
-                    </div>
-                  )}
-                  {payment.amountPaid && (
-                    <div className="bg-[#F0F2FF] rounded-xl p-3 mt-2 flex justify-between items-center">
-                      <span className="text-xs font-bold text-[#64748B]">Amount to record</span>
-                      <span className="text-lg font-black text-[#2D3199]">₦{Number(payment.amountPaid || 0).toLocaleString()}</span>
-                    </div>
-                  )}
-                </div>
-                {selectedPkg && payment.amountPaid && Number(payment.amountPaid) > 0 && Number(payment.amountPaid) < singleTotalPrice && payment.method !== "online" && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
-                    <p className="text-sm text-amber-700 font-semibold">
-                      💡 Partial Payment: ₦{Number(payment.amountPaid).toLocaleString()} of ₦{singleTotalPrice.toLocaleString()} — Booking will remain pending until balance is cleared.
-                    </p>
-                    <p className="text-sm text-amber-700 mt-1">
-                      Balance remaining: ₦{(singleTotalPrice - Number(payment.amountPaid)).toLocaleString()}
-                    </p>
-                  </div>
-                )}
-                <div className="flex items-center gap-3 p-4 bg-emerald-50 rounded-xl border border-emerald-200">
-                  <input type="checkbox" checked={payment.markVerified}
-                    onChange={e => setPayment(p => ({ ...p, markVerified: e.target.checked }))}
-                    id="markVerified" className="w-4 h-4 accent-emerald-600" />
-                  <label htmlFor="markVerified" className="flex-1 cursor-pointer">
-                    <span className="text-sm font-bold text-emerald-700 block">
-                      {selectedPkg && payment.amountPaid && Number(payment.amountPaid) > 0 && Number(payment.amountPaid) < singleTotalPrice
-                        ? "Mark Deposit as Verified"
-                        : "Mark as Verified & Confirmed"}
-                    </span>
-                    <span className="text-xs text-emerald-600">
-                      {selectedPkg && payment.amountPaid && Number(payment.amountPaid) > 0 && Number(payment.amountPaid) < singleTotalPrice
-                        ? "Verify this deposit — Booking will remain pending until balance is cleared"
-                        : "Automatically confirm booking and verify payment"}
-                    </span>
-                  </label>
-                </div>
-              </>
-            )}
-            {payment.method === "online" && (
-              <div className="bg-[#FFF4F0] border border-[#FF3B00]/20 rounded-xl p-4 text-sm">
-                <p className="font-bold text-[#FF3B00] mb-1">💳 Paystack Online Payment</p>
-                <p className="text-[#64748B]">The pilgrim's email will be used for payment. A Paystack popup will open after booking creation.</p>
-                {!pilgrim.email && (
-                  <p className="text-amber-600 font-semibold mt-1 text-xs">⚠ Add pilgrim email in Contact step for best results.</p>
-                )}
-              </div>
-            )}
           </div>
         )}
 
         {/* Navigation */}
-        <div className="flex gap-3 mt-8 pt-6 border-t border-[#F1F5F9]">
-          {step > 1 && (
+        <div className="flex gap-3 mt-8 pt-6 border-t border-[#F1F5F9] empty:hidden">
+          {step > 1 && !batchMode && (
             <Button variant="outline" onClick={() => setStep(s => s - 1)} className="rounded-xl border-[#DCE3F0] gap-2">
               <ChevronLeft className="w-4 h-4" /> Back
             </Button>
           )}
           <div className="flex-1" />
-          {step < 5 ? (
+          {batchMode && step === 2 ? null : step < 5 ? (
             <Button onClick={handleNext} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
               Continue <ChevronRight className="w-4 h-4" />
             </Button>
           ) : (
-            <Button onClick={handleFinish} disabled={bookMutation.isPending}
+            <Button onClick={handleFinish} disabled={bookMutation.isPending || !canRegister}
               className="bg-[#FF3B00] hover:bg-[#CC2E00] text-white rounded-xl gap-2">
               <UserPlus className="w-4 h-4" />
               {bookMutation.isPending ? "Creating Booking…" : "Create Booking"}

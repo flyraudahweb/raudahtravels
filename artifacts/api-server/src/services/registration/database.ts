@@ -18,3 +18,8 @@ export async function registrationTransaction<T>(action: () => Promise<T>): Prom
   if (context.getStore()) return action();
   return db.transaction((tx) => context.run(tx, action));
 }
+
+/** Exit any active registrationTransaction AsyncLocalStorage scope (for detached post-commit work). */
+export function runOutsideTransaction<T>(fn: () => T): T {
+  return context.exit(fn);
+}
