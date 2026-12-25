@@ -1057,10 +1057,12 @@ describe("real PostgreSQL + Express E2E layer", () => {
       whatsappEnabled: true,
       whatsappProvider: "twilio",
       whatsappNumber: "14155238886",
+      whatsappSandbox: true,
+      whatsappStartText: "Join total-lead",
       telegramEnabled: false,
       telegramUrl: null,
     });
-    expect(twilioOnly.whatsappUrl).toBe("https://wa.me/14155238886?text=Hi");
+    expect(twilioOnly.whatsappUrl).toBe("https://wa.me/14155238886?text=Join%20total-lead");
 
     // 3) Both Twilio and Telegram enabled
     expect(

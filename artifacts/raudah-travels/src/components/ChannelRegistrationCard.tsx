@@ -33,6 +33,8 @@ interface ChannelInfo {
   whatsappEnabled: boolean;
   whatsappProvider: "twilio" | "meta" | null;
   whatsappNumber: string;
+  whatsappSandbox?: boolean;
+  whatsappStartText?: string;
   whatsappUrl: string | null;
   telegramEnabled: boolean;
   telegramBotUsername: string;
@@ -97,6 +99,8 @@ function normalizeChannelInfo(ch: Record<string, unknown>): ChannelInfo {
         ? ch.whatsappProvider
         : null,
     whatsappNumber: extractWhatsAppDigits(ch),
+    whatsappSandbox: Boolean(ch.whatsappSandbox),
+    whatsappStartText: typeof ch.whatsappStartText === "string" ? ch.whatsappStartText : undefined,
     whatsappUrl: typeof ch.whatsappUrl === "string" ? ch.whatsappUrl : null,
     telegramEnabled: Boolean(ch.telegramEnabled),
     telegramBotUsername: extractTelegramUsername(ch),
@@ -366,9 +370,15 @@ export default function ChannelRegistrationCard({
     const waDigits = channels.whatsappNumber;
     const tgUsername = channels.telegramBotUsername;
 
+    const isExplicitSandbox = channels.whatsappSandbox === true;
+    const isDefaultSandbox = isExplicitSandbox || (!packageId && waDigits === "14155238886");
+    const defaultWaStart = channels.whatsappStartText || (isDefaultSandbox ? "Join total-lead" : "Hi");
+
     const userWhatsappUrl = channels.whatsappEnabled
       ? waDigits
-        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(packageId ? `register pkg_${packageId}` : "Hi")}`
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(
+            isExplicitSandbox ? defaultWaStart : packageId ? `register pkg_${packageId}` : defaultWaStart,
+          )}`
         : channels.whatsappUrl
       : null;
 

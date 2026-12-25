@@ -1032,8 +1032,32 @@ router.post("/payments/paystack/initialize", async (req, res) => {
           currency: "NGN",
           reference: payment.reference,
           metadata: {
-            bookingId, userId: profile.id, type: "package_booking",
+            bookingId,
+            userId: profile.id,
+            type: "package_booking",
+            merchantName: "Raudah Travels & Tours",
             ...(payment.checkoutMode ? { packagePaymentId: payment.id } : {}),
+            custom_fields: [
+              {
+                display_name: "Merchant",
+                variable_name: "merchant_name",
+                value: "Raudah Travels & Tours",
+              },
+              {
+                display_name: "Booking Reference",
+                variable_name: "booking_reference",
+                value: attempt.bookingReference || bookingId,
+              },
+              ...(attempt.pilgrimName
+                ? [
+                    {
+                      display_name: "Pilgrim",
+                      variable_name: "pilgrim_name",
+                      value: attempt.pilgrimName,
+                    },
+                  ]
+                : []),
+            ],
           },
           ...(origin ? { callback_url: origin + returnPath } : {}),
         }),

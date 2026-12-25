@@ -1,6 +1,6 @@
 import { registrationDb as db } from "./database";
-import { bookingsTable, profilesTable, agentClientsTable, aiRegistrationSubmissionsTable } from "@workspace/db";
-import { eq, or, and, sql } from "drizzle-orm";
+import { bookingsTable, packagesTable, profilesTable, agentClientsTable, aiRegistrationSubmissionsTable } from "@workspace/db";
+import { eq, or, and, ne, desc, sql } from "drizzle-orm";
 import {
   normalizePassport,
   normalizePhone,
@@ -177,4 +177,180 @@ function dedupe(matches: DuplicateMatch[]): DuplicateMatch[] {
     }
   }
   return out;
+}
+
+export function formatOrdinal(n: number): string {
+  const abs = Math.max(1, Math.floor(n));
+  const mod100 = abs % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${abs}th`;
+  switch (abs % 10) {
+    case 1: return `${abs}st`;
+    case 2: return `${abs}nd`;
+    case 3: return `${abs}rd`;
+    default: return `${abs}th`;
+  }
+}
+
+export interface PassportHistoryRecord {
+  bookingId: string;
+  reference: string | null;
+  fullName: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  civility: string | null;
+  gender: string | null;
+  dateOfBirth: string | null;
+  placeOfBirth: string | null;
+  nationality: string | null;
+  ethnicGroup: string | null;
+  maritalStatus: string | null;
+  levelOfStudy: string | null;
+  phone: string | null;
+  email: string | null;
+  country: string | null;
+  city: string | null;
+  address: string | null;
+  passportNumber: string | null;
+  passportIssueDate: string | null;
+  passportExpiry: string | null;
+  passportIssuingAuthority: string | null;
+  passportCopyUrl: string | null;
+  profilePhotoUrl: string | null;
+  packageName: string | null;
+  packageType: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface PassportRegistrationHistory {
+  found: boolean;
+  normalizedPassport: string | null;
+  previousCount: number;
+  nextRegistrationNumber: number;
+  ordinalLabel: string;
+  latestRecord: PassportHistoryRecord | null;
+  history: Array<{
+    bookingId: string;
+    reference: string | null;
+    fullName: string | null;
+    packageName: string | null;
+    status: string;
+    createdAt: string;
+  }>;
+}
+
+/**
+ * Soft-detection lookup for returning pilgrims by normalized passport number.
+ * Never rejects a registration — returns a sneak peek of the latest record plus
+ * the ordinal count (e.g. "2nd Registration", "3rd Registration", "5th Registration").
+ */
+export async function lookupPassportRegistrationHistory(
+  rawPassport: string | null | undefined,
+): Promise<PassportRegistrationHistory> {
+  const normalized = normalizePassport(rawPassport);
+  if (!normalized || normalized.length < 5) {
+    return {
+      found: false,
+      normalizedPassport: normalized,
+      previousCount: 0,
+      nextRegistrationNumber: 1,
+      ordinalLabel: "1st Registration",
+      latestRecord: null,
+      history: [],
+    };
+  }
+
+  const rows = await db
+    .select({
+      bookingId: bookingsTable.id,
+      reference: bookingsTable.reference,
+      fullName: bookingsTable.fullName,
+      firstName: bookingsTable.firstName,
+      lastName: bookingsTable.lastName,
+      civility: bookingsTable.civility,
+      gender: bookingsTable.gender,
+      dateOfBirth: bookingsTable.dateOfBirth,
+      placeOfBirth: bookingsTable.placeOfBirth,
+      nationality: bookingsTable.nationality,
+      ethnicGroup: bookingsTable.ethnicGroup,
+      maritalStatus: bookingsTable.maritalStatus,
+      levelOfStudy: bookingsTable.levelOfStudy,
+      phone: bookingsTable.phone,
+      email: bookingsTable.email,
+      country: bookingsTable.country,
+      city: bookingsTable.city,
+      address: bookingsTable.address,
+      passportNumber: bookingsTable.passportNumber,
+      passportIssueDate: bookingsTable.passportIssueDate,
+      passportExpiry: bookingsTable.passportExpiry,
+      passportIssuingAuthority: bookingsTable.passportIssuingAuthority,
+      passportCopyUrl: bookingsTable.passportCopyUrl,
+      profilePhotoUrl: bookingsTable.profilePhotoUrl,
+      status: bookingsTable.status,
+      createdAt: bookingsTable.createdAt,
+      packageName: packagesTable.name,
+      packageType: packagesTable.type,
+    })
+    .from(bookingsTable)
+    .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
+    .where(
+      and(
+        ne(bookingsTable.status, "cancelled"),
+        sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalized}`,
+      ),
+    )
+    .orderBy(desc(bookingsTable.createdAt))
+    .limit(50);
+
+  const previousCount = rows.length;
+  const nextRegistrationNumber = previousCount + 1;
+  const ordinalLabel = `${formatOrdinal(nextRegistrationNumber)} Registration`;
+
+  const mapped: PassportHistoryRecord[] = rows.map((r) => ({
+    bookingId: r.bookingId,
+    reference: r.reference ?? null,
+    fullName: r.fullName ?? null,
+    firstName: r.firstName ?? null,
+    lastName: r.lastName ?? null,
+    civility: r.civility ?? null,
+    gender: r.gender ?? null,
+    dateOfBirth: r.dateOfBirth ?? null,
+    placeOfBirth: r.placeOfBirth ?? null,
+    nationality: r.nationality ?? null,
+    ethnicGroup: r.ethnicGroup ?? null,
+    maritalStatus: r.maritalStatus ?? null,
+    levelOfStudy: r.levelOfStudy ?? null,
+    phone: r.phone ?? null,
+    email: r.email ?? null,
+    country: r.country ?? null,
+    city: r.city ?? null,
+    address: r.address ?? null,
+    passportNumber: r.passportNumber ?? null,
+    passportIssueDate: r.passportIssueDate ?? null,
+    passportExpiry: r.passportExpiry ?? null,
+    passportIssuingAuthority: r.passportIssuingAuthority ?? null,
+    passportCopyUrl: r.passportCopyUrl ?? null,
+    profilePhotoUrl: r.profilePhotoUrl ?? null,
+    packageName: r.packageName ?? null,
+    packageType: r.packageType ?? null,
+    status: r.status,
+    createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt),
+  }));
+
+  return {
+    found: previousCount > 0,
+    normalizedPassport: normalized,
+    previousCount,
+    nextRegistrationNumber,
+    ordinalLabel,
+    latestRecord: mapped[0] ?? null,
+    history: mapped.slice(0, 8).map((r) => ({
+      bookingId: r.bookingId,
+      reference: r.reference,
+      fullName: r.fullName,
+      packageName: r.packageName,
+      status: r.status,
+      createdAt: r.createdAt,
+    })),
+  };
 }

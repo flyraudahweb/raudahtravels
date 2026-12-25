@@ -6,10 +6,12 @@ import {
   bookingsTable, packagesTable, profilesTable, visaApplicationsTable,
   userActivityTable, staffPermissionsTable, paymentsTable, commissionsTable, agentsTable, agentPackageDiscountsTable,
 } from "@workspace/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { getSpecialRequestAddons, resolveSelectedSpecialRequests } from "../specialRequests";
 import { resolveBookingRoom } from "../roomUpgradePricing";
+import { formatOrdinal } from "./DuplicateDetectionService";
+import { normalizePassport } from "./normalizers";
 
 const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 
@@ -54,6 +56,7 @@ export interface CreateBookingInput {
   reviewedById?: string;
   duplicateStatus?: string;
   duplicateMatches?: unknown[];
+  reusedPreviousProfile?: boolean;
 }
 
 export class RegistrationError extends Error {
@@ -210,6 +213,63 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     if (markVerified && (paymentMethod === "paystack" || amountPaidInput <= 0))
       throw new RegistrationError("Only explicitly recorded offline payments can be verified during registration", 400);
 
+    // Soft-flag repeat passport registrations with ordinal count (2nd, 3rd, 5th...) without rejecting
+    const normalizedPassport = normalizePassport(input.passportNumber);
+    let repeatMeta: Record<string, unknown> | undefined;
+    let resolvedDuplicateStatus = input.duplicateStatus;
+    let resolvedDuplicateMatches = input.duplicateMatches;
+    if (normalizedPassport && normalizedPassport.length >= 5) {
+      const priorBookings = await tx
+        .select({
+          id: bookingsTable.id,
+          reference: bookingsTable.reference,
+          fullName: bookingsTable.fullName,
+        })
+        .from(bookingsTable)
+        .where(
+          and(
+            ne(bookingsTable.status, "cancelled"),
+            sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalizedPassport}`,
+          ),
+        )
+        .orderBy(desc(bookingsTable.createdAt))
+        .limit(50);
+
+      if (priorBookings.length > 0) {
+        const registrationNumber = priorBookings.length + 1;
+        const registrationOrdinal = `${formatOrdinal(registrationNumber)} Registration`;
+        repeatMeta = {
+          repeatRegistration: true,
+          registrationNumber,
+          registrationOrdinal,
+          previousRegistrationCount: priorBookings.length,
+          previousBookingRefs: priorBookings.slice(0, 5).map((b) => b.reference).filter(Boolean),
+          reusedPreviousProfile: input.reusedPreviousProfile === true,
+        };
+        if (!resolvedDuplicateStatus || resolvedDuplicateStatus === "no_duplicate_detected") {
+          resolvedDuplicateStatus = "duplicate_confirmed";
+        }
+        if (!resolvedDuplicateMatches || (Array.isArray(resolvedDuplicateMatches) && resolvedDuplicateMatches.length === 0)) {
+          resolvedDuplicateMatches = priorBookings.slice(0, 5).map((b) => ({
+            source: "booking",
+            id: b.id,
+            reason: `repeat_passport (${registrationOrdinal})`,
+            fullName: b.fullName,
+          }));
+        }
+      }
+    }
+
+    const mergedCustomData =
+      checkoutKey || input.requestWalletApproval || repeatMeta
+        ? {
+            ...(checkoutKey || input.requestWalletApproval
+              ? { registrationFingerprint: fingerprint, walletRequested: input.requestWalletApproval === true }
+              : {}),
+            ...(repeatMeta || {}),
+          }
+        : undefined;
+
     [booking] = await tx.insert(bookingsTable).values({
       id: randomUUID(),
       reference,
@@ -219,9 +279,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       agentId: nullify(input.agentId) as string | undefined,
       registeredByStaffId: input.registeredByStaffId || undefined,
       checkoutKey,
-      customData: checkoutKey || input.requestWalletApproval
-        ? { registrationFingerprint: fingerprint, walletRequested: input.requestWalletApproval === true }
-        : undefined,
+      customData: mergedCustomData,
       status: markVerified && amountPaidInput >= price ? "confirmed" : "pending",
       totalPrice: String(price),
       amountPaid: markVerified ? String(amountPaidInput) : "0",
@@ -275,8 +333,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       reviewStatus: input.aiSessionId ? "approved" : undefined,
       reviewedById: input.reviewedById,
       reviewedAt: input.aiSessionId ? new Date() : undefined,
-      duplicateStatus: input.duplicateStatus,
-      duplicateMatches: input.duplicateMatches,
+      duplicateStatus: resolvedDuplicateStatus,
+      duplicateMatches: resolvedDuplicateMatches,
     }).returning();
 
     await tx.update(packagesTable)

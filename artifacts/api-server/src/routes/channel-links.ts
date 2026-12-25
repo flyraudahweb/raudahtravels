@@ -23,17 +23,25 @@ interface PublicChannelRegistrationInfo {
   whatsappEnabled: boolean;
   whatsappProvider: "twilio" | "meta" | null;
   whatsappNumber: string;
+  whatsappSandbox: boolean;
+  whatsappStartText: string;
   whatsappUrl: string | null;
   telegramEnabled: boolean;
   telegramBotUsername: string;
   telegramUrl: string | null;
 }
 
+const TWILIO_SANDBOX_NUMBER = "14155238886";
+const TWILIO_SANDBOX_JOIN_TEXT =
+  (process.env.TWILIO_WHATSAPP_SANDBOX_JOIN || "Join total-lead").trim() || "Join total-lead";
+
 const DISABLED_CHANNELS: PublicChannelRegistrationInfo = {
   enabled: false,
   whatsappEnabled: false,
   whatsappProvider: null,
   whatsappNumber: "",
+  whatsappSandbox: false,
+  whatsappStartText: "Hi",
   whatsappUrl: null,
   telegramEnabled: false,
   telegramBotUsername: "",
@@ -50,14 +58,20 @@ async function buildPublicChannelInfo(): Promise<PublicChannelRegistrationInfo> 
     const telegramEnabled = Boolean(
       config.enabled && config.telegramBotToken && config.telegramWebhookSecret && telegramBotUsername,
     );
+    const whatsappSandbox = Boolean(
+      whatsappEnabled && whatsappProvider === "twilio" && whatsappNumber === TWILIO_SANDBOX_NUMBER,
+    );
+    const whatsappStartText = whatsappSandbox ? TWILIO_SANDBOX_JOIN_TEXT : "Hi";
 
     return {
       enabled: config.enabled,
       whatsappEnabled,
       whatsappProvider,
       whatsappNumber,
+      whatsappSandbox,
+      whatsappStartText,
       whatsappUrl: whatsappEnabled
-        ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent("Hi")}`
+        ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(whatsappStartText)}`
         : null,
       telegramEnabled,
       telegramBotUsername,

@@ -223,11 +223,33 @@ export async function createChannelPaystackPaymentLink(
         metadata: {
           type: "package_booking",
           paymentMode: "full",
+          merchantName: "Raudah Travels & Tours",
           bookingId: booking.id,
           userId: booking.userId,
           packagePaymentId: draftPayment.id,
           bookingReference: booking.reference,
           pilgrimName: booking.fullName || undefined,
+          custom_fields: [
+            {
+              display_name: "Merchant",
+              variable_name: "merchant_name",
+              value: "Raudah Travels & Tours",
+            },
+            {
+              display_name: "Booking Reference",
+              variable_name: "booking_reference",
+              value: booking.reference || booking.id,
+            },
+            ...(booking.fullName
+              ? [
+                  {
+                    display_name: "Pilgrim",
+                    variable_name: "pilgrim_name",
+                    value: booking.fullName,
+                  },
+                ]
+              : []),
+          ],
         },
       }),
     });

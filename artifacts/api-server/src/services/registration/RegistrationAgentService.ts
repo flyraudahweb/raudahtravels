@@ -2833,6 +2833,7 @@ async function handleStaffPaystackAction(
       reply: {
         text: [
           "💳 Paystack Payment Link Ready!",
+          "• Merchant: Raudah Travels & Tours (Official)",
           `• Booking Ref: ${refLabel}`,
           `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
           ...(packageName ? [`• Package: ${packageName}`] : []),

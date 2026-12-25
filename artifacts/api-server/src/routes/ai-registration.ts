@@ -17,7 +17,7 @@ import {
 import { eq, and, desc, ilike, sql, or, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
-import { detectDuplicate } from "../services/registration/DuplicateDetectionService";
+import { detectDuplicate, lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { extractPassport } from "../services/passport/PassportExtractionService";
 import { getFromR2 } from "../lib/r2";
 import {
@@ -1552,6 +1552,14 @@ router.get(
       agentDisplayName(resolvedAgent) ??
       fallbackSnapAgentName;
 
+    const lookupPassport =
+      (typeof rev.passportNumber === "string" && rev.passportNumber.trim()) ||
+      (typeof snap.passportNumber === "string" && snap.passportNumber.trim()) ||
+      null;
+    const passportHistory = lookupPassport
+      ? await lookupPassportRegistrationHistory(lookupPassport).catch(() => null)
+      : null;
+
     await db.insert(aiRegistrationAuditTable).values({
       id: randomUUID(),
       submissionId: submission.id,
@@ -1582,6 +1590,7 @@ router.get(
       walletApproval,
       canCurrentStaffRequestWallet,
       passportImageUrl: passportSignedUrl,
+      passportHistory,
       audit: [...new Map([...audit, ...sessionAudit].map((entry) => [entry.id, entry])).values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
     });
   },

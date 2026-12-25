@@ -11,6 +11,8 @@ const MOBILE_POSTER_SRC = "/videos/raudah-whatsapp-launch-mobile-poster.jpg";
 interface PublicChannelLinks {
   enabled?: boolean;
   whatsappEnabled?: boolean;
+  whatsappSandbox?: boolean;
+  whatsappStartText?: string;
   whatsappUrl?: string | null;
   telegramEnabled?: boolean;
   telegramUrl?: string | null;
@@ -61,6 +63,8 @@ export default function WhatsAppLaunchSection() {
   };
 
   const whatsappUrl = channels?.whatsappEnabled ? channels.whatsappUrl : null;
+  const whatsappSandbox = Boolean(channels?.whatsappSandbox);
+  const whatsappStartText = channels?.whatsappStartText || "Join total-lead";
   const telegramUrl = channels?.telegramEnabled ? channels.telegramUrl : null;
 
   return (
@@ -159,6 +163,16 @@ export default function WhatsAppLaunchSection() {
             </a>
           )}
         </div>
+
+        {whatsappUrl && whatsappSandbox && (
+          <p className="mt-3 text-center text-xs text-slate-500">
+            First time on WhatsApp? Tap Send on{" "}
+            <span className="font-mono font-semibold text-slate-700">
+              {whatsappStartText}
+            </span>
+            , then reply <span className="font-semibold text-slate-700">Hi</span> to begin.
+          </p>
+        )}
       </div>
     </section>
   );

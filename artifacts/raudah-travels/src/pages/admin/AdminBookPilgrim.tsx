@@ -408,7 +408,128 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
   const [batchResults, setBatchResults] = useState<{ name: string; success: boolean; reference?: string; bookingId?: string; error?: string }[]>([]);
   const deskActive = useRef(false);
   const [pendingPayments, setPendingPayments] = useState<Record<string, { reference: string; url?: string }>>({});
+  const [passportHistory, setPassportHistory] = useState<{
+    found: boolean;
+    normalizedPassport: string | null;
+    previousCount: number;
+    nextRegistrationNumber: number;
+    ordinalLabel: string;
+    latestRecord: {
+      bookingId: string;
+      reference: string | null;
+      fullName: string | null;
+      firstName: string | null;
+      lastName: string | null;
+      civility: string | null;
+      gender: string | null;
+      dateOfBirth: string | null;
+      placeOfBirth: string | null;
+      nationality: string | null;
+      ethnicGroup: string | null;
+      maritalStatus: string | null;
+      levelOfStudy: string | null;
+      phone: string | null;
+      email: string | null;
+      country: string | null;
+      city: string | null;
+      address: string | null;
+      passportNumber: string | null;
+      passportIssueDate: string | null;
+      passportExpiry: string | null;
+      passportIssuingAuthority: string | null;
+      passportCopyUrl: string | null;
+      profilePhotoUrl: string | null;
+      packageName: string | null;
+      packageType: string | null;
+      status: string;
+      createdAt: string;
+    } | null;
+    history: Array<{
+      bookingId: string;
+      reference: string | null;
+      fullName: string | null;
+      packageName: string | null;
+      status: string;
+      createdAt: string;
+    }>;
+  } | null>(null);
+  const [passportHistoryLoading, setPassportHistoryLoading] = useState(false);
+  const [passportDuplicateChoice, setPassportDuplicateChoice] = useState<"pending" | "reused" | "new">("pending");
   const { isOnline, wasOffline } = useOnlineStatus();
+
+  // Soft duplicate passport detection — never blocks registration; shows previous record sneak peek + ordinal count (2nd, 3rd, 5th...)
+  useEffect(() => {
+    const cleaned = pilgrim.passportNumber.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    if (cleaned.length < 5) {
+      setPassportHistory(null);
+      setPassportDuplicateChoice("pending");
+      setPassportHistoryLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPassportHistoryLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/admin/passports/history?passport=${encodeURIComponent(cleaned)}`, {
+          credentials: "include",
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled) return;
+        setPassportHistory(data?.found ? data : null);
+        setPassportDuplicateChoice("pending");
+      } catch {
+        // Non-blocking lookup — never interrupt registration
+      } finally {
+        if (!cancelled) setPassportHistoryLoading(false);
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [pilgrim.passportNumber]);
+
+  const applyPreviousPilgrimRecord = () => {
+    const rec = passportHistory?.latestRecord;
+    if (!rec) return;
+    const rawPhone = rec.phone || "";
+    const matchedCode = PHONE_CODES.find((pc) => rawPhone.startsWith(pc.code));
+    if (matchedCode) setPhoneCode(matchedCode.code);
+    const localPhone = matchedCode ? rawPhone.slice(matchedCode.code.length).trim() : rawPhone.replace(/^\+234/, "").trim();
+    const parts = (rec.fullName || "").trim().split(/\s+/);
+    const fallbackFirst = rec.firstName || parts[0] || "";
+    const fallbackLast = rec.lastName || parts.slice(1).join(" ") || "";
+    if (rec.dateOfBirth) setPilgrimType(detectPilgrimType(rec.dateOfBirth));
+    setPilgrim((prev) => ({
+      ...prev,
+      civility: rec.civility || prev.civility,
+      firstName: fallbackFirst || prev.firstName,
+      lastName: fallbackLast || prev.lastName,
+      gender: rec.gender || prev.gender,
+      dateOfBirth: rec.dateOfBirth || prev.dateOfBirth,
+      placeOfBirth: rec.placeOfBirth || prev.placeOfBirth,
+      nationality: rec.nationality || prev.nationality,
+      ethnicGroup: rec.ethnicGroup || prev.ethnicGroup,
+      maritalStatus: rec.maritalStatus || prev.maritalStatus,
+      levelOfStudy: rec.levelOfStudy || prev.levelOfStudy,
+      phone: localPhone || prev.phone,
+      email: rec.email || prev.email,
+      country: rec.country || prev.country,
+      city: rec.city || prev.city,
+      address: rec.address || prev.address,
+      passportIssueDate: rec.passportIssueDate || prev.passportIssueDate,
+      passportExpiry: rec.passportExpiry || prev.passportExpiry,
+      passportIssuingAuthority: rec.passportIssuingAuthority || prev.passportIssuingAuthority,
+      passportCopyUrl: prev.passportCopyUrl || rec.passportCopyUrl || "",
+      profilePhotoUrl: prev.profilePhotoUrl || rec.profilePhotoUrl || "",
+    }));
+    setPassportDuplicateChoice("reused");
+    toast({
+      title: `Loaded previous pilgrim info (${passportHistory.ordinalLabel})`,
+      description: "Details pre-filled from the last booking. Review or edit anything before saving.",
+    });
+  };
 
   // Restore draft on mount
   useEffect(() => {
@@ -717,6 +838,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
       departureCity: registrationDepartureCity(selectedPkg?.packageDates, packageDateId, travel.departureCity),
       ...onlineRegistration,
       requestWalletApproval: approvalRequested,
+      reusedPreviousProfile: passportDuplicateChoice === "reused",
       registrationId: registrationId.current ||= crypto.randomUUID(),
       totalPrice: singleTotalPrice,
       pilgrimType,
@@ -1526,9 +1648,119 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {show("passportNumber") && (
                 <div className="md:col-span-2">
-                  <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">{lbl("passportNumber", "Passport Number")}</Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">{lbl("passportNumber", "Passport Number")}</Label>
+                    {passportHistoryLoading && (
+                      <span className="text-[11px] text-[#64748B] font-medium">Checking previous records…</span>
+                    )}
+                    {!passportHistoryLoading && passportHistory?.found && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+                        ⚑ Flagged · {passportHistory.ordinalLabel}
+                      </span>
+                    )}
+                  </div>
                   <Input value={pilgrim.passportNumber} onChange={setInput("passportNumber")}
                     placeholder="e.g. A12345678" className={`mt-1 rounded-xl font-mono ${aiClass("passportNumber")}`} />
+
+                  {passportHistory?.found && passportHistory.latestRecord && (
+                    <div
+                      role="status"
+                      className="mt-3 rounded-2xl border-2 border-amber-300 bg-gradient-to-br from-amber-50 via-white to-indigo-50/40 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-black text-white uppercase tracking-wide">
+                              {passportHistory.ordinalLabel}
+                            </span>
+                            <span className="text-xs font-black text-amber-950">
+                              Returning Pilgrim Detected ({passportHistory.previousCount} prior {passportHistory.previousCount === 1 ? "booking" : "bookings"})
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1">
+                            This passport is already on file. You can proceed normally — this booking will be flagged as their{" "}
+                            <strong className="text-amber-900">{passportHistory.ordinalLabel}</strong>.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Previous record sneak peek */}
+                      <div className="rounded-xl border border-amber-200/80 bg-white p-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Previous Name</span>
+                          <span className="font-bold text-slate-900">{passportHistory.latestRecord.fullName || "—"}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Phone</span>
+                          <span className="font-semibold text-slate-800">{passportHistory.latestRecord.phone || "—"}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">DOB / Sex</span>
+                          <span className="font-semibold text-slate-800 capitalize">
+                            {passportHistory.latestRecord.dateOfBirth || "—"}
+                            {passportHistory.latestRecord.gender ? ` · ${passportHistory.latestRecord.gender}` : ""}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">Last Booking</span>
+                          <span className="font-mono font-bold text-[#2D3199]">
+                            {passportHistory.latestRecord.reference || "—"}
+                          </span>
+                          {passportHistory.latestRecord.packageName && (
+                            <span className="block text-[10px] text-slate-500 truncate">{passportHistory.latestRecord.packageName}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {passportDuplicateChoice === "reused" ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
+                          <span className="font-bold">
+                            ✓ Using previous pilgrim details · Flagged as {passportHistory.ordinalLabel}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPassportDuplicateChoice("new")}
+                            className="font-bold underline text-emerald-800 hover:text-emerald-950"
+                          >
+                            Switch to manual entry
+                          </button>
+                        </div>
+                      ) : passportDuplicateChoice === "new" ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs text-indigo-900">
+                          <span className="font-bold">
+                            Continuing with new details · Flagged as {passportHistory.ordinalLabel}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={applyPreviousPilgrimRecord}
+                            className="font-bold underline text-[#2D3199]"
+                          >
+                            Use previous info instead
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={applyPreviousPilgrimRecord}
+                            className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold h-9 px-3.5"
+                          >
+                            Use Previous Pilgrim Info
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setPassportDuplicateChoice("new")}
+                            className="rounded-xl border-amber-300 bg-white hover:bg-amber-50 text-amber-950 text-xs font-bold h-9 px-3.5"
+                          >
+                            Continue With New Details
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               {show("passportIssueDate") && (
@@ -1958,7 +2190,14 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                 <p className="text-xs font-bold text-[#64748B] uppercase tracking-wider mb-2">Booking Summary</p>
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="font-black text-[#0F172A]">{selectedPkg.name}</p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-black text-[#0F172A]">{selectedPkg.name}</p>
+                      {passportHistory?.found && (
+                        <span className="inline-flex items-center rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+                          ⚑ {passportHistory.ordinalLabel}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-sm text-[#64748B]">
                       {pilgrim.firstName} {pilgrim.lastName}
                       {pilgrim.passportNumber && ` · ${pilgrim.passportNumber}`}

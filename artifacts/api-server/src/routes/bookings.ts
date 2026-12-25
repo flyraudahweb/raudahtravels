@@ -75,9 +75,15 @@ function moneyKobo(value: unknown, fallback = 0) {
 const getProfileByClerkId = activeBookingProfile;
 
 function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user?: any, packageDate?: any) {
+  const cd = (b.customData && typeof b.customData === "object" ? b.customData : null) as Record<string, unknown> | null;
+  const registrationNumber = typeof cd?.registrationNumber === "number" ? cd.registrationNumber : null;
+  const registrationOrdinal = typeof cd?.registrationOrdinal === "string" ? cd.registrationOrdinal : null;
   return {
     id: b.id,
     reference: b.reference,
+    registrationNumber,
+    registrationOrdinal,
+    repeatRegistration: Boolean(cd?.repeatRegistration || (registrationNumber && registrationNumber >= 2)),
     userId: b.userId,
     packageId: b.packageId,
     packageDateId: b.packageDateId,

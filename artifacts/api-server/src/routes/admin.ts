@@ -8,6 +8,7 @@ import { db } from "@workspace/db";
 import { sendEmail, sendAgentApprovalEmail, sendStaffWelcomeEmail } from "../utils/email.js";
 import { createNotification } from "../utils/notify.js";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
+import { lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { CONFIG_KEY, getRegistrationConfig, registrationConfigSchema, secretFields, encryptSetting, redactConfig } from "../services/registration/config";
 import { OTA_WALLET_FUNDING_KEY } from "../services/ota/walletFunding";
@@ -2749,6 +2750,37 @@ router.post("/admin/chat/messages", async (req, res) => {
   return res.status(201).json(message);
 });
 
+// ── Soft Duplicate Passport History Lookup (Non-blocking Sneak Peek) ─────────
+
+router.get("/admin/passports/history", async (req, res) => {
+  const actor = (req as any).adminProfile as typeof profilesTable.$inferSelect;
+  const allowed =
+    actor.role === "admin" ||
+    actor.role === "super_admin" ||
+    (await Promise.all([
+      hasStaffGrant(actor, "register_pilgrim"),
+      hasStaffGrant(actor, "bookings"),
+      hasStaffGrant(actor, "passports"),
+      hasStaffGrant(actor, "ai_registrations"),
+    ])).some(Boolean);
+  if (!allowed) return res.status(403).json({ error: "Permission required to check passport history." });
+
+  const passport = typeof req.query.passport === "string" ? req.query.passport.trim() : "";
+  if (!passport || passport.length > 40) {
+    return res.json({
+      found: false,
+      normalizedPassport: null,
+      previousCount: 0,
+      nextRegistrationNumber: 1,
+      ordinalLabel: "1st Registration",
+      latestRecord: null,
+      history: [],
+    });
+  }
+  const history = await lookupPassportRegistrationHistory(passport);
+  return res.json(history);
+});
+
 // ── Admin Direct Booking ──────────────────────────────────────────────────────
 
 router.post("/admin/book-pilgrim", async (req, res) => {
@@ -2827,6 +2859,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
       mahramName, mahramRelationship, mahramPassport,
       pilgrimType, parentBookingId, batchId,
       customCommission, commissionReason: req.body.commissionReason, registrationId, requestWalletApproval: requestWalletApproval === true,
+      reusedPreviousProfile: req.body.reusedPreviousProfile === true,
       registeredByStaffId: actor.id,
     });
     booking = result.booking;

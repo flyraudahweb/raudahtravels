@@ -146,6 +146,29 @@ interface AiSubmissionDetail {
   walletApproval?: WalletApprovalSummary | null;
   canCurrentStaffRequestWallet?: boolean;
   passportImageUrl: string | null;
+  passportHistory?: {
+    found: boolean;
+    previousCount: number;
+    nextRegistrationNumber: number;
+    ordinalLabel: string;
+    latestRecord: {
+      bookingId: string;
+      reference: string | null;
+      fullName: string | null;
+      firstName: string | null;
+      lastName: string | null;
+      gender: string | null;
+      dateOfBirth: string | null;
+      nationality: string | null;
+      phone: string | null;
+      email: string | null;
+      passportNumber: string | null;
+      passportExpiry: string | null;
+      packageName: string | null;
+      status: string;
+      createdAt: string;
+    } | null;
+  } | null;
   audit: Array<{ id: string; event: string; actor: string; metadata?: any; createdAt: string }>;
 }
 
@@ -2291,7 +2314,87 @@ export default function AdminAiRegistrations() {
             })()
           ) : (
             <div className="space-y-4 mt-2">
-              {detail.submission.duplicateStatus && detail.submission.duplicateStatus !== "no_duplicate_detected" && (
+              {detail.passportHistory?.found && detail.passportHistory.latestRecord ? (
+                <div className="rounded-xl border-2 border-amber-300 bg-gradient-to-br from-amber-50 via-white to-indigo-50/40 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-black text-white uppercase">
+                        ⚑ {detail.passportHistory.ordinalLabel}
+                      </span>
+                      <span className="text-xs font-black text-amber-950">
+                        Returning Pilgrim · Previous Record Sneak Peek ({detail.passportHistory.previousCount} prior)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg bg-white border border-amber-200/80 p-2.5 text-xs">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Name</span>
+                      <span className="font-bold text-slate-900">{detail.passportHistory.latestRecord.fullName || "—"}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Phone</span>
+                      <span className="font-semibold text-slate-800">{detail.passportHistory.latestRecord.phone || "—"}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">DOB / Sex</span>
+                      <span className="font-semibold text-slate-800 capitalize">
+                        {detail.passportHistory.latestRecord.dateOfBirth || "—"}
+                        {detail.passportHistory.latestRecord.gender ? ` · ${detail.passportHistory.latestRecord.gender}` : ""}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Last Booking</span>
+                      <span className="font-mono font-bold text-[#2D3199]">{detail.passportHistory.latestRecord.reference || "—"}</span>
+                      {detail.passportHistory.latestRecord.packageName && (
+                        <span className="block text-[10px] text-slate-500 truncate">{detail.passportHistory.latestRecord.packageName}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold h-8"
+                      onClick={() => {
+                        const r = detail.passportHistory?.latestRecord;
+                        if (!r) return;
+                        setEditedFields((prev) => ({
+                          ...prev,
+                          fullName: r.fullName || prev.fullName,
+                          phone: r.phone || prev.phone,
+                          email: r.email || prev.email,
+                          dateOfBirth: r.dateOfBirth || prev.dateOfBirth,
+                          gender: r.gender || prev.gender,
+                          nationality: r.nationality || prev.nationality,
+                          passportExpiry: r.passportExpiry || prev.passportExpiry,
+                        }));
+                        setDuplicateOverrideReason(
+                          `Returning pilgrim (${detail.passportHistory?.ordinalLabel}) — reused previous pilgrim info`,
+                        );
+                        toast({
+                          title: `Previous info loaded (${detail.passportHistory?.ordinalLabel})`,
+                          description: "You can now approve and flag this as a repeat registration.",
+                        });
+                      }}
+                    >
+                      Use Previous Pilgrim Info
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="rounded-xl border-amber-300 bg-white hover:bg-amber-50 text-amber-950 text-xs font-bold h-8"
+                      onClick={() => {
+                        setDuplicateOverrideReason(
+                          `Returning pilgrim (${detail.passportHistory?.ordinalLabel}) — continuing with new details`,
+                        );
+                      }}
+                    >
+                      Continue as {detail.passportHistory.ordinalLabel}
+                    </Button>
+                  </div>
+                </div>
+              ) : detail.submission.duplicateStatus && detail.submission.duplicateStatus !== "no_duplicate_detected" ? (
                 <div className="flex items-start gap-2 bg-red-50 border border-red-200 rounded-xl p-3">
                   <ShieldAlert className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
                   <div className="text-xs text-red-700">
@@ -2301,7 +2404,7 @@ export default function AdminAiRegistrations() {
                     ))}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Passport Image + Auto-Crop Confirmation */}
               {detail.submission.autoApproveFallbackReason && (

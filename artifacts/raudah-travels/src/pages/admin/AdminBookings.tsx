@@ -448,6 +448,14 @@ export default function AdminBookings() {
                       <div className="flex items-center gap-2 flex-wrap mb-1">
                         <p className="font-bold text-[#0F172A]">{b.user?.fullName || "Pilgrim"}</p>
                         <StatusBadge status={b.status} />
+                        {((b as any).registrationOrdinal || Number((b as any).registrationNumber) >= 2) && (
+                          <span
+                            title="Returning pilgrim — repeat passport registration"
+                            className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200"
+                          >
+                            ⚑ {(b as any).registrationOrdinal || `${(b as any).registrationNumber}x Reg`}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[#64748B] text-sm truncate mb-1">{b.package?.name || "—"}</p>
                       <div className="flex items-center gap-4 text-xs text-[#94A3B8]">
