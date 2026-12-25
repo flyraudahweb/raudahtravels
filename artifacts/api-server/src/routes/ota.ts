@@ -2509,6 +2509,9 @@ router.post("/ota/admin/reservations/:id/send-documents", endpoint(async (req, r
   });
   if (!sent) throw new OtaError("The email service could not confirm delivery. Check the delivery record before retrying.", 502);
   await db.transaction(async (tx) => {
+    // Match the claim's booking -> desk lock order. The audit insert needs a
+    // booking key-share lock, which can otherwise deadlock with a second claim.
+    await tx.select({ id: bookings.id }).from(bookings).where(eq(bookings.id, row.id)).for("key share");
     await tx.update(desk).set({ documentSentAt: new Date() }).where(and(eq(desk.bookingId, row.id), eq(desk.documentAttemptAt, attempt)));
     await tx.insert(otaEventsTable).values({ id: randomUUID(), bookingId: row.id, actor: profile.id, action: "desk_document_link_sent" });
   });
