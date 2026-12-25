@@ -36,6 +36,8 @@ export function bookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>,
   const required = dates.length > 0;
   return {
     available, required,
+    unavailableCities: [...new Set(dates.filter(d => d.outboundRoute && validDay(d.outbound)).map(flightOrigin))]
+      .filter(city => !available.some(d => flightOrigin(d) === city)),
     valid: (id?: string) => id ? available.some(date => date.id === id) : !required,
   };
 }

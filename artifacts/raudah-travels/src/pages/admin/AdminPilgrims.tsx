@@ -1376,9 +1376,9 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             )}
 
             {/* Date selection for selected package */}
-            {selectedNewPkg && upgradeSchedule.required && (
+            {selectedNewPkg && (upgradeSchedule.required || selectedNewDate) && (
               <div className="mt-4 rounded-2xl border border-[#E2E8F0] bg-[#F8F9FF] p-4">
-                <FlightSchedulePicker key={selectedNewPkg} dates={upgradeSchedule.available} value={selectedNewDate}
+                <FlightSchedulePicker key={selectedNewPkg} dates={upgradeSchedule.available} unavailableCities={upgradeSchedule.unavailableCities} value={selectedNewDate}
                   onChange={setSelectedNewDate} optional />
                 {!selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
               </div>

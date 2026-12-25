@@ -11,7 +11,7 @@ import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 
 interface Channel { id: string; name: string; slug: string; description?: string; isDefault: boolean; createdAt: string; }
-interface StaffMember { id: string; fullName: string; email: string; role: string; avatarUrl?: string; }
+interface StaffMember { id: string; fullName: string; role: string; avatarUrl?: string; }
 interface Message { id: string; senderId: string; receiverId?: string; channelId?: string; content: string; createdAt: string; sender?: { id: string; fullName: string; avatarUrl?: string; role: string }; }
 
 const CHANNEL_SUGGESTIONS = [
@@ -57,7 +57,7 @@ export default function AdminTeamChat() {
 
   const { data: staffData } = useQuery({
     queryKey: ["admin-staff-chat"],
-    queryFn: () => api("/admin/staff"),
+    queryFn: () => api("/admin/staff-list"),
   });
   const staff: StaffMember[] = (staffData?.staff || []).filter((s: StaffMember) => s.id !== myProfileId);
 

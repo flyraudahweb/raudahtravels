@@ -998,6 +998,19 @@ router.get("/admin/passports/stats", async (req, res) => {
   return res.json({ total, hasDocs, missing: total - hasDocs, critical: Number(row.critical), expired: Number(row.expired) });
 });
 
+router.get("/admin/passports/filters", async (_req, res) => {
+  const [staff, agents] = await Promise.all([
+    db.select({ id: profilesTable.id, fullName: profilesTable.fullName })
+      .from(profilesTable).where(inArray(profilesTable.role, ["staff", "admin", "super_admin"]))
+      .orderBy(profilesTable.fullName),
+    db.select({ id: agentsTable.id,
+      businessName: sql<string>`coalesce(nullif(${agentsTable.businessName}, ''), ${profilesTable.fullName}, 'Unnamed')`,
+    }).from(agentsTable).leftJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
+      .orderBy(agentsTable.businessName),
+  ]);
+  return res.json({ staff, agents });
+});
+
 router.get("/admin/passports", async (req, res) => {
   const {
     search, filterType, filterExpiry, filterDocs, filterSource,
@@ -1298,7 +1311,7 @@ router.get("/admin/packages/:id/pilgrims", requireStaffGrant("packages"), async 
 
 // ── Staff ─────────────────────────────────────────────────────────────────────
 
-router.get("/admin/staff", requireStaffGrant("staff_management", "passports"), async (req, res) => {
+router.get("/admin/staff", requireStaffGrant("staff_management"), async (req, res) => {
   const staff = await db.query.profilesTable.findMany({
     where: or(
       eq(profilesTable.role, "staff"),
@@ -2531,19 +2544,32 @@ router.post("/admin/visa", async (req, res) => {
 });
 
 router.post("/admin/visa/bulk-approve", async (req, res) => {
-  const { ids } = req.body as { ids: string[] };
-  if (!ids?.length) return res.status(400).json({ error: "No IDs provided" });
-  await db.update(visaApplicationsTable)
-    .set({ status: "approved", processedAt: new Date(), updatedAt: new Date() })
-    .where(inArray(visaApplicationsTable.id, ids));
-  return res.json({ success: true, count: ids.length });
+  const ids: unknown = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 9999 ||
+      ids.some(id => typeof id !== "string" || !id.trim()))
+    return res.status(400).json({ error: "Select valid visa applications." });
+  const uniqueIds = [...new Set<string>(ids)];
+  const approved = await db.update(visaApplicationsTable)
+    .set({ status: "approved", processedAt: new Date(), updatedAt: new Date(),
+      processedBy: (req as any).adminProfile.id })
+    .where(and(
+      inArray(visaApplicationsTable.id, uniqueIds),
+      inArray(visaApplicationsTable.status, ["pending", "submitted", "processing"]),
+      inArray(visaApplicationsTable.bookingId, db.select({ id: bookingsTable.id })
+        .from(bookingsTable).where(and(eq(bookingsTable.isArchived, false),
+          inArray(bookingsTable.status, ["pending", "confirmed"])))),
+    )).returning({ id: visaApplicationsTable.id });
+  return res.json({ success: true, count: approved.length, skipped: uniqueIds.length - approved.length });
 });
 
 router.put("/admin/visa/:id", async (req, res) => {
   const { status, visaNumber, visaExpiry, rejectionReason, notes, processedBy, visaDocumentUrl, ticketDocumentUrl } = req.body;
+  const version = req.body.updatedAt;
+  if (typeof version !== "string" || !Number.isFinite(Date.parse(version)))
+    return res.status(400).json({ error: "Refresh the application before saving." });
   const previous = await db.query.visaApplicationsTable.findFirst({
     where: eq(visaApplicationsTable.id, req.params.id),
-    columns: { visaDocumentUrl: true, ticketDocumentUrl: true },
+    columns: { visaDocumentUrl: true, ticketDocumentUrl: true, status: true },
   });
   if (!previous) return res.status(404).json({ error: "Not found" });
   const actor = (req as any).adminProfile;
@@ -2565,12 +2591,16 @@ router.put("/admin/visa/:id", async (req, res) => {
   if (status === "submitted") u.submittedAt = new Date();
   if (status === "approved" && !u.processedAt) u.processedAt = new Date();
 
+  // DB defaults may include microseconds. The dashboard receives millisecond precision.
+  u.updatedAt = new Date(Math.max(Date.now(), Date.parse(version) + 1));
   const [visa] = await db.update(visaApplicationsTable).set(u)
-    .where(eq(visaApplicationsTable.id, req.params.id)).returning();
-  if (!visa) return res.status(404).json({ error: "Not found" });
+    .where(and(eq(visaApplicationsTable.id, req.params.id),
+      sql`date_trunc('milliseconds', ${visaApplicationsTable.updatedAt}) = ${new Date(version).toISOString().slice(0, -1)}::timestamp`
+    )).returning();
+  if (!visa) return res.status(409).json({ error: "Another staff member changed this application. Reopen it to review their changes before saving." });
 
   // Notify the pilgrim when visa status changes to a terminal/notable state
-  if (u.status && visa.bookingId) {
+  if (u.status && u.status !== previous.status && visa.bookingId) {
     try {
       const booking = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, visa.bookingId) });
       if (booking?.userId) {
@@ -2827,7 +2857,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
 // ── Staff & Agents list for filter dropdowns ──────────────────────────────────
 
 router.get("/admin/staff-list", async (_req, res) => {
-  const staff = await db.select({ id: profilesTable.id, fullName: profilesTable.fullName, role: profilesTable.role })
+  const staff = await db.select({ id: profilesTable.id, fullName: profilesTable.fullName, role: profilesTable.role, avatarUrl: profilesTable.avatarUrl })
     .from(profilesTable)
     .where(inArray(profilesTable.role, ["admin", "super_admin", "staff"]))
     .orderBy(profilesTable.fullName);

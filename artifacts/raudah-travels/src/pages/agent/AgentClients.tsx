@@ -947,9 +947,9 @@ export default function AgentClients() {
                     </div>
                     );
                   })()}
-                  {schedule.required && (
+                  {(schedule.required || form.packageDateId) && (
                     <div className="mt-4 border-t pt-4">
-                      <FlightSchedulePicker key={form.packageId} dates={schedule.available} value={form.packageDateId} onChange={id => set("packageDateId", id)} />
+                      <FlightSchedulePicker key={form.packageId} optional={!schedule.required} dates={schedule.available} unavailableCities={schedule.unavailableCities} value={form.packageDateId} onChange={id => set("packageDateId", id)} />
                     </div>
                   )}
                 </div>
@@ -963,19 +963,21 @@ export default function AgentClients() {
                   <BatchPassportUpload
                     maxPilgrims={10}
                     formConfig={cfg}
-                    packageDates={schedule.available}
+                    packageDates={schedule.available} unavailableCities={schedule.unavailableCities}
+                    initialPilgrims={batchPilgrims}
                     defaultPackageDateId={form.packageDateId}
                     onBatchReady={(pilgrims) => {
                       setBatchPayments([]);
                       setBatchPilgrims(pilgrims.map(p => ({
                         ...p,
                         packageDateId: p.packageDateId || form.packageDateId || undefined,
-                        specialRequestAddonIds: [],
+                        specialRequestAddonIds: p.specialRequestAddonIds ?? [],
                       })));
                       setBatchActiveIndex(0);
                       setBatchStep("details");
                     }}
                     onCancel={() => {
+                      setBatchPilgrims([]);
                       setBatchMode(false);
                       setRegStep(1);
                     }}
@@ -1133,9 +1135,9 @@ export default function AgentClients() {
                                 compact
                               />
                             </div>
-                            {schedule.required && (
+                            {(schedule.required || ap.packageDateId) && (
                               <div className="col-span-2 min-w-0">
-                                <FlightSchedulePicker key={ap.id} dates={schedule.available} value={ap.packageDateId}
+                                <FlightSchedulePicker key={ap.id} optional={!schedule.required} dates={schedule.available} unavailableCities={schedule.unavailableCities} value={ap.packageDateId}
                                   onChange={id => updateAP({ packageDateId: id })} />
                               </div>
                             )}
@@ -1178,7 +1180,7 @@ export default function AgentClients() {
                                   toast({ title: "Check traveller " + (issue.index + 1), description: issue.message, variant: "destructive" });
                                   return;
                                 }
-                                if (schedule.required) {
+                                {
                                   const missingDate = batchPilgrims.find(p => !schedule.valid(p.packageDateId));
                                   if (missingDate) {
                                     const idx = batchPilgrims.indexOf(missingDate);
@@ -1256,7 +1258,9 @@ export default function AgentClients() {
                     )}
                     <Button type="button" disabled={isBatchSubmitting || !batchPaymentReady} onClick={async () => {
                       if (submittingRef.current || isBatchSubmitting || !batchPaymentReady) return;
-                      if (schedule.required && batchPilgrims.some(p => !schedule.valid(p.packageDateId || form.packageDateId))) {
+                      const invalidFlight = batchPilgrims.findIndex(p => !schedule.valid(p.packageDateId));
+                      if (!selectedPkg || invalidFlight >= 0) {
+                        setBatchActiveIndex(Math.max(0, invalidFlight));
                         setBatchStep("details");
                         toast({ title: "Select an available flight for each traveller", variant: "destructive" });
                         return;
@@ -1292,7 +1296,7 @@ export default function AgentClients() {
                           if (!checkoutIds.has(p.id)) checkoutIds.set(p.id, crypto.randomUUID());
                           const data = await registerMutation.mutateAsync({
                             packageId: form.packageId,
-                            packageDateId: p.packageDateId || form.packageDateId || undefined,
+                            packageDateId: p.packageDateId || undefined,
                             civility: p.civility,
                             firstName: p.firstName,
                             lastName: p.lastName,
@@ -1321,7 +1325,7 @@ export default function AgentClients() {
                             city: p.city || "",
                             address: p.address || "",
                             roomPreference: roomPreference(p.specialRequestAddonIds),
-                            departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId || form.packageDateId, p.departureCity),
+                            departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId, p.departureCity),
                             specialRequestAddonIds: p.specialRequestAddonIds || [],
                             ...(batchPayments[i] === "wallet" ? { paymentMethod: "wallet", expectedWalletAmount: agentPrice(
                               detType === "infant" ? childInfantPricing.infantPrice : detType === "child" ? childInfantPricing.childPrice : 0,

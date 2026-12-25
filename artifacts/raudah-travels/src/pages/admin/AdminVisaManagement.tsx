@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, FileText, Plane, Upload, ExternalLink, Loader2, CheckCircle } from "lucide-react";
 
@@ -15,6 +15,7 @@ interface VisaApp {
   ticketDocumentUrl?: string;
   pilgrimName?: string;
   passportNumber?: string;
+  updatedAt: string;
   createdAt: string;
   booking?: {
     id?: string;
@@ -27,6 +28,15 @@ interface VisaApp {
     idNumber?: number | null;
   };
   packageName?: string;
+}
+
+function eligible(visa: VisaApp) {
+  return ["pending", "submitted", "processing"].includes(visa.status);
+}
+
+async function readJson(response: Response) {
+  if (!response.ok) throw new Error("Unable to load visa data.");
+  return response.json();
 }
 
 interface VisaProvider {
@@ -76,32 +86,44 @@ export default function AdminVisaManagement() {
   const ticketFileRef = useRef<HTMLInputElement>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const { data: stats } = useQuery<Record<string, number>>({
+  const selectionRequest = useRef(0);
+  const [notice, setNotice] = useState("");
+  const [saveError, setSaveError] = useState("");
+  function clearSelection() {
+    selectionRequest.current++;
+    setSelectedMap(new Map());
+  }
+  useEffect(() => {
+    clearSelection();
+    setNotice("");
+    return () => { selectionRequest.current++; };
+  }, [statusFilter, search, debouncedSearch, packageFilter, tab]);
+
+  const { data: stats, isError: statsError, refetch: reloadStats } = useQuery<Record<string, number>>({
     queryKey: ["admin-visa-stats"],
-    queryFn: () => fetch("/api/admin/visa-stats", { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetch("/api/admin/visa-stats", { credentials: "include" }).then(readJson),
     refetchInterval: 30000,
   });
 
-  const { data, isLoading } = useQuery<{ visas: VisaApp[]; total: number; totalPages: number }>({
+  const { data, isLoading, isError, refetch } = useQuery<{ visas: VisaApp[]; total: number; totalPages: number }>({
     queryKey: ["admin-visa", statusFilter, debouncedSearch, packageFilter, page],
     queryFn: async () => {
       const p = new URLSearchParams({ limit: "100", page: String(page) });
       if (statusFilter !== "all") p.set("status", statusFilter);
       if (debouncedSearch) p.set("search", debouncedSearch);
       if (packageFilter !== "all") p.set("packageId", packageFilter);
-      return fetch(`/api/admin/visa?${p}`, { credentials: "include" }).then(r => r.json());
+      return fetch(`/api/admin/visa?${p}`, { credentials: "include" }).then(readJson);
     },
-    placeholderData: prev => prev,
   });
 
-  const { data: packagesData } = useQuery<{ packages: { id: string; name: string }[] }>({
+  const { data: packagesData, isError: packagesError, refetch: reloadPackages } = useQuery<{ packages: { id: string; name: string }[] }>({
     queryKey: ["packages-filter-list"],
-    queryFn: () => fetch("/api/packages?limit=100", { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetch("/api/packages?limit=100", { credentials: "include" }).then(readJson),
   });
 
-  const { data: providersData, refetch: refetchProviders } = useQuery<{ providers: VisaProvider[] }>({
+  const { data: providersData, isError: providersError, refetch: refetchProviders } = useQuery<{ providers: VisaProvider[] }>({
     queryKey: ["visa-providers"],
-    queryFn: () => fetch("/api/admin/visa-providers", { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetch("/api/admin/visa-providers", { credentials: "include" }).then(readJson),
   });
 
   const updateMutation = useMutation({
@@ -111,12 +133,13 @@ export default function AdminVisaManagement() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (!r.ok) throw new Error("Failed to update");
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "Failed to update");
       return r.json();
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin-visa"] });
       qc.invalidateQueries({ queryKey: ["admin-visa-stats"] });
+      clearSelection();
       setUpdatingVisa(null);
     },
   });
@@ -131,10 +154,12 @@ export default function AdminVisaManagement() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    onSuccess: () => {
+    onError: () => setNotice("Approval could not be confirmed. Refresh and check the applications."),
+    onSuccess: result => {
       qc.invalidateQueries({ queryKey: ["admin-visa"] });
       qc.invalidateQueries({ queryKey: ["admin-visa-stats"] });
-      setSelectedMap(new Map());
+      clearSelection();
+      setNotice(`Approved ${result.count}. Skipped ${result.skipped} ineligible or missing applications.`);
     },
   });
 
@@ -154,7 +179,7 @@ export default function AdminVisaManagement() {
 
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) =>
-      fetch(`/api/admin/visa-providers/${id}`, { method: "DELETE", credentials: "include" }).then(r => r.json()),
+      fetch(`/api/admin/visa-providers/${id}`, { method: "DELETE", credentials: "include" }).then(readJson),
     onSuccess: () => refetchProviders(),
   });
 
@@ -165,6 +190,7 @@ export default function AdminVisaManagement() {
   }
 
   function openUpdate(visa: VisaApp) {
+    setSaveError("");
     setUpdatingVisa(visa);
     setUpdateForm({
       status: visa.status,
@@ -181,6 +207,7 @@ export default function AdminVisaManagement() {
 
   async function handleSave() {
     if (!updatingVisa) return;
+    setSaveError("");
     setIsSaving(true);
     try {
       let vUrl = updateForm.visaDocumentUrl;
@@ -190,14 +217,19 @@ export default function AdminVisaManagement() {
         if (visaFile) fd.append("visa", visaFile);
         if (ticketFile) fd.append("ticket", ticketFile);
         const r = await fetch("/api/admin/upload", { method: "POST", credentials: "include", body: fd });
+        if (!r.ok) throw new Error("Upload failed. Check the documents and try again.");
         const d = await r.json();
+        if ((visaFile && !d.visaUrl) || (ticketFile && !d.ticketUrl)) throw new Error("Missing uploaded document. Please retry.");
         if (d.visaUrl) vUrl = d.visaUrl;
         if (d.ticketUrl) tUrl = d.ticketUrl;
       }
       await updateMutation.mutateAsync({
         id: updatingVisa.id,
-        body: { ...updateForm, visaDocumentUrl: vUrl, ticketDocumentUrl: tUrl },
+        body: { ...updateForm, updatedAt: updatingVisa.updatedAt, visaDocumentUrl: vUrl, ticketDocumentUrl: tUrl },
       });
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Could not save changes.");
+      qc.invalidateQueries({ queryKey: ["admin-visa"] });
     } finally {
       setIsSaving(false);
     }
@@ -207,12 +239,14 @@ export default function AdminVisaManagement() {
   const total = data?.total ?? 0;
   const totalPages = data?.totalPages ?? 1;
   const providers: VisaProvider[] = providersData?.providers ?? [];
-  const allPageSelected = visas.length > 0 && visas.every(v => selectedMap.has(v.id));
+  const selectable = visas.filter(eligible);
+  const allPageSelected = selectable.length > 0 && selectable.every(v => selectedMap.has(v.id));
 
   function togglePage(checked: boolean) {
+    selectionRequest.current++;
     setSelectedMap(m => {
       const n = new Map(m);
-      if (checked) visas.forEach(v => n.set(v.id, v));
+      if (checked) selectable.forEach(v => n.set(v.id, v));
       else visas.forEach(v => n.delete(v.id));
       return n;
     });
@@ -223,18 +257,24 @@ export default function AdminVisaManagement() {
     if (statusFilter !== "all") p.set("status", statusFilter);
     if (debouncedSearch) p.set("search", debouncedSearch);
     if (packageFilter !== "all") p.set("packageId", packageFilter);
-    const r = await fetch(`/api/admin/visa?${p}`, { credentials: "include" });
-    const d = await r.json();
-    setSelectedMap(m => {
-      const n = new Map(m);
-      (d.visas ?? []).forEach((v: VisaApp) => n.set(v.id, v));
-      return n;
-    });
+    const request = ++selectionRequest.current;
+    try {
+      const d = await readJson(await fetch(`/api/admin/visa?${p}`, { credentials: "include" }));
+      if (request !== selectionRequest.current) return;
+      const matches: VisaApp[] = d.visas.filter(eligible);
+      setSelectedMap(new Map(matches.map(v => [v.id, v])));
+      setNotice(`${matches.length} eligible applications selected.`);
+    } catch {
+      if (request === selectionRequest.current) setNotice("Selection failed. Please retry.");
+    }
   }
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-5">
 
+      {packagesError && <p role="alert">Could not load package filters. <button className="underline" onClick={() => reloadPackages()}>Retry</button></p>}
+      {statsError && <p role="alert">Could not load visa totals. <button className="underline" onClick={() => reloadStats()}>Retry</button></p>}
+      {notice && <p role="status">{notice}</p>}
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -271,7 +311,7 @@ export default function AdminVisaManagement() {
               <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{s.label}</span>
               <span className="text-lg">{s.emoji}</span>
             </div>
-            <p className="text-3xl font-black tabular-nums" style={{ color: s.accent }}>{stats?.[s.key] ?? 0}</p>
+            <p className="text-3xl font-black tabular-nums" style={{ color: s.accent }}>{statsError ? "–" : stats?.[s.key] ?? "–"}</p>
           </button>
         ))}
       </div>
@@ -306,12 +346,12 @@ export default function AdminVisaManagement() {
             {selectedMap.size > 0 && (
               <>
                 <button onClick={() => bulkApproveMutation.mutate([...selectedMap.keys()])}
-                  disabled={bulkApproveMutation.isPending}
+                  disabled={bulkApproveMutation.isPending || isError || search !== debouncedSearch}
                   className="px-4 py-2 text-sm font-bold bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-1.5">
                   <CheckCircle className="w-4 h-4" />
                   {bulkApproveMutation.isPending ? "Approving…" : `Bulk Approve (${selectedMap.size})`}
                 </button>
-                <button onClick={() => setSelectedMap(new Map())}
+                <button onClick={clearSelection}
                   className="px-3 py-2 text-sm text-gray-500 border rounded-lg hover:bg-gray-50">
                   Clear
                 </button>
@@ -322,9 +362,9 @@ export default function AdminVisaManagement() {
           {/* Select-all-matching */}
           {total > 50 && selectedMap.size > 0 && selectedMap.size < total && (
             <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-2.5 flex items-center gap-3 text-sm">
-              <span className="text-blue-700">{selectedMap.size} selected on this page.</span>
+              <span className="text-blue-700">{selectedMap.size} selected across pages.</span>
               <button onClick={selectAllMatching} className="font-bold text-blue-800 underline hover:no-underline">
-                Select all {total} matching records
+                Select all eligible matches
               </button>
             </div>
           )}
@@ -336,7 +376,7 @@ export default function AdminVisaManagement() {
                 <thead>
                   <tr className="border-b bg-gray-50 text-left">
                     <th className="w-10 px-4 py-3">
-                      <input type="checkbox" checked={allPageSelected} onChange={e => togglePage(e.target.checked)}
+                      <input type="checkbox" disabled={!selectable.length || isError || search !== debouncedSearch} checked={allPageSelected} onChange={e => togglePage(e.target.checked)}
                         className="w-4 h-4 rounded accent-[#2D3199]" />
                     </th>
                     <th className="px-4 py-3 text-xs font-black text-gray-500 uppercase tracking-wide">#</th>
@@ -354,6 +394,10 @@ export default function AdminVisaManagement() {
                     <tr><td colSpan={9} className="py-16 text-center">
                       <Loader2 className="w-6 h-6 animate-spin text-[#2D3199] mx-auto" />
                     </td></tr>
+                  ) : isError ? (
+                    <tr><td colSpan={9} className="py-16 text-center" role="alert">
+                      Applications could not load. <button className="underline" onClick={() => refetch()}>Retry</button>
+                    </td></tr>
                   ) : visas.length === 0 ? (
                     <tr><td colSpan={9} className="py-16 text-center text-gray-400 text-sm">
                       No visa applications found for the current filters.
@@ -362,12 +406,16 @@ export default function AdminVisaManagement() {
                     <tr key={visa.id}
                       className={`border-b transition-colors hover:bg-gray-50/70 ${selectedMap.has(visa.id) ? "bg-blue-50/40" : ""}`}>
                       <td className="px-4 py-3">
-                        <input type="checkbox" checked={selectedMap.has(visa.id)}
-                          onChange={e => setSelectedMap(m => {
-                            const n = new Map(m);
-                            e.target.checked ? n.set(visa.id, visa) : n.delete(visa.id);
-                            return n;
-                          })}
+                        <input type="checkbox" disabled={!eligible(visa) || search !== debouncedSearch} checked={selectedMap.has(visa.id)}
+                          onChange={e => {
+                            selectionRequest.current++;
+                            const checked = e.target.checked;
+                            setSelectedMap(m => {
+                              const n = new Map(m);
+                              checked ? n.set(visa.id, visa) : n.delete(visa.id);
+                              return n;
+                            });
+                          }}
                           className="w-4 h-4 rounded accent-[#2D3199]" />
                       </td>
                       <td className="px-4 py-3 text-gray-400 text-xs tabular-nums">{(page - 1) * 100 + i + 1}</td>
@@ -454,7 +502,9 @@ export default function AdminVisaManagement() {
             </button>
           </div>
           <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {providers.length === 0 ? (
+            {providersError ? (
+              <p role="alert">Providers could not load. <button className="underline" onClick={() => refetchProviders()}>Retry</button></p>
+            ) : providers.length === 0 ? (
               <p className="text-sm text-gray-400 col-span-3 text-center py-10">No providers yet.</p>
             ) : providers.map(p => (
               <div key={p.id} className="bg-white rounded-xl border p-4 space-y-2 hover:shadow-sm transition-shadow">
@@ -624,6 +674,7 @@ export default function AdminVisaManagement() {
               </div>
 
               <div className="flex gap-2 pt-1">
+                {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
                 <button onClick={() => setUpdatingVisa(null)} disabled={isSaving}
                   className="flex-1 py-2.5 text-sm font-bold border rounded-xl text-gray-600 hover:bg-gray-50 disabled:opacity-50">
                   Cancel

@@ -82,7 +82,7 @@ afterAll(async () => {
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   if (dbModule) await dbModule.pool.end();
   if (pg) await pg.stop();
-  if (directory && path.dirname(directory) === tmpdir() && path.basename(directory).startsWith("raudah-registration-test-")) await rm(directory, { recursive: true, force: true });
+  if (directory && path.dirname(directory) === tmpdir() && path.basename(directory).startsWith("raudah-registration-test-")) await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
 });
 
 beforeEach(async () => {

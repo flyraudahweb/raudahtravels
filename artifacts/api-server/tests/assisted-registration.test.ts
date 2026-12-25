@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import WalletApprovals from "../../raudah-travels/src/components/booking/WalletApprovals";
 import AdminBookPilgrim from "../../raudah-travels/src/pages/admin/AdminBookPilgrim";
 import AgentClients from "../../raudah-travels/src/pages/agent/AgentClients";
+import AgentPicker from "../../raudah-travels/src/components/booking/AgentPicker";
 import { fetchAgentWallet } from "../../raudah-travels/src/lib/agent-wallet";
 import { batchDetailsIssue, childPricing, detectPilgrimType, registrationDepartureCity } from "../../raudah-travels/src/lib/package-registration";
 
@@ -15,15 +16,15 @@ vi.mock("wouter", () => ({
 }));
 vi.mock("@/components/PassportScanner", () => ({ default: () => null }));
 vi.mock("@/components/BatchPassportUpload", () => ({
-  default: ({ onBatchReady, formConfig }: any) => h("button", {
+  default: ({ onBatchReady, formConfig, initialPilgrims }: any) => h("button", {
     onClick: () => {
       for (const field of fields) expect(formConfig(field)).toEqual({ visible: false, required: false });
-      onBatchReady(["a", "b"].map(id => ({
+      onBatchReady(initialPilgrims.length ? initialPilgrims : ["a", "b"].map(id => ({
         id, packageDateId: id, firstName: "Test", lastName: id, dateOfBirth: "1990-01-01",
         passportNumber: "TEST" + id, phone: "8000000000", nationality: "Nigerian", gender: "male",
       })));
     },
-  }, "Finish scans"),
+  }, initialPilgrims.length ? "Resume " + initialPilgrims.length + " scans" : "Finish scans"),
 }));
 vi.mock("@/lib/upload", () => ({ uploadScannedImage: async (value: string) => value }));
 vi.mock("@/lib/package-payment", () => ({ openAgentPackagePayment: async () => false }));
@@ -210,7 +211,93 @@ it("requires a fresh agent review after edits, allows 24 hours and revokes witho
   expect(JSON.parse(posts[1][1].body)).toEqual({ bookingId: "saved", revokeId: "approval" });
 });
 
+it("pages through agents and searches across pages with keyboard selection", async () => {
+  const agents = Array.from({ length: 14 }, (_, index) => ({
+    id: String(index), businessName: "Agency " + index, agentCode: "RD-" + index,
+    phone: index === 0 ? "+234 803 123 4567" : "080 123 45" + index, status: "active", commissionType: "fixed", commissionRate: 50000,
+  }));
+  const onSelect = vi.fn();
+  await render(h(AgentPicker, { agents, value: "", onSelect }));
+  await click("Next");
+  expect(document.body.textContent).toContain("2 of 3");
+  await click("Next");
+  expect(document.body.textContent).toContain("Agency 13");
+  await click("Prev");
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const search = async (query: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+    await act(async () => { input.dispatchEvent(new Event("input", { bubbles: true })); });
+  };
+  await search("unknown");
+  expect(document.body.textContent).toContain("No matching agents");
+  await search("rd13");
+  expect(document.body.textContent).toContain("Agency 13");
+  await search("08031234567");
+  expect(document.body.textContent).toContain("Agency 0");
+  await search("...");
+  expect(document.body.textContent).toContain("No matching agents");
+  await search("agency");
+  expect(document.body.textContent).toContain("1 of 3");
+  for (let n = 0; n < 2; n++) document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  await act(async () => (document.activeElement as HTMLElement).click());
+  expect(onSelect).toHaveBeenCalledWith("1");
+});
+
+it.each([true, false])("keeps agent options hidden until needed and resets overrides when changing agent (payments %s)", async canTakePayment => {
+  client.setQueryData(["admin-agents-list"], { agents: [
+    { id: "a", businessName: "Alpha", agentCode: "A1", status: "active", commissionType: "fixed", commissionRate: "100000" },
+    { id: "b", businessName: "Bravo", status: "active", commissionType: "percentage", commissionRate: "5" },
+    { id: "c", businessName: "Charlie", status: "inactive" },
+  ] });
+  await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk" }));
+  expect(document.querySelector('[aria-label="Search agents"]')).toBeNull();
+  const add = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Add agent"))!;
+  await act(async () => add.click());
+  const next = () => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === "Continue")!;
+  expect(next().disabled).toBe(true);
+  const results = document.querySelector('[aria-label="Search agents"]')!.parentElement!.nextElementSibling!;
+  expect(results.textContent).not.toMatch(/Charlie|Commission|100000/);
+  await act(async () => results.querySelector("button")!.click());
+  expect(document.body.textContent).toContain("₦100,000");
+  const wallet = () => Array.from(document.querySelectorAll("label")).find(label => label.textContent?.includes("Request agent wallet approval"))?.querySelector("input");
+  expect(!!wallet()).toBe(canTakePayment);
+  if (canTakePayment) await act(async () => wallet()!.click());
+  await click("Edit commission");
+  const amount = document.querySelector<HTMLInputElement>("#agent-commission")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(amount, "-10");
+    amount.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(next().disabled).toBe(true);
+  expect(document.body.textContent).toContain("non-negative commission");
+  await click("Change");
+  expect(next().disabled).toBe(true);
+  await click("Bravo");
+  expect(next().disabled).toBe(false);
+  expect(document.body.textContent).toContain("5%");
+  expect(document.querySelector("#agent-commission")).toBeNull();
+  expect(wallet()?.checked).toBeFalsy();
+  await click("Remove agent");
+  expect(document.querySelector('[aria-label="Search agents"]')).toBeNull();
+});
+
+it("blocks a withdrawn agent in a saved draft until staff review the assignment", async () => {
+  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 5, packageId: "package1", packageDateId: "a", selectedAgentId: "inactive", waitForAgent: true,
+    customCommission: "15000",
+  }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  expect(document.body.textContent).toContain("This agent is unavailable");
+  expect(Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Create Booking"))?.disabled).toBe(true);
+  await click("Review agent");
+  await click("Remove agent");
+  expect(JSON.parse(localStorage.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
+    selectedAgentId: "", waitForAgent: false, customCommission: "",
+  });
+});
+
 it("waits for an agent and charges only the reviewed booking on staff confirmation", async () => {
+  client.setQueryData(["admin-agents-list"], { agents: [{ id: "agency", status: "active", businessName: "Test agency" }] });
   localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 5, packageId: "package1", packageDateId: "a", selectedAgentId: "agency", waitForAgent: true,
     pilgrim: { firstName: "Test", lastName: "Pilgrim", phone: "8000000000" },
@@ -237,6 +324,10 @@ it("waits for an agent and charges only the reviewed booking on staff confirmati
   expect(charges).toHaveLength(1);
   expect(JSON.parse(charges[0][1].body)).toEqual({ method: "approved_wallet", checkoutId: "authorized", bookingId: "saved", amount: 100000 });
   expect(request.mock.calls.some(([url]) => url.includes("paystack"))).toBe(false);
+  await click("Register Another for this Package");
+  expect(JSON.parse(localStorage.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
+    step: 1, selectedAgentId: "", waitForAgent: false, customCommission: "",
+  });
 });
 
 it.each([true, false])("saves staff registrations without crediting an old cash draft (payment access %s)", async canTakePayment => {
@@ -318,6 +409,8 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
   await act(async () => batch.click());
   await click(staff ? "Continue" : "Next Step");
   await click("Finish scans");
+  await click("← Back to Passports");
+  await click("Resume 2 scans");
   expect(document.body.textContent).not.toMatch(omitted);
   expect(document.body.textContent).not.toContain("Departure City");
   expect(document.body.textContent).toContain("Kano → Jeddah");

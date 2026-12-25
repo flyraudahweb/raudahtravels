@@ -702,9 +702,9 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                   </SelectContent>
                 </Select>
               </div>
-              {hasFlightSchedule && (
+              {(hasFlightSchedule || packageDateId) && (
                 <div className="mt-4 border-t pt-4">
-                  <FlightSchedulePicker key={packageId} dates={schedule.available} value={packageDateId} onChange={setPackageDateId} />
+                  <FlightSchedulePicker optional={!hasFlightSchedule} key={packageId} dates={schedule.available} unavailableCities={schedule.unavailableCities} value={packageDateId} onChange={setPackageDateId} />
                 </div>
               )}
               {!hasFlightSchedule && show("departureCity") && (

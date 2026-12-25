@@ -41,6 +41,7 @@ export interface BatchPilgrim {
   observation: string;
   departureCity: string;
   packageDateId?: string;
+  specialRequestAddonIds?: string[];
 
   // Extraction status
   status: "pending" | "extracting" | "done" | "error";
@@ -50,12 +51,14 @@ export interface BatchPilgrim {
 
 
 interface Props {
+  initialPilgrims?: BatchPilgrim[];
   maxPilgrims?: number;
   onBatchReady: (pilgrims: BatchPilgrim[]) => void;
   onCancel: () => void;
   formConfig?: FieldCfgFn;
   packageDates?: any[];
   defaultPackageDateId?: string;
+  unavailableCities?: string[];
 }
 
 const GENDERS = ["male", "female"];
@@ -96,8 +99,8 @@ function getBase64Size(base64Str: string) {
   return Math.ceil((base64Len * 3) / 4);
 }
 
-export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, onCancel, formConfig, packageDates, defaultPackageDateId }: Props) {
-  const [pilgrims, setPilgrims] = useState<BatchPilgrim[]>([]);
+export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims = 10, onBatchReady, onCancel, formConfig, packageDates, defaultPackageDateId, unavailableCities }: Props) {
+  const [pilgrims, setPilgrims] = useState<BatchPilgrim[]>(initialPilgrims);
   const [isProcessing, setIsProcessing] = useState(false);
   const [selectedPilgrim, setSelectedPilgrim] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -130,6 +133,29 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
   const updatePilgrim = useCallback((id: string, updates: Partial<BatchPilgrim>) => {
     setPilgrims(prev => prev.map(p => p.id === id ? { ...p, ...updates } : p));
   }, []);
+
+  const [uploading, setUploading] = useState(false);
+  const replaceDocument = async (event: React.ChangeEvent<HTMLInputElement>, id: string, field: "passportCopyUrl" | "profilePhotoUrl") => {
+    const file = event.target.files?.[0];
+    if (!file || uploading || isProcessing) return;
+    event.target.value = "";
+    if (file.size > MAX_FILE_SIZE) { alert("File exceeds 5MB"); return; }
+    setUploading(true);
+    try {
+      const url = await uploadFile(file, field === "passportCopyUrl" ? "passports" : "photos")
+        .catch(() => new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = reader.onabort = () => reject(new Error("Read failed"));
+          reader.readAsDataURL(file);
+        }));
+      updatePilgrim(id, { [field]: url });
+    } catch {
+      alert("Could not read this file. Please select it again.");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const removePilgrim = useCallback((id: string) => {
     setPilgrims(prev => prev.filter(p => p.id !== id));
@@ -212,6 +238,7 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
   const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 
   const handleFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isProcessing) return;
     const rawFiles = Array.from(e.target.files || []);
     if (!rawFiles.length) return;
 
@@ -489,7 +516,7 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
             )}
             {packageDates && packageDates.length > 0 && (
               <div className="col-span-2 min-w-0">
-                <FlightSchedulePicker key={selected.id} dates={packageDates}
+                <FlightSchedulePicker key={selected.id} dates={packageDates} unavailableCities={unavailableCities}
                   value={selected.packageDateId || defaultPackageDateId}
                   onChange={id => updatePilgrim(selected.id, { packageDateId: id })} />
               </div>
@@ -535,23 +562,8 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
                 <div className="flex items-center gap-4">
                   <div className="flex-1">
                     <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("passportCopyUrl", "Passport Copy")}</Label>
-                    <Input type="file" accept="image/*,.pdf" onChange={async e => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      if (file.size > MAX_FILE_SIZE) { alert("File exceeds 5MB"); return; }
-                      try {
-                        const url = await uploadFile(file, "passports");
-                        updatePilgrim(selected.id, { passportCopyUrl: url });
-                      } catch {
-                        // Fallback to base64 if R2 upload fails
-                        const base64 = await new Promise<string>((resolve) => {
-                          const reader = new FileReader();
-                          reader.onload = () => resolve(reader.result as string);
-                          reader.readAsDataURL(file);
-                        });
-                        updatePilgrim(selected.id, { passportCopyUrl: base64 });
-                      }
-                    }} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
+                    <Input type="file" accept="image/*,.pdf" disabled={uploading || isProcessing}
+                      onChange={e => replaceDocument(e, selected.id, "passportCopyUrl")} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
                   </div>
                   {selected.passportCopyUrl && (
                     <div className="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center overflow-hidden border border-[#DCE3F0]">
@@ -568,23 +580,8 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
                 <div className="flex items-center gap-4">
                   <div className="flex-1">
                     <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("profilePhotoUrl", "Profile Photo (Passport size)")}</Label>
-                    <Input type="file" accept="image/*" onChange={async e => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      if (file.size > MAX_FILE_SIZE) { alert("Photo exceeds 5MB"); return; }
-                      try {
-                        const url = await uploadFile(file, "photos");
-                        updatePilgrim(selected.id, { profilePhotoUrl: url });
-                      } catch {
-                        // Fallback to base64 if R2 upload fails
-                        const base64 = await new Promise<string>((resolve) => {
-                          const reader = new FileReader();
-                          reader.onload = () => resolve(reader.result as string);
-                          reader.readAsDataURL(file);
-                        });
-                        updatePilgrim(selected.id, { profilePhotoUrl: base64 });
-                      }
-                    }} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
+                    <Input type="file" accept="image/*" disabled={uploading || isProcessing}
+                      onChange={e => replaceDocument(e, selected.id, "profilePhotoUrl")} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
                   </div>
                   {selected.profilePhotoUrl && (
                     <img src={selected.profilePhotoUrl} alt="Profile" className="w-12 h-12 rounded-full object-cover border border-[#DCE3F0]" />
@@ -654,7 +651,7 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
           className="rounded-xl border-[#DCE3F0] text-[#64748B] font-bold h-11 flex-1">
           Cancel
         </Button>
-        <Button type="button" disabled={(doneCount + errorCount) === 0 || extractingCount > 0}
+        <Button type="button" disabled={uploading || isProcessing || !pilgrims.length || doneCount + errorCount !== pilgrims.length}
           onClick={() => {
             // Validate: each ready pilgrim needs at least first+last name
             const ready = pilgrims.filter(p => p.status === "done" || p.status === "error");
@@ -692,7 +689,7 @@ export default function BatchPassportUpload({ maxPilgrims = 10, onBatchReady, on
           }}
           className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl font-black h-11 flex-1 gap-2 shadow-md">
           <CheckCircle2 className="w-4 h-4" />
-          Continue with {doneCount + errorCount} Pilgrim{doneCount + errorCount !== 1 ? "s" : ""}
+          {uploading ? "Uploading…" : `Continue with ${doneCount + errorCount} Pilgrim${doneCount + errorCount !== 1 ? "s" : ""}`}
         </Button>
       </div>
     </div>

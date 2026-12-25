@@ -317,17 +317,31 @@ it("keeps cancelled checkout tied to the saved booking after refresh and clears 
   expect(state.createBooking).toHaveBeenCalledTimes(1);
 });
 
+it("lets a customer clear a withdrawn last departure and continue", async () => {
+  state.signedIn = true;
+  state.packages[0].packageDates = [{ id: "withdrawn", outbound: "2099-05-01", outboundRoute: "KANO-JED" }];
+  await render(h(BookingWizard));
+  expect(container.textContent).toContain("Selected flight");
+  state.packages[0].packageDates = [];
+  await render(h(BookingWizard));
+  await act(async () => button("Clear selection").click());
+  await act(async () => button("Continue").click());
+  expect(container.textContent).not.toContain("This flight is no longer available");
+  expect(button("Back")).toBeDefined();
+});
+
 it("excludes past and closed flights and keeps same-day departures selectable", async () => {
   state.signedIn = true;
   state.packages[0].packageDates = [
-    { id: "old", outbound: "2000-01-01", outboundRoute: "PAST-JED" },
+    { id: "old", outbound: "2000-01-01", outboundRoute: "ABUJA-MADINAH" },
     { id: "closed", outbound: "2099-01-01", status: "closed", outboundRoute: "CLOSED-JED" },
     { id: "today", outbound: new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" }).format(new Date()), outboundRoute: "KANO-JED" },
   ];
   await render(h(BookingWizard));
   const flight = container.querySelector("fieldset")!;
   expect(flight.textContent).toContain("Kano → JED");
-  expect(container.textContent).not.toMatch(/Past →|Closed →/i);
+  expect(container.textContent).toContain("Abuja, Closed · No upcoming flights");
+  expect(flight.textContent).not.toMatch(/Abuja|Closed|2000|2099/i);
   expect(flight.querySelector("button")).toBeNull();
   expect(container.textContent).toContain("Selected flight");
 });

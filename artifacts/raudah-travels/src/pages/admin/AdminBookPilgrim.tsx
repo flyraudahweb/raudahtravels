@@ -1,4 +1,5 @@
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
+import AgentPicker, { type BookingAgent } from "@/components/booking/AgentPicker";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 import { uploadScannedImage } from "@/lib/upload";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -340,6 +341,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   const [isRestored, setIsRestored] = useState(false);
   const [pilgrimType, setPilgrimType] = useState<"adult" | "child" | "infant">("adult");
   const [aiFields, setAiFields] = useState<string[]>([]);
+  const [addingAgent, setAddingAgent] = useState(false);
+  const [changingAgent, setChangingAgent] = useState(false);
+  const [editingCommission, setEditingCommission] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [customCommission, setCustomCommission] = useState<string>("");
   // Child / Infant entries for single mode
@@ -397,9 +401,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
         if (parsed.phoneCode) setPhoneCode(parsed.phoneCode);
         if (parsed.pilgrimType) setPilgrimType(parsed.pilgrimType);
         if (parsed.childEntries) setChildEntries(parsed.childEntries);
-        if (parsed.selectedAgentId) setSelectedAgentId(parsed.selectedAgentId);
-        if (parsed.waitForAgent === true) setWaitForAgent(true);
-        if (parsed.customCommission) setCustomCommission(parsed.customCommission);
+        if (parsed.selectedAgentId) {
+          setSelectedAgentId(parsed.selectedAgentId);
+          setWaitForAgent(parsed.waitForAgent === true && canTakePayment);
+          if (parsed.customCommission != null) setCustomCommission(String(parsed.customCommission));
+        }
       }
     } catch (e) {
       // ignore
@@ -423,7 +429,8 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
 
   const { data: pkgData, isError: packageError, refetch: retryPackages } = useQuery({ queryKey: ["packages-for-booking"], queryFn: fetchPackages });
 
-  const { data: agentsList } = useQuery({
+  const { data: agentsList, isError: agentsError, refetch: retryAgents } = useQuery({
+    enabled: addingAgent || !!selectedAgentId,
     queryKey: ["admin-agents-list"],
     queryFn: async () => {
       const res = await fetch("/api/admin/agents-list", { credentials: "include" });
@@ -447,8 +454,26 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     staleTime: 30000,
   });
   const paystackEnabled = appConfig?.paystackEnabled === true;
+  const activeAgents: BookingAgent[] = Array.isArray(agentsList?.agents)
+    ? agentsList.agents.filter((agent: BookingAgent) => agent?.status === "active" && agent.id)
+    : [];
+  const selectedAgent = activeAgents.find(agent => agent.id === selectedAgentId);
+  function chooseAgent(id: string) {
+    setAddingAgent(false);
+    setChangingAgent(false);
+    setSelectedAgentId(id);
+    setWaitForAgent(false);
+    setCustomCommission("");
+    setEditingCommission(false);
+  }
+  const invalidCommission = !!selectedAgentId && customCommission !== "" && !/^\d+(\.\d{1,2})?$/.test(customCommission);
+  const agentIssue = addingAgent || changingAgent ? "Choose an agent or cancel the selection."
+    : selectedAgentId && agentsError ? "Couldn’t verify the agent. Retry or remove the agent."
+    : selectedAgentId && !agentsList ? "Checking agent…"
+    : selectedAgentId && !selectedAgent ? "This agent is unavailable. Change or remove the agent."
+    : invalidCommission ? "Enter a non-negative commission with up to two decimal places." : "";
   const approvalRequested = Boolean(canTakePayment && selectedAgentId && waitForAgent);
-  const canRegister = isOnline && !!pkgData && !packageError && (!canTakePayment || paystackEnabled || approvalRequested);
+  const canRegister = !agentIssue && isOnline && !!pkgData && !packageError && (!canTakePayment || paystackEnabled || approvalRequested);
 
   useEffect(() => {
     if (!paystackScriptLoaded.current) {
@@ -746,7 +771,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     setPaidIds([]);
     try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
     setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
-    setSelectedAgentId(""); setCustomCommission(""); setWaitForAgent(false);
+    chooseAgent("");
     setPilgrim(DEFAULT_PILGRIM);
     setTravel({ departureCity: "", roomPreference: "Quad", specialRequests: "", specialRequestAddonIds: [] });
     setPilgrimType("adult");
@@ -764,15 +789,15 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     setPhoneCode("+234");
     setAiFields([]);
     setPaidIds([]);
-    setCustomCommission("");
-    // Keep packageId, but reset personal details and add-ons
+    chooseAgent("");
+    // Keep the package but require a fresh agency choice for a new traveller.
     setResult(null);
     setPilgrim(DEFAULT_PILGRIM);
     setTravel(t => ({ ...t, specialRequests: "", specialRequestAddonIds: [] }));
     setPilgrimType("adult");
     setChildEntries([]);
     setBatchCropTarget(null); setBatchActiveIndex(0);
-    setStep(2);
+    setStep(selectedAgentId ? 1 : 2);
   };
 
   if (result || batchResults.length > 0) {
@@ -972,46 +997,63 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                   </div>
                 )}
 
-                {schedule.required && (
+                {(schedule.required || packageDateId) && (
                   <div className="mt-4 border-t pt-4">
-                    <FlightSchedulePicker key={packageId} dates={schedule.available} value={packageDateId} onChange={setPackageDateId} />
+                    <FlightSchedulePicker key={packageId} optional={!schedule.required} dates={schedule.available} unavailableCities={schedule.unavailableCities} value={packageDateId} onChange={setPackageDateId} />
                   </div>
                 )}
               </>
             )}
 
-            {/* Optional: Register Under Agent */}
-            <div className="mt-6 p-4 border border-slate-200 rounded-xl bg-slate-50/50">
-              <h4 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2">
-                <Users className="h-4 w-4" />
-                Register Under Agent (Optional)
-              </h4>
-              <select
-                value={selectedAgentId}
-                onChange={(e) => { setSelectedAgentId(e.target.value); setWaitForAgent(false); setCustomCommission(""); }}
-                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
-              >
-                <option value="">Direct Registration (No Agent)</option>
-                {agentsList?.agents?.filter((a: any) => a.status === 'active').map((agent: any) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.businessName} ({agent.agentCode || 'No code'}) — Commission: {agent.commissionType === "fixed" ? `₦${Number(agent.commissionRate).toLocaleString()}` : `${agent.commissionRate}%`}
-                  </option>
-                ))}
-              </select>
-              {selectedAgentId && (
-                <div className="mt-3">
-                  {canTakePayment && <label className="mb-3 flex items-start gap-2 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-950">
-                    <input type="checkbox" className="mt-1" checked={waitForAgent} onChange={e => setWaitForAgent(e.target.checked)} />
-                    <span><strong>Wait for agent wallet approval</strong><br />The agent reviews each saved booking under Wallet. You can charge it once after approval. No money moves when you register.</span>
-                  </label>}
-                  <label className="text-xs text-slate-500">Custom Commission Override (optional, leave empty for default)</label>
-                  <input
-                    type="number"
-                    value={customCommission}
-                    onChange={(e) => setCustomCommission(e.target.value)}
-                    placeholder="Leave empty for agent's default commission"
-                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm mt-1"
-                  />
+            <div className="mt-4 border-t border-slate-200 pt-2">
+              {!addingAgent && !selectedAgentId ? (
+                <button type="button" onClick={() => setAddingAgent(true)}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg text-sm font-semibold text-[#2D3199] hover:underline">
+                  <UserPlus aria-hidden className="h-4 w-4" /> Add agent
+                  <span className="font-normal text-slate-500">(optional)</span>
+                </button>
+              ) : (
+                <div className="space-y-2 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800">Agent</span>
+                    <button type="button" onClick={() => chooseAgent("")} className="min-h-10 font-medium text-[#2D3199] hover:underline">
+                      {selectedAgentId ? "Remove agent" : "Cancel"}
+                    </button>
+                  </div>
+                  {agentsError ? (
+                    <p role="alert">Couldn’t load agents. <button type="button" className="font-semibold text-[#2D3199] underline" onClick={() => retryAgents()}>Retry</button></p>
+                  ) : (
+                    agentsList ? <AgentPicker agents={activeAgents} value={selectedAgentId} onSelect={chooseAgent} onEditing={setChangingAgent} />
+                      : <p role="status">Loading agents…</p>
+                  )}
+                  {selectedAgent && !changingAgent && !agentsError && (
+                    <>
+                      {canTakePayment && (
+                        <label className="flex min-h-10 cursor-pointer items-center gap-2 text-slate-800">
+                          <input type="checkbox" className="h-4 w-4 accent-[#2D3199]" checked={waitForAgent} onChange={e => setWaitForAgent(e.target.checked)} />
+                          Request agent wallet approval
+                        </label>
+                      )}
+                      {editingCommission || customCommission !== "" ? (
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <label htmlFor="agent-commission" className="text-slate-700">Commission (₦)</label>
+                            <button type="button" className="min-h-10 font-semibold text-[#2D3199]" onClick={() => { setCustomCommission(""); setEditingCommission(false); }}>Use default</button>
+                          </div>
+                          <Input id="agent-commission" type="number" min="0" step="0.01" value={customCommission}
+                            onChange={event => setCustomCommission(event.target.value)} placeholder="Enter amount" />
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                          <span>Default commission · {selectedAgent.commissionType === "fixed"
+                            ? "₦" + Number(selectedAgent.commissionRate).toLocaleString("en-NG")
+                            : selectedAgent.commissionRate + "%"}</span>
+                          <button type="button" className="min-h-10 font-semibold text-[#2D3199] hover:underline"
+                            onClick={() => setEditingCommission(true)}>Edit commission</button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1032,18 +1074,20 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
               <BatchPassportUpload
                 maxPilgrims={10}
                 formConfig={cfg}
-                packageDates={schedule.available}
+                packageDates={schedule.available} unavailableCities={schedule.unavailableCities}
+                initialPilgrims={batchPilgrims}
                 defaultPackageDateId={packageDateId}
                 onBatchReady={(pilgrims) => {
                   setBatchPilgrims(pilgrims.map(p => ({
                     ...p,
                     packageDateId: p.packageDateId || packageDateId || undefined,
-                    specialRequestAddonIds: [],
+                    specialRequestAddonIds: p.specialRequestAddonIds ?? [],
                   })));
                   setBatchActiveIndex(0);
                   setBatchStep("details");
                 }}
                 onCancel={() => {
+                  setBatchPilgrims([]);
                   setBatchMode(false);
                   setStep(1);
                 }}
@@ -1202,9 +1246,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                             compact
                           />
                         </div>
-                        {schedule.required && (
+                        {(schedule.required || ap.packageDateId) && (
                           <div className="col-span-2 min-w-0">
-                            <FlightSchedulePicker key={ap.id} dates={schedule.available} value={ap.packageDateId}
+                            <FlightSchedulePicker key={ap.id} optional={!schedule.required} dates={schedule.available} unavailableCities={schedule.unavailableCities} value={ap.packageDateId}
                               onChange={id => updateAP({ packageDateId: id })} />
                           </div>
                         )}
@@ -1248,7 +1292,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                               toast({ title: "Check traveller " + (issue.index + 1), description: issue.message, variant: "destructive" });
                               return;
                             }
-                            if (schedule.required) {
+                            {
                               const missingDate = batchPilgrims.find(p => !schedule.valid(p.packageDateId));
                               if (missingDate) {
                                 const idx = batchPilgrims.indexOf(missingDate);
@@ -1313,7 +1357,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 )}
                 <Button type="button" disabled={isBatchSubmitting || !canRegister} onClick={async () => {
                   if (registering.current || !canRegister) return;
-                  if (!selectedPkg || batchPilgrims.some(p => !schedule.valid(p.packageDateId || packageDateId))) {
+                  const invalidFlight = batchPilgrims.findIndex(p => !schedule.valid(p.packageDateId));
+                  if (!selectedPkg || invalidFlight >= 0) {
+                    setBatchActiveIndex(Math.max(0, invalidFlight));
                     setBatchStep("details");
                     toast({ title: "Check the flight schedules", description: "Select an available departure for each traveller.", variant: "destructive" });
                     return;
@@ -1329,7 +1375,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                     const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                     try {
                       const data = await bookPilgrim({
-                        packageId, packageDateId: p.packageDateId || packageDateId || undefined,
+                        packageId, packageDateId: p.packageDateId || undefined,
                         agentId: selectedAgentId || undefined, customCommission: customCommission === "" ? undefined : Number(customCommission),
                         civility: p.civility, firstName: p.firstName, lastName: p.lastName,
                         fullName: `${p.firstName} ${p.lastName}`.trim(),
@@ -1342,7 +1388,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                         passportCopyUrl: p.passportCopyUrl, profilePhotoUrl: p.profilePhotoUrl,
                         phone: p.phone, email: p.email, country: p.country, city: p.city, address: p.address,
                         roomPreference: roomPreference(p.specialRequestAddonIds),
-                        departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId || packageDateId, p.departureCity),
+                        departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId, p.departureCity),
                         specialRequestAddonIds: p.specialRequestAddonIds || [],
                         ...onlineRegistration, pilgrimType: detType, batchId,
                         registrationId: keyFor("row-" + p.id), requestWalletApproval: approvalRequested,
@@ -1874,6 +1920,29 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
           </div>
         )}
 
+        {selectedAgent && !agentIssue && (step === 5 || (batchMode && step === 2 && batchStep === "payment")) && (
+          <p className="mt-3 break-words text-sm text-slate-700">
+            Agent · <strong>{selectedAgent.businessName}</strong>{selectedAgent.agentCode && " · " + selectedAgent.agentCode}
+            {customCommission !== "" && " · Commission ₦" + Number(customCommission).toLocaleString("en-NG")}
+          </p>
+        )}
+        {agentIssue && (step > 1 || invalidCommission) && (
+          <div role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+            {agentIssue}
+            {step > 1 && !isBatchSubmitting && !bookMutation.isPending && agentsList && !batchMode && (
+              <button type="button" className="ml-2 font-semibold underline" onClick={() => setStep(1)}>Review agent</button>
+            )}
+            {step > 1 && agentsError && (
+              <button type="button" className="ml-2 font-semibold underline" onClick={() => retryAgents()}>Retry</button>
+            )}
+            {step > 1 && !isBatchSubmitting && !bookMutation.isPending && (agentsError || (batchMode && agentsList)) && selectedAgentId && (
+              <button type="button" className="ml-2 font-semibold underline" onClick={() => chooseAgent("")}>Remove agent</button>
+            )}
+            {step > 1 && batchMode && agentsList && !agentsError && !isBatchSubmitting && (
+              <AgentPicker agents={activeAgents} value={selectedAgentId} onSelect={chooseAgent} onEditing={setChangingAgent} />
+            )}
+          </div>
+        )}
         {/* Navigation */}
         <div className="flex gap-3 mt-8 pt-6 border-t border-[#F1F5F9] empty:hidden">
           {step > 1 && !batchMode && (
@@ -1883,7 +1952,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
           )}
           <div className="flex-1" />
           {batchMode && step === 2 ? null : step < 5 ? (
-            <Button onClick={handleNext} disabled={step === 1 && schedule.required && !schedule.available.length} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
+            <Button onClick={handleNext} disabled={step === 1 && (!!agentIssue || (schedule.required && !schedule.available.length))} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
               Continue <ChevronRight className="w-4 h-4" />
             </Button>
           ) : (

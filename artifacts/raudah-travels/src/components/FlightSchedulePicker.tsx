@@ -98,7 +98,7 @@ function FlightChoices({ dates, choose }: { dates: Flight[]; choose: (id: string
   const filterStyle = "mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white p-2.5 text-sm font-medium text-slate-900";
   return (
     <div className="space-y-2">
-      {dates.length > pageSize && (cities.length > 1 || months.length > 1) && (
+      {(cities.length > 1 || (dates.length > pageSize && months.length > 1)) && (
         <div className="flex flex-wrap gap-2 text-xs font-semibold text-slate-600">
           {cities.length > 1 && (
             <label className="min-w-0 flex-[1_1_9rem]">Flying from
@@ -110,7 +110,7 @@ function FlightChoices({ dates, choose }: { dates: Flight[]; choose: (id: string
               </select>
             </label>
           )}
-          {months.length > 1 && (
+          {dates.length > pageSize && months.length > 1 && (
             <label className="min-w-0 flex-[1_1_9rem]">Travel month
               <select className={filterStyle} value={byMonth} onChange={e => {
                 setMonth(e.target.value); setLimit(pageSize);
@@ -143,9 +143,23 @@ type PickerProps = {
   value?: string;
   onChange: (id: string) => void;
   optional?: boolean;
+  unavailableCities?: string[];
 };
 
-export default function FlightSchedulePicker({ dates, value, onChange, optional }: PickerProps) {
+export default function FlightSchedulePicker({ unavailableCities, ...props }: PickerProps) {
+  return (
+    <div className="min-w-0">
+      <ScheduleOptions {...props} />
+      {!!props.dates.length && !!unavailableCities?.length && (
+        <p className="mt-2 text-xs text-slate-600">
+          {unavailableCities.map(routeLabel).join(", ")} · No upcoming flights
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ScheduleOptions({ dates, value, onChange, optional }: PickerProps) {
   const group = useRef<HTMLFieldSetElement>(null);
   const [changing, setChanging] = useState(false);
   const selected = dates.find(d => d.id === value);

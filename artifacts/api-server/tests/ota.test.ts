@@ -2777,6 +2777,53 @@ async function packageFixture(references = ["RDH-package"]) {
   };
   return bookingId;
 }
+describe("dashboard reconciliation", () => {
+  it("allows passport filters without disclosing agent or staff records", async () => {
+    const staff = randomUUID(), owner = randomUUID(), agentId = randomUUID();
+    await module.db.insert(module.profilesTable).values([
+      { id: staff, clerkUserId: staff, fullName: "Desk", email: "desk-filter@example.test", role: "staff" },
+      { id: owner, clerkUserId: owner, fullName: "Owner", email: "owner-filter@example.test", role: "agent" },
+    ]);
+    await module.db.insert(module.agentsTable).values({ id: agentId, userId: owner, businessName: "Agency", status: "active" });
+    const query = () => legacyRequest("/admin/passports/filters", staff, undefined, "GET");
+    expect((await query()).status).toBe(403);
+    await legacyRequest("/admin/staff/" + staff + "/permissions", "super", { permissions: ["passports"] }, "PUT");
+    const options = await (await query()).json();
+    expect(options.agents).toContainEqual({ id: agentId, businessName: "Agency" });
+    expect(options.staff).toContainEqual({ id: staff, fullName: "Desk" });
+    expect((await legacyRequest("/admin/staff", staff, undefined, "GET")).status).toBe(403);
+  });
+
+  it("protects wallet payments and serializes competing restorations", async () => {
+    const bookingId = await packageFixture([]);
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    await module.db.insert(module.paymentsTable).values(ids.map((id, i) => ({
+      id, userId: "user", bookingId, amount: "100000", reference: id,
+      method: i ? "cash" as const : "wallet" as const, status: "verified" as const, isArchived: i !== 0,
+    })));
+    await module.db.update(module.bookingsTable).set({ amountPaid: "100000" }).where(eq(module.bookingsTable.id, bookingId));
+    expect((await legacyRequest(`/payments/${ids[0]}/archive`, "super", {}, "PUT")).status).toBe(409);
+    const results = await Promise.all(ids.slice(1).map(id =>
+      legacyRequest(`/payments/${id}/restore`, "super", {}, "PUT")));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(Number((await module.db.query.bookingsTable.findFirst())?.amountPaid)).toBe(200000);
+  });
+
+  it("rejects stale visa saves and approves only eligible applications once", async () => {
+    const bookingId = await packageFixture([]);
+    const rows = await module.db.insert(module.visaApplicationsTable).values(
+      ["pending", "rejected", "approved", "awaiting_payment"].map(status => ({ id: randomUUID(), bookingId, status }))
+    ).returning();
+    const visa = rows[0]!;
+    const saves = await Promise.all(["first", "second"].map(notes =>
+      legacyRequest(`/admin/visa/${visa.id}`, "super", { updatedAt: visa.updatedAt, notes }, "PUT")));
+    expect(saves.map(r => r.status).sort()).toEqual([200, 409]);
+    const bulk = await legacyRequest("/admin/visa/bulk-approve", "super", { ids: [...rows.map(v => v.id), visa.id, randomUUID()] });
+    expect(await bulk.json()).toMatchObject({ count: 1, skipped: 4 });
+    expect((await module.db.query.visaApplicationsTable.findFirst({ where: eq(module.visaApplicationsTable.id, rows[1]!.id) }))?.status).toBe("rejected");
+  });
+});
+
 describe("shared Paystack payment isolation", () => {
   it("binds a gateway transaction ID across OTA and package settlement", async () => {
     await create();
@@ -3047,6 +3094,24 @@ describe("shared Paystack payment isolation", () => {
     expect(
       bookings.map((b) => Number(b.amountPaid)).sort((a, b) => a - b),
     ).toEqual([0, 75000]);
+
+    // Archival is administrative only. It must never refund or repeat a settled debit.
+    const payment = (await module.db.query.paymentsTable.findFirst())!;
+    expect(payment.method).toBe("wallet");
+    const put = (path: string) => legacyRequest(path, "super", {}, "PUT");
+    expect((await put(`/payments/${payment.id}/archive`)).status).toBe(409);
+    for (const action of ["archive", "restore"]) {
+      expect((await put(`/bookings/${payment.bookingId}/${action}`)).status).toBe(200);
+      const paidBooking = await module.db.query.bookingsTable.findFirst({
+        where: eq(module.bookingsTable.id, payment.bookingId),
+      });
+      expect(Number(paidBooking?.amountPaid)).toBe(75000);
+      expect(Number((await module.db.query.agentWalletsTable.findFirst())?.balance)).toBe(25000);
+      const ledger = await module.db.query.walletTransactionsTable.findMany();
+      expect(ledger).toHaveLength(1);
+      expect(Number(ledger[0].amount)).toBe(-75000);
+    }
+    expect((await module.db.query.paymentsTable.findFirst())?.isArchived).toBe(false);
   });
 });
 async function deliverDuffel(type: string, object: Record<string, unknown>) {
