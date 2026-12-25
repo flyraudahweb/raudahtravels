@@ -52,6 +52,7 @@ interface VisaProvider {
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   awaiting_payment: { label: "Awaiting Payment", color: "text-purple-700", bg: "bg-purple-50 border-purple-200" },
   pending:   { label: "Pending",   color: "text-orange-700", bg: "bg-orange-50 border-orange-200" },
+  processing: { label: "Processing", color: "text-blue-700", bg: "bg-blue-50 border-blue-200" },
   submitted: { label: "Submitted", color: "text-blue-700",   bg: "bg-blue-50 border-blue-200" },
   approved:  { label: "Approved",  color: "text-green-700",  bg: "bg-green-50 border-green-200" },
   rejected:  { label: "Rejected",  color: "text-red-700",    bg: "bg-red-50 border-red-200" },
@@ -332,6 +333,7 @@ export default function AdminVisaManagement() {
               <option value="all">All Statuses</option>
               <option value="awaiting_payment">Awaiting Payment</option>
               <option value="pending">Pending</option>
+              <option value="processing">Processing</option>
               <option value="submitted">Submitted</option>
               <option value="approved">Approved</option>
               <option value="rejected">Rejected</option>
@@ -563,15 +565,19 @@ export default function AdminVisaManagement() {
               {/* Status */}
               <div>
                 <label className="text-xs font-bold text-gray-700 mb-1.5 block">Status</label>
-                <select value={updateForm.status}
+                <select value={updateForm.status} disabled={!eligible(updatingVisa)}
                   onChange={e => setUpdateForm(f => ({ ...f, status: e.target.value }))}
                   className="w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2D3199]/30 focus:border-[#2D3199]">
-                  <option value="awaiting_payment">Awaiting Payment</option>
+                  <option value="awaiting_payment" disabled>Awaiting Payment</option>
+                  <option value="processing">Processing</option>
                   <option value="pending">Pending</option>
                   <option value="submitted">Submitted to Embassy</option>
                   <option value="approved">Approved</option>
                   <option value="rejected">Rejected</option>
                 </select>
+                {updatingVisa.status === "awaiting_payment" && (
+                  <p className="mt-1 text-xs text-slate-600">Status changes unlock after full payment is confirmed.</p>
+                )}
               </div>
 
               {/* Visa # + expiry */}

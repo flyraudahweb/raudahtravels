@@ -244,6 +244,11 @@ function normalizeDepartmentToken(token: string): StaffDepartment | null {
   return null;
 }
 
+function maskedPassport(value: unknown) {
+  const number = typeof value === "string" ? value.trim() : "";
+  return number.length > 3 ? "••••" + number.slice(-3) : "••••";
+}
+
 function isLinkedStaff(actor: ResolvedChannelActor): boolean {
   return actor.actorRole === "staff" && actor.isLinked && Boolean(actor.profileId);
 }
@@ -1526,7 +1531,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       );
     }
 
-    // 1p. Staff Booking Search: /find <name|phone|passport|REF>
+    // 1p. Staff Booking Search: /find <name|reference|REF>
     const findMatch = trimmedCmd.match(FIND_CMD_RE);
     if (findMatch) {
       return handleStaffFindBookingsAction(session, actor, findMatch[1]);
@@ -1641,7 +1646,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         ? [`• Agency: ${agentLabel(String(d.agentName || d.agentId), typeof d.agentCode === "string" ? d.agentCode : undefined)}`]
         : []),
       `• Passport Photo: ${session.passportImageR2Key ? "Uploaded" : "Not uploaded yet"}`,
-      `• Passport No.: ${d.passportNumber || "Pending OCR / review"}`,
+      `• Passport No.: ${d.passportNumber ? maskedPassport(d.passportNumber) : "Pending OCR / review"}`,
     ];
     const built = await buildReplyWithChoices(session, actor);
     session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
@@ -3190,7 +3195,7 @@ async function renderAgentWalletReviewPrompt(
         "🏦 Review Agent Wallet Debit Request",
         `• Booking Ref: ${refLabel}`,
         `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
-        ...(booking.passportNumber ? [`• Passport No.: ${booking.passportNumber}`] : []),
+        ...(booking.passportNumber ? [`• Passport No.: ${maskedPassport(booking.passportNumber)}`] : []),
         ...(pkgRow?.name ? [`• Package: ${pkgRow.name}`] : []),
         ...(staffRow?.fullName ? [`• Registered by Staff: ${staffRow.fullName}`] : []),
         `• Full Amount to Debit: ${formatNaira(balanceNgn)}`,
@@ -3730,25 +3735,6 @@ function checkBookingHubAccess(actor: ResolvedChannelActor): string | null {
   return null;
 }
 
-function formatDepartmentLogSummary(
-  entry: StaffBookingHubCard["departmentLogs"][number],
-): string {
-  const actorTag = entry.actorName || "Staff";
-  if (entry.type === "handoff") {
-    const target = entry.targetDepartment
-      ? STAFF_DEPT_LABELS[entry.targetDepartment] || entry.targetDepartment
-      : "Team";
-    return `🔁 ${actorTag} → ${target}${entry.note ? `: ${entry.note}` : ""}`;
-  }
-  if (entry.type === "visa") {
-    return `🛂 ${actorTag} set Visa: ${entry.status || "updated"}${entry.note ? ` (${entry.note})` : ""}`;
-  }
-  if (entry.type === "passport") {
-    return `📘 ${actorTag} set Passport: ${entry.status || "updated"}${entry.note ? ` (${entry.note})` : ""}`;
-  }
-  return `📝 ${actorTag}: ${entry.note || "Note added"}`;
-}
-
 async function renderStaffBookingHubCard(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
@@ -3767,10 +3753,6 @@ async function renderStaffBookingHubCard(
       : card.amountPaid > 0
         ? `Partial (${formatNaira(card.amountPaid)} paid · Bal: ${formatNaira(card.balanceNgn)})`
         : `Unpaid (Bal: ${formatNaira(card.balanceNgn)})`;
-
-  const recentLogs = [...(card.departmentLogs ?? [])]
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 2);
 
   const actions: Array<{ id: string; label: string }> = [];
   if (!card.isArchived) {
@@ -3837,19 +3819,16 @@ async function renderStaffBookingHubCard(
   const lines = [
     ...(notice ? [notice, ""] : []),
     `📋 Booking Hub · ${card.reference}${card.isArchived ? " [ARCHIVED — read-only]" : ""}`,
-    `• Pilgrim: ${card.fullName}${card.phone ? ` (${card.phone})` : ""}`,
-    `• Passport: ${card.passportNumber || "Not set"}${card.passportExpiry ? ` · Exp: ${card.passportExpiry}` : ""}`,
+    `• Pilgrim: ${card.fullName}`,
+    ...(canPassport && card.passportNumber ? [`• Passport ending: ${maskedPassport(card.passportNumber)}`] : []),
     `• Package: ${card.packageName || "Not assigned"}`,
     ...(card.agentName ? [`• Agency: ${agentLabel(card.agentName, card.agentCode)}`] : []),
     `• Booking Status: ${formatBookingStatusLabel(card.bookingStatus)}`,
-    `• Payment: ${payLabel}`,
-    `• Passport Status: ${formatPassportStatusLabel(card.passportStatus)}${card.passportStatusNotes ? ` — ${card.passportStatusNotes}` : ""}`,
-    `• Visa Status: ${formatVisaStatusLabel(card.visaStatus)}${card.visaNumber ? ` · #${card.visaNumber}` : ""}${card.visaNotes ? ` — ${card.visaNotes}` : ""}`,
+    ...(canFinance ? [`• Payment: ${payLabel}`] : []),
+    ...(canPassport ? [`• Passport Status: ${formatPassportStatusLabel(card.passportStatus)}`] : []),
+    ...(canVisa ? [`• Visa Status: ${formatVisaStatusLabel(card.visaStatus)}`] : []),
     ...(card.activeDepartment
       ? [`• Active Dept: ${STAFF_DEPT_LABELS[card.activeDepartment] || card.activeDepartment}`]
-      : []),
-    ...(recentLogs.length
-      ? ["", "Recent Dept Activity:", ...recentLogs.map((entry) => `  ${formatDepartmentLogSummary(entry)}`)]
       : []),
     ...midDraftWaHints,
     ...(hasStartedDraft(updated)
@@ -3887,17 +3866,17 @@ async function handleStaffOpenBookingAction(
       session,
       deduped: false,
       reply: {
-        text: "Please specify a booking reference, e.g. /booking RDH-123456 — or send /find <name|phone|passport> to search.",
+        text: "Please specify a booking reference, e.g. /booking RDH-123456 — or send /find <name|reference> to search.",
       },
     };
   }
   const card = await lookupBookingForStaff(target);
-  if (!card) {
+  if (!card || card.isArchived) {
     return {
       session,
       deduped: false,
       reply: {
-        text: `Booking "${target}" was not found. Try /find <name, phone, or passport> to search.`,
+        text: `Booking was not found. Try /find <name or reference> to search.`,
       },
     };
   }
@@ -3919,7 +3898,7 @@ async function handleStaffFindBookingsAction(
       session,
       deduped: false,
       reply: {
-        text: "Usage: /find <name, phone, passport number, or booking ref>\nExample: /find Musa Kano",
+        text: "Usage: /find <name or booking ref>\nExample: /find Musa Kano",
       },
     };
   }
@@ -3929,7 +3908,7 @@ async function handleStaffFindBookingsAction(
       session,
       deduped: false,
       reply: {
-        text: `No bookings matched "${query}". Try another name, phone number, passport number, or booking reference.`,
+        text: `No bookings matched. Try a name or booking reference with at least three characters.`,
       },
     };
   }
@@ -3952,11 +3931,11 @@ async function handleStaffFindBookingsAction(
   });
 
   const lines = [
-    `🔎 Found ${matches.length} bookings matching "${query}":`,
+    `🔎 Found ${matches.length} matching bookings:`,
     "",
     ...matches.map(
       (c, idx) =>
-        `${idx + 1}. ${c.reference} · ${c.fullName}${c.packageName ? ` · ${c.packageName}` : ""} · Pass: ${formatPassportStatusLabel(c.passportStatus)} · Visa: ${formatVisaStatusLabel(c.visaStatus)}`,
+        `${idx + 1}. ${c.reference} · ${c.fullName}${c.packageName ? ` · ${c.packageName}` : ""}`,
     ),
     "",
     isTg
@@ -5761,7 +5740,7 @@ async function buildReplyWithChoices(
         `• Phone: ${data.phone || "—"}`,
         `• Package: ${packageDisplay}`,
         ...(data.passportNumber
-          ? [`• Passport No.: ${data.passportNumber}`]
+          ? [`• Passport No.: ${maskedPassport(data.passportNumber)}`]
           : data.manualReview
             ? ["• Passport Details: Pending manual staff verification"]
             : []),

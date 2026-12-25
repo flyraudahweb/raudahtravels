@@ -1,3 +1,4 @@
+import { canChangeVisa, paidForVisa } from "../visaPolicy";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import {
@@ -462,13 +463,13 @@ export async function lookupBookingForStaff(
   return card ?? null;
 }
 
-/** Search non-archived bookings by reference, pilgrim name, phone, or passport number. */
+/** Search non-archived bookings by reference or name without exposing document or phone lookups. */
 export async function searchBookingsForStaff(
   query: string,
   limit = 5,
 ): Promise<StaffBookingHubCard[]> {
   const trimmed = query.trim();
-  if (!trimmed) return [];
+  if (trimmed.length < 3) return [];
 
   const safeLimit = Math.max(1, Math.min(20, Math.floor(limit) || 5));
   const pattern = `%${escapeIlikePattern(trimmed)}%`;
@@ -484,8 +485,6 @@ export async function searchBookingsForStaff(
           ilike(bookingsTable.fullName, pattern),
           ilike(bookingsTable.firstName, pattern),
           ilike(bookingsTable.lastName, pattern),
-          ilike(bookingsTable.phone, pattern),
-          ilike(bookingsTable.passportNumber, pattern),
         ),
       ),
     )
@@ -553,6 +552,8 @@ export async function updateVisaFromChannel(params: {
       .orderBy(desc(visaApplicationsTable.updatedAt), desc(visaApplicationsTable.createdAt))
       .limit(1);
 
+    if (!canChangeVisa(booking, existingVisa?.status ?? (paidForVisa(booking) ? "pending" : "awaiting_payment"), params.status))
+      throw new DepartmentActionError("Check payment and the current visa status before updating this booking.", 409);
     let savedVisa: typeof visaApplicationsTable.$inferSelect;
     if (existingVisa) {
       const visaUpdate: Partial<typeof visaApplicationsTable.$inferInsert> = {

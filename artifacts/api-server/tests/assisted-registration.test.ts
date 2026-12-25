@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import WalletApprovals from "../../raudah-travels/src/components/booking/WalletApprovals";
+import { deskDraft } from "../../raudah-travels/src/lib/deskDraft";
 import AdminBookPilgrim from "../../raudah-travels/src/pages/admin/AdminBookPilgrim";
 import AgentClients from "../../raudah-travels/src/pages/agent/AgentClients";
 import AgentPicker from "../../raudah-travels/src/components/booking/AgentPicker";
@@ -59,6 +60,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   client.clear();
+  deskDraft.clear();
   localStorage.clear();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -97,6 +99,24 @@ it("handles both legacy and current child pricing settings", () => {
   expect(childPricing(JSON.stringify(fees))).toEqual(fees);
 });
 
+it("expires desk drafts, isolates accounts and clears scans on page hide", () => {
+  vi.useFakeTimers();
+  try {
+    const key = "admin_pilgrim_draft:desk";
+    deskDraft.setItem(key, "sample-scan");
+    expect(deskDraft.getItem("admin_pilgrim_draft:other")).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    expect(deskDraft.getItem(key)).toBeNull();
+    deskDraft.setItem(key, "sample-scan");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(deskDraft.getItem(key)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("resumes a family draft with the same parent and child registration IDs", async () => {
   const parent = crypto.randomUUID(), child = crypto.randomUUID();
   const draft = JSON.stringify({
@@ -109,8 +129,8 @@ it("resumes a family draft with the same parent and child registration IDs", asy
     return Response.json({ reference: "PILGRIM-REF", booking: { id: registrationId } });
   });
   for (const key of ["before", "restored"]) {
-    localStorage.setItem("admin_pilgrim_draft:desk", draft);
-    await render(h(AdminBookPilgrim, { key, staffId: "desk", canTakePayment: false }));
+    deskDraft.setItem("admin_pilgrim_draft:desk", draft);
+    await render(h(AdminBookPilgrim, { key, staffId: "desk", canApproveCommission: false, canTakePayment: false }));
     await click("Create Booking");
   }
   const calls = request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim").map(([, options]) => JSON.parse(options.body));
@@ -119,11 +139,11 @@ it("resumes a family draft with the same parent and child registration IDs", asy
 });
 
 it("prevents incomplete children from creating a partial family booking", async () => {
-  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 5, packageId: "package1", packageDateId: "a",
     childEntries: [{ id: crypto.randomUUID(), firstName: "Test", lastName: "Child", type: "child", dateOfBirth: "1990-01-01" }],
   }));
-  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: false }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canApproveCommission: false, canTakePayment: false }));
   await click("Create Booking");
   expect(document.body.textContent).toContain("Travelling with Children?");
   expect(request.mock.calls.some(([url]) => url === "/api/admin/book-pilgrim")).toBe(false);
@@ -131,7 +151,7 @@ it("prevents incomplete children from creating a partial family booking", async 
 
 it("retries a partial family with stable booking IDs and withholds online checkout until complete", async () => {
   const parent = crypto.randomUUID(), child = crypto.randomUUID();
-  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 5, registrationId: parent, packageId: "package1", packageDateId: "a",
     pilgrim: { firstName: "Test", lastName: "Person" },
     childEntries: [{ id: child, firstName: "Test", lastName: "Child", type: "child", dateOfBirth: new Date(Date.now() - 4 * 365 * 86400000).toISOString().slice(0, 10) }],
@@ -146,13 +166,14 @@ it("retries a partial family with stable booking IDs and withholds online checko
     }
     return Response.json({ reference: "REF", booking: { id } });
   });
-  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canApproveCommission: false, canTakePayment: true }));
   await click("Create Booking");
   expect(document.body.textContent).not.toContain("Pay Online");
   expect(request.mock.calls.some(([url]) => url.includes("paystack"))).toBe(false);
-  expect(localStorage.getItem("admin_pilgrim_draft:desk")).not.toBeNull();
-  await click("Retry family registration");
   expect(localStorage.getItem("admin_pilgrim_draft:desk")).toBeNull();
+  expect(deskDraft.getItem("admin_pilgrim_draft:desk")).not.toBeNull();
+  await click("Retry family registration");
+  expect(deskDraft.getItem("admin_pilgrim_draft:desk")).toBeNull();
   expect(request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim").map(([, opts]) => JSON.parse(opts.body).registrationId)).toEqual([parent, child, parent, child]);
   expect(request.mock.calls.filter(([url]) => url.includes("paystack"))).toHaveLength(1);
 });
@@ -243,13 +264,13 @@ it("pages through agents and searches across pages with keyboard selection", asy
   expect(onSelect).toHaveBeenCalledWith("1");
 });
 
-it.each([true, false])("keeps agent options hidden until needed and resets overrides when changing agent (payments %s)", async canTakePayment => {
+it.each([[true, true], [false, true], [true, false], [false, false]])("separates payment access %s from commission authority %s", async (canTakePayment, canApproveCommission) => {
   client.setQueryData(["admin-agents-list"], { agents: [
     { id: "a", businessName: "Alpha", agentCode: "A1", status: "active", commissionType: "fixed", commissionRate: "100000" },
     { id: "b", businessName: "Bravo", status: "active", commissionType: "percentage", commissionRate: "5" },
     { id: "c", businessName: "Charlie", status: "inactive" },
   ] });
-  await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk" }));
+  await render(h(AdminBookPilgrim, { canTakePayment, canApproveCommission, staffId: "desk" }));
   expect(document.querySelector('[aria-label="Search agents"]')).toBeNull();
   const add = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Add agent"))!;
   await act(async () => add.click());
@@ -262,6 +283,11 @@ it.each([true, false])("keeps agent options hidden until needed and resets overr
   const wallet = () => Array.from(document.querySelectorAll("label")).find(label => label.textContent?.includes("Request agent wallet approval"))?.querySelector("input");
   expect(!!wallet()).toBe(canTakePayment);
   if (canTakePayment) await act(async () => wallet()!.click());
+  if (!canApproveCommission) {
+    expect(document.body.textContent).not.toContain("Edit commission");
+    expect(document.querySelector("#agent-commission")).toBeNull();
+    return;
+  }
   await click("Edit commission");
   const amount = document.querySelector<HTMLInputElement>("#agent-commission")!;
   await act(async () => {
@@ -269,7 +295,7 @@ it.each([true, false])("keeps agent options hidden until needed and resets overr
     amount.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(next().disabled).toBe(true);
-  expect(document.body.textContent).toContain("non-negative commission");
+  expect(document.body.textContent).toContain("valid commission amount and approval reason");
   await click("Change");
   expect(next().disabled).toBe(true);
   await click("Bravo");
@@ -282,23 +308,23 @@ it.each([true, false])("keeps agent options hidden until needed and resets overr
 });
 
 it("blocks a withdrawn agent in a saved draft until staff review the assignment", async () => {
-  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 5, packageId: "package1", packageDateId: "a", selectedAgentId: "inactive", waitForAgent: true,
     customCommission: "15000",
   }));
-  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canApproveCommission: false, canTakePayment: true }));
   expect(document.body.textContent).toContain("This agent is unavailable");
   expect(Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Create Booking"))?.disabled).toBe(true);
   await click("Review agent");
   await click("Remove agent");
-  expect(JSON.parse(localStorage.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
+  expect(JSON.parse(deskDraft.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
     selectedAgentId: "", waitForAgent: false, customCommission: "",
   });
 });
 
 it("waits for an agent and charges only the reviewed booking on staff confirmation", async () => {
   client.setQueryData(["admin-agents-list"], { agents: [{ id: "agency", status: "active", businessName: "Test agency" }] });
-  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 5, packageId: "package1", packageDateId: "a", selectedAgentId: "agency", waitForAgent: true,
     pilgrim: { firstName: "Test", lastName: "Pilgrim", phone: "8000000000" },
   }));
@@ -309,7 +335,7 @@ it("waits for an agent and charges only the reviewed booking on staff confirmati
   request.mockImplementation(async url => url === "/api/admin/book-pilgrim"
     ? Response.json({ reference: "PILGRIM-REF", booking: { id: "saved" } })
     : url === "/api/payments/admin-record" ? Response.json({ payment: { status: "verified" } }) : Response.json({ items: [] }));
-  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canApproveCommission: false, canTakePayment: true }));
   await click("Create Booking");
   expect(document.body.textContent).not.toContain("Other Pilgrim");
   const submitted = request.mock.calls.find(([url]) => url === "/api/admin/book-pilgrim")!;
@@ -325,13 +351,13 @@ it("waits for an agent and charges only the reviewed booking on staff confirmati
   expect(JSON.parse(charges[0][1].body)).toEqual({ method: "approved_wallet", checkoutId: "authorized", bookingId: "saved", amount: 100000 });
   expect(request.mock.calls.some(([url]) => url.includes("paystack"))).toBe(false);
   await click("Register Another for this Package");
-  expect(JSON.parse(localStorage.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
+  expect(JSON.parse(deskDraft.getItem("admin_pilgrim_draft:desk")!)).toMatchObject({
     step: 1, selectedAgentId: "", waitForAgent: false, customCommission: "",
   });
 });
 
 it.each([true, false])("saves staff registrations without crediting an old cash draft (payment access %s)", async canTakePayment => {
-  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
     step: 2, packageId: "package1", packageDateId: "a",
     pilgrim: { firstName: "Test", lastName: "Person", phone: "8000000000", passportExpiry: "2099-10-10" },
     travel: { departureCity: "Lagos" },
@@ -342,7 +368,7 @@ it.each([true, false])("saves staff registrations without crediting an old cash 
   request.mockImplementation(async (url: string) => url === "/api/admin/book-pilgrim"
     ? Response.json({ reference: "PILGRIM-REF", booking: { id: "saved" } })
     : Response.json({ accessCode: "access" }));
-  await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk" }));
+  await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk", canApproveCommission: false }));
   for (let step = 2; step <= 4; step++) {
     expect(document.body.textContent).not.toMatch(omitted);
     if (step === 4) expect(document.body.textContent).not.toContain("Departure City");
@@ -396,8 +422,8 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
     return Response.json({ id, booking: { id }, reference: "REF-" + id, status: "pending" });
   });
   if (staff) {
-    localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({ packageId: "package1", packageDateId: "a" }));
-    await render(h(AdminBookPilgrim, { canTakePayment: true, staffId: "desk" }));
+    deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({ packageId: "package1", packageDateId: "a" }));
+    await render(h(AdminBookPilgrim, { canTakePayment: true, staffId: "desk", canApproveCommission: false }));
     expect(document.body.textContent).toContain("Kano → Jeddah");
   } else {
     client.setQueryData(["packages-active"], client.getQueryData(["packages-for-booking"]));

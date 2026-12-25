@@ -310,7 +310,9 @@ const DEFAULT_PILGRIM: PilgrimState = {
 
 type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
 
-export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakePayment: boolean; staffId: string }) {
+import { deskDraft } from "@/lib/deskDraft";
+
+export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCommission }: { canTakePayment: boolean; staffId: string; canApproveCommission: boolean }) {
   const draftKey = "admin_pilgrim_draft:" + staffId;
   const [waitForAgent, setWaitForAgent] = useState(false);
   const { toast } = useToast();
@@ -345,6 +347,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   const [changingAgent, setChangingAgent] = useState(false);
   const [editingCommission, setEditingCommission] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [commissionReason, setCommissionReason] = useState("");
   const [customCommission, setCustomCommission] = useState<string>("");
   // Child / Infant entries for single mode
   const [childEntries, setChildEntries] = useState<Array<{
@@ -379,7 +382,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   useEffect(() => {
     try {
       // An unscoped legacy draft cannot be attributed safely on a shared desk.
-      const draft = localStorage.getItem(draftKey);
+      const draft = deskDraft.getItem(draftKey);
       if (draft) {
         const parsed = JSON.parse(draft);
         if (parsed.packageId) setPackageId(parsed.packageId);
@@ -404,7 +407,10 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
         if (parsed.selectedAgentId) {
           setSelectedAgentId(parsed.selectedAgentId);
           setWaitForAgent(parsed.waitForAgent === true && canTakePayment);
-          if (parsed.customCommission != null) setCustomCommission(String(parsed.customCommission));
+          if (canApproveCommission && parsed.customCommission != null) {
+            setCustomCommission(String(parsed.customCommission));
+            setCommissionReason(parsed.commissionReason || "");
+          }
         }
       }
     } catch (e) {
@@ -419,13 +425,13 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     if (step === 6 && result?.failed) return;
     try {
       if (step === 6) {
-        localStorage.removeItem(draftKey);
+        deskDraft.removeItem(draftKey);
         return;
       }
       registrationId.current ||= crypto.randomUUID();
-      localStorage.setItem(draftKey, JSON.stringify({ registrationId: registrationId.current, packageId, packageDateId, pilgrim, travel, step, phoneCode, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission }));
+      deskDraft.setItem(draftKey, JSON.stringify({ registrationId: registrationId.current, packageId, packageDateId, pilgrim, travel, step, phoneCode, pilgrimType, childEntries, selectedAgentId, waitForAgent, commissionReason, customCommission }));
     } catch { /* Keep the in-memory form usable when storage is unavailable. */ }
-  }, [packageId, packageDateId, pilgrim, travel, step, result?.failed, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission]);
+  }, [packageId, packageDateId, pilgrim, travel, step, result?.failed, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, waitForAgent, commissionReason, customCommission]);
 
   const { data: pkgData, isError: packageError, refetch: retryPackages } = useQuery({ queryKey: ["packages-for-booking"], queryFn: fetchPackages });
 
@@ -463,15 +469,15 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     setChangingAgent(false);
     setSelectedAgentId(id);
     setWaitForAgent(false);
-    setCustomCommission("");
+    setCustomCommission(""); setCommissionReason("");
     setEditingCommission(false);
   }
-  const invalidCommission = !!selectedAgentId && customCommission !== "" && !/^\d+(\.\d{1,2})?$/.test(customCommission);
+  const invalidCommission = !!selectedAgentId && customCommission !== "" && (!canApproveCommission || !commissionReason.trim() || !/^\d+(\.\d{1,2})?$/.test(customCommission));
   const agentIssue = addingAgent || changingAgent ? "Choose an agent or cancel the selection."
     : selectedAgentId && agentsError ? "Couldn’t verify the agent. Retry or remove the agent."
     : selectedAgentId && !agentsList ? "Checking agent…"
     : selectedAgentId && !selectedAgent ? "This agent is unavailable. Change or remove the agent."
-    : invalidCommission ? "Enter a non-negative commission with up to two decimal places." : "";
+    : invalidCommission ? "Enter a valid commission amount and approval reason." : "";
   const approvalRequested = Boolean(canTakePayment && selectedAgentId && waitForAgent);
   const canRegister = !agentIssue && isOnline && !!pkgData && !packageError && (!canTakePayment || paystackEnabled || approvalRequested);
 
@@ -708,7 +714,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       totalPrice: singleTotalPrice,
       pilgrimType,
       agentId: selectedAgentId || undefined,
-      customCommission: customCommission !== "" ? Number(customCommission) : undefined,
+      commissionReason: customCommission ? commissionReason.trim() : undefined, customCommission: customCommission !== "" ? Number(customCommission) : undefined,
       customData: {
         childrenExtra: childrenTotalSingle,
         childrenCount: childEntries.length,
@@ -769,7 +775,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     setPhoneCode("+234");
     setAiFields([]);
     setPaidIds([]);
-    try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
+    try { deskDraft.removeItem(draftKey); } catch { /* Storage is optional. */ }
     setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
     chooseAgent("");
     setPilgrim(DEFAULT_PILGRIM);
@@ -879,7 +885,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       <div className="mb-6">
         <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Direct Registration</p>
         <h1 className="text-2xl font-black text-[#0F172A]">Register Pilgrim</h1>
-        <p className="text-[#64748B] text-sm mt-0.5">Multi-step wizard for walk-in or phone bookings</p>
+        <p className="text-[#64748B] text-sm mt-0.5">Keep this tab open until you finish. Refreshing or signing out clears the draft.</p>
       </div>
 
       <ChannelRegistrationCard mode="staff" compact className="mb-4" />
@@ -1038,18 +1044,21 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                         <div>
                           <div className="flex items-center justify-between gap-2">
                             <label htmlFor="agent-commission" className="text-slate-700">Commission (₦)</label>
-                            <button type="button" className="min-h-10 font-semibold text-[#2D3199]" onClick={() => { setCustomCommission(""); setEditingCommission(false); }}>Use default</button>
+                            <button type="button" className="min-h-10 font-semibold text-[#2D3199]" onClick={() => { setCustomCommission(""); setCommissionReason(""); setEditingCommission(false); }}>Use default</button>
                           </div>
                           <Input id="agent-commission" type="number" min="0" step="0.01" value={customCommission}
                             onChange={event => setCustomCommission(event.target.value)} placeholder="Enter amount" />
+                          <Input aria-label="Commission approval reason" className="mt-2" maxLength={300}
+                            value={commissionReason} onChange={e => setCommissionReason(e.target.value)}
+                            placeholder="Reason for changing commission" />
                         </div>
                       ) : (
                         <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                           <span>Default commission · {selectedAgent.commissionType === "fixed"
                             ? "₦" + Number(selectedAgent.commissionRate).toLocaleString("en-NG")
                             : selectedAgent.commissionRate + "%"}</span>
-                          <button type="button" className="min-h-10 font-semibold text-[#2D3199] hover:underline"
-                            onClick={() => setEditingCommission(true)}>Edit commission</button>
+                          {canApproveCommission && <button type="button" className="min-h-10 font-semibold text-[#2D3199] hover:underline"
+                            onClick={() => setEditingCommission(true)}>Edit commission</button>}
                         </div>
                       )}
                     </>
@@ -1376,7 +1385,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                     try {
                       const data = await bookPilgrim({
                         packageId, packageDateId: p.packageDateId || undefined,
-                        agentId: selectedAgentId || undefined, customCommission: customCommission === "" ? undefined : Number(customCommission),
+                        agentId: selectedAgentId || undefined, commissionReason: customCommission ? commissionReason.trim() : undefined, customCommission: customCommission === "" ? undefined : Number(customCommission),
                         civility: p.civility, firstName: p.firstName, lastName: p.lastName,
                         fullName: `${p.firstName} ${p.lastName}`.trim(),
                         passportNumber: p.passportNumber, passportIssueDate: p.passportIssueDate,

@@ -510,7 +510,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/settings"     component={AdminSettings} />
               <Route path="/admin/ai"           component={AdminAiAssistant} />
               <Route path="/admin/book-pilgrim">
-                <AdminBookPilgrim key={profile.id} staffId={profile.id} canTakePayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
+                <AdminBookPilgrim key={profile.id} staffId={profile.id} canApproveCommission={!isStaffOnly || !!myPerms?.permissions?.includes("commission_approve")} canTakePayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
               </Route>
               <Route path="/admin/passports"    component={AdminPassports} />
               <Route path="/admin/users"        component={AdminUsers} />

@@ -6,14 +6,11 @@ import {
   packageBalanceKobo,
   packagePaystackMode,
   packageSalesModeAllowed,
-  packageVerificationKey,
+  canPayPackage,
+  retireExpiredPackageCheckouts,
   paystackKeyFingerprint,
 } from "./packagePaystack";
-import {
-  expiredUnpaidPaystackSession,
-  getPaystackSessionTimeout,
-  lookupPaystackTransaction,
-} from "./paystackProof";
+import { getPaystackSessionTimeout } from "./paystackProof";
 
 export interface ChannelPaystackCheckout {
   checkoutUrl: string;
@@ -25,7 +22,7 @@ export interface ChannelPaystackCheckout {
 }
 
 export interface ChannelPaymentLinkOptions {
-  /** Force generating a brand-new full-amount Paystack checkout link (retiring any unpaid active link). */
+  /** Request a new link only if the prior attempt is safely retired. */
   regenerate?: boolean;
 }
 
@@ -101,10 +98,10 @@ export async function createChannelPaystackPaymentLink(
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${booking.id} FOR UPDATE`);
     const freshBooking = await tx.query.bookingsTable.findFirst({
       where: eq(bookingsTable.id, booking.id),
-      columns: { id: true, status: true, isArchived: true, totalPrice: true, amountPaid: true },
+      columns: { id: true, userId: true, status: true, isArchived: true, totalPrice: true, amountPaid: true, parentBookingId: true, capacityHoldExpiresAt: true },
     });
     if (!freshBooking) throw new ChannelPaystackError("Booking not found.", 404);
-    if (freshBooking.status === "cancelled" || freshBooking.isArchived) {
+    if (!canPayPackage(freshBooking) || freshBooking.userId !== booking.userId) {
       throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
     }
     const fullBalanceKobo = packageBalanceKobo(freshBooking);
@@ -113,7 +110,8 @@ export async function createChannelPaystackPaymentLink(
     }
     const fullAmountNgn = Number((fullBalanceKobo / 100).toFixed(2));
 
-    const active = await tx.query.paymentsTable.findFirst({
+    const attempts = await tx.query.paymentsTable.findMany({
+      limit: 2,
       where: and(
         eq(paymentsTable.bookingId, booking.id),
         eq(paymentsTable.method, "paystack"),
@@ -123,13 +121,16 @@ export async function createChannelPaystackPaymentLink(
       orderBy: desc(paymentsTable.createdAt),
     });
 
+    if (attempts.length > 1)
+      throw new ChannelPaystackError("Multiple Paystack attempts require reconciliation.", 409);
+    const active = attempts[0];
     if (active) {
       const existingKobo = Math.round(Number(active.amount) * 100);
       const stillValid =
         active.status === "pending" &&
         Boolean(active.checkoutUrl) &&
-        (!active.checkoutExpiresAt || active.checkoutExpiresAt.getTime() > Date.now() + 60_000);
-      const sameMode = !active.checkoutMode || active.checkoutMode === mode;
+        !!active.checkoutExpiresAt && active.checkoutExpiresAt.getTime() > Date.now() + 60_000;
+      const sameMode = active.checkoutMode === mode && active.checkoutKeyFingerprint === fingerprint && !active.isArchived;
 
       // Only reuse when the active link matches the exact full remaining balance
       if (!options.regenerate && stillValid && existingKobo === fullBalanceKobo && sameMode) {
@@ -140,14 +141,14 @@ export async function createChannelPaystackPaymentLink(
           fullAmountNgn,
         };
       }
-      return {
-        action: "replace" as const,
-        existing: active,
-        fullBalanceKobo,
-        fullAmountNgn,
-      };
+      // Verify all outstanding attempts under the same lock used for settlement.
+      if (!await retireExpiredPackageCheckouts(tx, [booking.id])) {
+        throw new ChannelPaystackError("An earlier payment may still complete. Reuse the existing link or wait for verified expiry.", 409);
+      }
     }
 
+    const timeout = await getPaystackSessionTimeout(secretKey).catch(() => 0);
+    if (!timeout) throw new ChannelPaystackError("A verified Paystack session timeout is required.", 503);
     const paymentId = randomUUID();
     const reference = `RDH-${randomUUID()}`;
     const initializedAt = new Date();
@@ -162,6 +163,7 @@ export async function createChannelPaystackPaymentLink(
         status: "pending",
         reference,
         checkoutInitializedAt: initializedAt,
+        checkoutExpiresAt: new Date(initializedAt.getTime() + timeout * 1000),
         checkoutMode: mode,
         checkoutKeyFingerprint: fingerprint,
         notes: "Full-amount Paystack payment link initialized from AI registration",
@@ -175,9 +177,9 @@ export async function createChannelPaystackPaymentLink(
     };
   });
 
-  if (prep.action === "reuse" && prep.payment.checkoutUrl) {
+  if (prep.action === "reuse") {
     return {
-      checkoutUrl: prep.payment.checkoutUrl,
+      checkoutUrl: prep.payment.checkoutUrl!,
       reference: prep.payment.reference || "",
       amountNgn: Number(prep.payment.amount),
       expiresAt: prep.payment.checkoutExpiresAt ? prep.payment.checkoutExpiresAt.toISOString() : null,
@@ -187,89 +189,7 @@ export async function createChannelPaystackPaymentLink(
   }
 
   const { fullBalanceKobo, fullAmountNgn } = prep;
-  let draftPayment = prep.action === "initialize" ? prep.payment : null;
-
-  // Step 2: If replacing an active checkout, verify it wasn't already paid on Paystack before retiring
-  if (prep.action === "replace") {
-    const existing = prep.existing;
-    const ref = existing.reference || existing.paystackReference;
-    if (ref) {
-      const verifyKey = packageVerificationKey(existing, secretKey);
-      const verifyMode = packagePaystackMode(verifyKey);
-      if (verifyKey && verifyMode) {
-        try {
-          const gateway = await lookupPaystackTransaction(ref, verifyKey);
-          if (gateway?.status === "success") {
-            throw new ChannelPaystackError(
-              "A payment for this booking was already completed on Paystack and is settling. Refresh before generating another link.",
-              409,
-            );
-          }
-          if (
-            !options.regenerate &&
-            existing.status === "pending" &&
-            gateway &&
-            !["abandoned", "failed", "timeout"].includes(gateway.status)
-          ) {
-            const timeout = await getPaystackSessionTimeout(verifyKey).catch(() => 1800);
-            if (!expiredUnpaidPaystackSession(gateway, verifyMode, timeout, existing.checkoutExpiresAt, existing.createdAt)) {
-              throw new ChannelPaystackError(
-                "A previous Paystack checkout is currently in progress. Wait a moment or choose 'Replace with a fresh link' once confirmed unpaid.",
-                409,
-              );
-            }
-          }
-        } catch (err) {
-          if (err instanceof ChannelPaystackError) throw err;
-          const locallyExpired =
-            existing.status === "rejected" ||
-            !existing.checkoutUrl ||
-            Boolean(existing.checkoutExpiresAt && existing.checkoutExpiresAt.getTime() <= Date.now());
-          if (!locallyExpired) {
-            throw new ChannelPaystackError(
-              "Could not verify the previous Paystack payment status right now. Please retry shortly.",
-              503,
-            );
-          }
-        }
-      }
-    }
-
-    draftPayment = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT id FROM bookings WHERE id = ${booking.id} FOR UPDATE`);
-      await tx
-        .update(paymentsTable)
-        .set({ checkoutRetiredAt: new Date() })
-        .where(
-          and(
-            eq(paymentsTable.bookingId, booking.id),
-            eq(paymentsTable.method, "paystack"),
-            inArray(paymentsTable.status, ["pending", "rejected"]),
-            isNull(paymentsTable.checkoutRetiredAt),
-          ),
-        );
-      const paymentId = randomUUID();
-      const reference = `RDH-${randomUUID()}`;
-      const [created] = await tx
-        .insert(paymentsTable)
-        .values({
-          id: paymentId,
-          bookingId: booking.id,
-          userId: booking.userId,
-          amount: fullAmountNgn.toFixed(2),
-          method: "paystack",
-          status: "pending",
-          reference,
-          checkoutInitializedAt: new Date(),
-          checkoutMode: mode,
-          checkoutKeyFingerprint: fingerprint,
-          notes: "Full-amount Paystack payment link initialized from AI registration",
-        })
-        .returning();
-      return created;
-    });
-  }
-
+  const draftPayment = prep.payment;
   if (!draftPayment || !draftPayment.reference) {
     throw new ChannelPaystackError("Could not prepare Paystack payment record.", 500);
   }
@@ -281,15 +201,14 @@ export async function createChannelPaystackPaymentLink(
       ? booking.email
       : `pilgrim-${booking.id.slice(0, 8)}@flyraudah.com.ng`;
 
-  const timeoutSeconds = await getPaystackSessionTimeout(secretKey).catch(() => 1800);
-  const initializedAt = draftPayment.checkoutInitializedAt ?? new Date();
-  const expiresAt = timeoutSeconds > 0 ? new Date(initializedAt.getTime() + timeoutSeconds * 1000) : null;
+  const expiresAt = draftPayment.checkoutExpiresAt;
 
   let checkoutUrl: string | undefined;
   let accessCode: string | null = null;
   try {
     const response = await fetch("https://api.paystack.co/transaction/initialize", {
       method: "POST",
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
       headers: {
         Authorization: `Bearer ${secretKey}`,
@@ -325,26 +244,30 @@ export async function createChannelPaystackPaymentLink(
         502,
       );
     }
+    if (!/^https:\/\/checkout\.paystack\.com\/[A-Za-z0-9_-]+$/.test(payload.data.authorization_url))
+      throw new ChannelPaystackError("Invalid Paystack checkout address.", 502);
     checkoutUrl = payload.data.authorization_url;
     accessCode = payload.data.access_code || null;
   } catch (err) {
-    await db
-      .update(paymentsTable)
-      .set({ checkoutRetiredAt: new Date() })
-      .where(eq(paymentsTable.id, draftPayment.id))
-      .catch(() => {});
+    // No URL was published. Do not retire an uncertain gateway result on a network error.
     if (err instanceof ChannelPaystackError) throw err;
     throw new ChannelPaystackError("Paystack is temporarily unreachable. Please retry.", 502);
   }
 
-  await db
-    .update(paymentsTable)
-    .set({
-      checkoutUrl,
-      checkoutAccessCode: accessCode,
-      checkoutExpiresAt: expiresAt,
-    })
-    .where(eq(paymentsTable.id, draftPayment.id));
+  await db.transaction(async tx => {
+    const [current] = await tx.select().from(bookingsTable)
+      .where(eq(bookingsTable.id, booking.id)).for("update");
+    if (!current || current.userId !== booking.userId || !canPayPackage(current) ||
+        packageBalanceKobo(current) !== fullBalanceKobo || !expiresAt || expiresAt.getTime() <= Date.now())
+      throw new ChannelPaystackError("The booking changed. Refresh before sending a payment link.", 409);
+    const [saved] = await tx.update(paymentsTable).set({ checkoutUrl, checkoutAccessCode: accessCode })
+      .where(and(eq(paymentsTable.id, draftPayment.id), eq(paymentsTable.bookingId, current.id),
+        eq(paymentsTable.status, "pending"), eq(paymentsTable.isArchived, false),
+        eq(paymentsTable.amount, draftPayment.amount), eq(paymentsTable.checkoutInitializedAt, draftPayment.checkoutInitializedAt!),
+        isNull(paymentsTable.checkoutRetiredAt),
+        isNull(paymentsTable.checkoutUrl))).returning({ id: paymentsTable.id });
+    if (!saved) throw new ChannelPaystackError("This checkout is no longer current. Refresh the booking.", 409);
+  });
 
   return {
     checkoutUrl,
@@ -395,6 +318,9 @@ export async function getLatestBookingPaymentLinks(
     .where(
       and(
         inArray(paymentsTable.bookingId, uniqueIds),
+        eq(paymentsTable.isArchived, false),
+        eq(paymentsTable.status, "pending"),
+        isNull(paymentsTable.checkoutRetiredAt),
         eq(paymentsTable.method, "paystack"),
       ),
     )
@@ -403,7 +329,7 @@ export async function getLatestBookingPaymentLinks(
   const now = Date.now();
   for (const row of rows) {
     if (!row.checkoutUrl || result.has(row.bookingId)) continue;
-    if (row.checkoutRetiredAt && row.status !== "verified") continue;
+    if (!row.checkoutExpiresAt) continue;
     result.set(row.bookingId, {
       checkoutUrl: row.checkoutUrl,
       reference: row.reference || "",

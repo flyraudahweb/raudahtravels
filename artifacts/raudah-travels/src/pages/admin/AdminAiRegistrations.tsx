@@ -642,7 +642,6 @@ export default function AdminAiRegistrations() {
   // Dedicated Paystack Payment Link modal state (for Approved submissions — strictly full payment)
   const [paymentModalSub, setPaymentModalSub] = useState<AiSubmission | null>(null);
   const [payCustomMessage, setPayCustomMessage] = useState("");
-  const [payRegenerate, setPayRegenerate] = useState(false);
   const [generatedLink, setGeneratedLink] = useState<ActivePaymentLinkSummary | null>(null);
   const [lastSentSuccess, setLastSentSuccess] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
@@ -864,7 +863,6 @@ export default function AdminAiRegistrations() {
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
       setGeneratedLink(result.paymentCheckout);
-      setPayRegenerate(false);
       const channelLabel = result.channel === "whatsapp" ? "WhatsApp" : "Telegram";
       setLastSentSuccess(
         result.sentToChat
@@ -996,7 +994,6 @@ export default function AdminAiRegistrations() {
   function openPaymentModal(sub: AiSubmission) {
     setPaymentModalSub(sub);
     setPayCustomMessage("");
-    setPayRegenerate(false);
     setLastSentSuccess(null);
     setGeneratedLink(sub.activePaymentLink && !sub.activePaymentLink.expired ? sub.activePaymentLink : null);
   }
@@ -1004,7 +1001,6 @@ export default function AdminAiRegistrations() {
   function closePaymentModal() {
     setPaymentModalSub(null);
     setPayCustomMessage("");
-    setPayRegenerate(false);
     setLastSentSuccess(null);
     setGeneratedLink(null);
   }
@@ -1027,7 +1023,7 @@ export default function AdminAiRegistrations() {
       id: paymentModalSub.id,
       payload: {
         sendToChat,
-        regenerate: payRegenerate || isPreviousExpired || undefined,
+        regenerate: isPreviousExpired || undefined,
         customMessage: payCustomMessage.trim() || undefined,
       },
     });
@@ -3012,17 +3008,10 @@ export default function AdminAiRegistrations() {
                   </pre>
                 </details>
 
-                {/* 6. Subtle Regenerate option (only shown when an unexpired active link already exists) */}
                 {activeLink && (
-                  <label className="flex items-center gap-2 text-xs text-[#64748B] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={payRegenerate}
-                      onChange={(e) => setPayRegenerate(e.target.checked)}
-                      className="rounded border-[#CBD5E1]"
-                    />
-                    Replace existing active link with a brand-new Paystack URL
-                  </label>
+                  <p className="text-xs text-slate-600">
+                    Resending uses this same link. A new link is available after Paystack confirms expiry.
+                  </p>
                 )}
 
                 {/* 7. Primary & Secondary Actions */}
@@ -3035,7 +3024,7 @@ export default function AdminAiRegistrations() {
                     className="rounded-xl text-xs h-10 px-4 gap-1.5 border-[#DCE3F0]"
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    {activeLink && !payRegenerate ? "Refresh Link Only" : "Generate Link Only"}
+                    {activeLink ? "Check Existing Link" : "Generate Link Only"}
                   </Button>
                   <Button
                     type="button"
@@ -3050,7 +3039,7 @@ export default function AdminAiRegistrations() {
                     <Send className="w-3.5 h-3.5" />
                     {paymentLinkMutation.isPending
                       ? `Sending to ${channelLabel}…`
-                      : activeLink && !payRegenerate
+                      : activeLink
                         ? `Send Full Payment Link via ${channelLabel}`
                         : `Generate & Send via ${channelLabel}`}
                   </Button>

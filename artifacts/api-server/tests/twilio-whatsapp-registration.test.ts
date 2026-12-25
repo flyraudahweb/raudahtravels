@@ -1132,7 +1132,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(sender, "", "image", jpg);
     const confirmPrompt = mocks.twilioSend.mock.calls.at(-1)?.[1];
     expect(confirmPrompt?.text).toContain("Musa Kano");
-    expect(confirmPrompt?.text).toContain("A90011223");
+    expect(confirmPrompt?.text).not.toContain("A90011223");
+    expect(confirmPrompt?.text).toContain("••••223");
 
     await waTurn(sender, "1"); // quickChoice for "confirm"
     const submissions = (await dbModule.pool.query("SELECT * FROM ai_registration_submissions")).rows;
@@ -1709,19 +1710,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
         ),
       ).toBe(true);
 
-      // 7. Regenerate retires old checkout and creates a fresh full-balance Paystack link (₦150,000 = 15,000,000 kobo)
-      const regenRes = await api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {
-        sendToChat: false,
-        regenerate: true,
-      });
-      expect(regenRes.status).toBe(200);
-      const regenBody = await regenRes.json();
-      expect(regenBody.paymentCheckout.checkoutUrl).toBe("https://checkout.paystack.com/link-2");
-      expect(regenBody.paymentCheckout.amountNgn).toBe(150_000);
-      expect(regenBody.paymentCheckout.reused).toBe(false);
-      expect(regenBody.sentToChat).toBe(false);
-      expect(paystackCalls[1].body.amount).toBe(15_000_000);
-      expect(paystackCalls[1].body.metadata.paymentMode).toBe("full");
+      // Regeneration cannot supersede a still-payable link, even with concurrent requests.
+      const attempts = await Promise.all([1, 2].map(() =>
+        api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", { sendToChat: false, regenerate: true })));
+      expect(attempts.map(r => r.status)).toEqual([409, 409]);
+      expect(paystackCalls).toHaveLength(1);
 
       // 8. Rejects payment link once booking is fully paid (409)
       await dbModule.pool.query("UPDATE bookings SET amount_paid = total_price, status = 'confirmed' WHERE id = $1", [
@@ -3766,7 +3759,12 @@ describe("real PostgreSQL + Express E2E layer", () => {
       .at(-1)?.[1];
     expect(hubReply?.text).toContain(`Booking Hub · ${booking.reference}`);
     expect(hubReply?.text).toContain("Maryam Abubakar");
-    expect(hubReply?.text).toContain("Urgent Umrah batch");
+    expect(hubReply?.text).not.toContain("Urgent Umrah batch");
+    expect(hubReply?.text).not.toMatch(/A99887766|08035556666|Payment:/);
+    await waTurn(visaStaffWa, `/visa ${booking.reference} approved VSA-998877 Visa issued`);
+    expect((await dbModule.pool.query("SELECT status FROM visa_applications WHERE booking_id=$1", [booking.id])).rows[0].status).toBe("awaiting_payment");
+    await dbModule.pool.query("UPDATE bookings SET status='confirmed', amount_paid=total_price WHERE id=$1", [booking.id]);
+    await dbModule.pool.query("UPDATE visa_applications SET status='pending' WHERE booking_id=$1", [booking.id]);
     expect(hubReply?.buttons?.map((b: any) => b.id)).toContain(`bk_visa:${booking.id}`);
     expect(hubReply?.buttons?.map((b: any) => b.id)).not.toContain(`bk_pass:${booking.id}`);
 
@@ -3855,7 +3853,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
       .join("\n");
     expect(findText).toContain(`Booking Hub · ${booking.reference}`);
     expect(findText).toContain("Maryam Abubakar");
-    expect(findText).toContain("VSA-998877");
+    expect(findText).not.toContain("VSA-998877");
+    expect(findText).not.toMatch(/A99887766|08035556666|Payment:|Visa Status:|Passport Status:/);
 
     mocks.twilioSend.mockClear();
     await waTurn(regStaffWa, `/note ${booking.reference} VIP wheelchair needed`);
@@ -3864,7 +3863,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
       .map(([, reply]) => String(reply?.text || ""))
       .join("\n");
     expect(noteText).toContain("Department note saved");
-    expect(noteText).toContain("VIP wheelchair needed");
+    expect(noteText).not.toContain("VIP wheelchair needed");
 
     mocks.twilioSend.mockClear();
     await waTurn(regStaffWa, "/menu");

@@ -6,6 +6,7 @@ import pinoHttp from "pino-http";
 import { clerkMiddleware, getAuth } from "@clerk/express";
 import { publishableKeyFromHost } from "@clerk/shared/keys";
 import router from "./routes";
+import { activeAccount } from "./middlewares/activeAccount";
 import otaRouter from "./routes/ota.js";
 import { mobileOtaRouter, mobileOtaError } from "./services/ota/mobileRoutes";
 import { logger } from "./lib/logger";
@@ -142,6 +143,12 @@ app.use("/api", (req, res, next) => {
     return res.status(429).json({ error: "Too many requests. Please slow down and try again shortly." });
   }
   return next();
+});
+
+app.use("/api", (req, res, next) => {
+  // Provider callbacks authenticate separately and must settle independently of browser sessions.
+  if (throttleExempt.test(req.originalUrl)) return next();
+  return activeAccount(req, res, next);
 });
 
 app.use("/api/ota/v1", mobileOtaRouter(otaRouter));

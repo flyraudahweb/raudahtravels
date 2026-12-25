@@ -296,6 +296,8 @@ beforeAll(async () => {
   app.use("/api", (await import("../src/routes/documents")).default);
   app.use("/api", (await import("../src/routes/documentLibrary")).default);
   app.use("/api", (await import("../src/routes/upload")).default);
+  app.use("/api", (await import("../src/middlewares/activeAccount")).activeAccount);
+  app.use("/api", (await import("../src/routes/dashboard")).default);
   app.use("/api", (await import("../src/routes/admin")).default);
   app.use("/api", (await import("../src/routes/backup")).default);
   app.use((await import("../src/services/ota/mobileRoutes")).mobileOtaError);
@@ -2778,6 +2780,63 @@ async function packageFixture(references = ["RDH-package"]) {
   return bookingId;
 }
 describe("dashboard reconciliation", () => {
+  it("checks live account, agency and page permissions on dashboard reads", async () => {
+    const staff = randomUUID(), owner = randomUUID(), agency = randomUUID();
+    await module.db.insert(module.profilesTable).values([
+      { id: staff, clerkUserId: staff, fullName: "Desk", email: "desk-sec@example.test", role: "staff" },
+      { id: owner, clerkUserId: owner, fullName: "Owner", email: "owner-sec@example.test", role: "agent" },
+    ]);
+    await module.db.insert(module.agentsTable).values({ id: agency, userId: owner, businessName: "Agency", status: "active" });
+    const get = (path: string, id: string) => legacyRequest(path, id, undefined, "GET");
+    expect((await get("/dashboard/admin-overview", staff)).status).toBe(403);
+    expect((await get("/dashboard/activity", staff)).status).toBe(403);
+    expect((await get("/dashboard/agent-overview", "user")).status).toBe(403);
+    expect((await get("/dashboard/agent-overview", owner)).status).toBe(200);
+    await module.db.update(module.agentsTable).set({ status: "suspended" }).where(eq(module.agentsTable.id, agency));
+    expect((await get("/dashboard/agent-overview", owner)).status).toBe(403);
+    await module.db.update(module.profilesTable).set({ accountStatus: "blocked" }).where(eq(module.profilesTable.id, owner));
+    for (const path of ["/my-visa", "/dashboard/summary", "/dashboard/amendments", "/dashboard/my-trips"])
+      expect([403, 404]).toContain((await get(path, owner)).status);
+  });
+
+  it("requires approval authority and a recorded reason for commission overrides", async () => {
+    const staff = randomUUID(), owner = randomUUID(), agentId = randomUUID();
+    await module.db.insert(module.profilesTable).values([
+      { id: staff, clerkUserId: staff, fullName: "Desk", email: "desk-commission@example.test", role: "staff" },
+      { id: owner, clerkUserId: owner, fullName: "Owner", email: "owner-commission@example.test", role: "agent" },
+    ]);
+    await module.db.insert(module.agentsTable).values({ id: agentId, userId: owner, businessName: "Agency", status: "active" });
+    await packageFixture([]);
+    const packageId = (await module.db.query.packagesTable.findFirst())!.id;
+    const assign = (permissions: string[]) => legacyRequest("/admin/staff/" + staff + "/permissions", "super", { permissions }, "PUT");
+    const create = (commissionReason?: string) => legacyRequest("/admin/book-pilgrim", staff, {
+      packageId, agentId, firstName: "First", lastName: "Guest", customCommission: 10000, commissionReason,
+    });
+    await assign(["register_pilgrim"]);
+    expect((await create("Approved terms")).status).toBe(403);
+    await assign(["register_pilgrim", "commission_approve"]);
+    expect((await create()).status).toBe(400);
+    const response = await create("Approved terms");
+    expect(response.status).toBe(201);
+    const audit = await module.db.query.userActivityTable.findFirst({
+      where: eq(module.userActivityTable.eventType, "commission_override"),
+    });
+    expect(audit).toMatchObject({ userId: staff, metadata: { amount: 10000, reason: "Approved terms" } });
+  });
+
+  it("prevents duplicate visas, unpaid approvals and forged processor attribution", async () => {
+    const bookingId = await packageFixture([]);
+    const create = () => legacyRequest("/admin/visa", "super", { bookingId });
+    const results = await Promise.all([create(), create()]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    const visa = await results.find(r => r.status === 201)!.json();
+    expect(visa.status).toBe("awaiting_payment");
+    const approve = () => legacyRequest("/admin/visa/" + visa.id, "super", { status: "approved", updatedAt: visa.updatedAt, processedBy: "other" }, "PUT");
+    expect((await approve()).status).toBe(409);
+    await module.db.update(module.bookingsTable).set({ status: "confirmed", amountPaid: "200000" }).where(eq(module.bookingsTable.id, bookingId));
+    await module.db.update(module.visaApplicationsTable).set({status: "pending"}).where(eq(module.visaApplicationsTable.id, visa.id));
+    expect(await (await approve()).json()).toMatchObject({ status: "approved", processedBy: "super" });
+  });
   it("allows passport filters without disclosing agent or staff records", async () => {
     const staff = randomUUID(), owner = randomUUID(), agentId = randomUUID();
     await module.db.insert(module.profilesTable).values([
