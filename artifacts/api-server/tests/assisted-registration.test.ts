@@ -367,7 +367,7 @@ it.each([true, false])("saves staff registrations without crediting an old cash 
   vi.stubGlobal("PaystackPop", class { resumeTransaction = resumeTransaction; });
   request.mockImplementation(async (url: string) => url === "/api/admin/book-pilgrim"
     ? Response.json({ reference: "PILGRIM-REF", booking: { id: "saved" } })
-    : Response.json({ accessCode: "access" }));
+    : Response.json({ accessCode: "access", reference: "RDH-staff" }));
   await render(h(AdminBookPilgrim, { canTakePayment, staffId: "desk", canApproveCommission: false }));
   for (let step = 2; step <= 4; step++) {
     expect(document.body.textContent).not.toMatch(omitted);
@@ -389,6 +389,36 @@ it.each([true, false])("saves staff registrations without crediting an old cash 
   const attempts = request.mock.calls.filter(([url]) => url === "/api/payments/paystack/initialize");
   expect(attempts).toHaveLength(canTakePayment ? 2 : 0);
   for (const [, options] of attempts) expect(JSON.parse(options.body)).toEqual({ bookingId: "saved" });
+});
+
+it("keeps a staff booking available when the popup fails and only marks it paid after verification", async () => {
+  deskDraft.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 2, packageId: "package1", packageDateId: "a",
+    pilgrim: { firstName: "Test", lastName: "Person", phone: "8000000000", passportExpiry: "2099-10-10" },
+    travel: { departureCity: "Lagos" },
+  }));
+  vi.stubGlobal("PaystackPop", class { resumeTransaction() { throw new Error("Unavailable"); } });
+  const url = "https://checkout.paystack.com/desk";
+  let paid = false;
+  request.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/book-pilgrim") return Response.json({ reference: "DESK-REF", booking: { id: "saved" } });
+    if (path.endsWith("/initialize")) return Response.json({ accessCode: "access", reference: "RDH-staff", authorizationUrl: url });
+    return Response.json({ verified: true, bookingConfirmed: paid,
+      balance: { amountPaid: 100000, totalPrice: 100000, status: paid ? "confirmed" : "pending" },
+      payment: { id: "payment", bookingId: "saved", amount: 100000, status: "verified", method: "paystack",
+        reference: "RDH-staff", createdAt: "2026-01-01T00:00:00Z" } });
+  });
+  await render(h(AdminBookPilgrim, { canTakePayment: true, staffId: "desk", canApproveCommission: false }));
+  for (let step = 2; step <= 4; step++) await click("Continue");
+  await click("Create Booking");
+  expect(document.querySelector('a[target="_blank"]')?.getAttribute("href")).toBe(url);
+  await click("Check payment status");
+  expect(document.body.textContent).not.toContain("Payment verified");
+  paid = true;
+  await click("Check payment status");
+  expect(document.body.textContent).toContain("Payment verified");
+  expect(request.mock.calls.filter(([path]) => path.endsWith("/initialize"))).toHaveLength(1);
+  expect(request.mock.calls.filter(([path]) => path.endsWith("/book-pilgrim"))).toHaveLength(1);
 });
 
 it.each(["paystack", "wallet"])("limits agent registration to Pay Online or wallet (%s)", async method => {

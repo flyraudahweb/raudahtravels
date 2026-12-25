@@ -260,20 +260,21 @@ export interface ReceiptData {
 }
 
 export function buildReceiptEmail(data: ReceiptData): string {
-  const fmt = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 });
+  const safe = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const fmt = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const amountStr = fmt.format(data.amount);
   const dateStr = (data.date ?? new Date()).toLocaleDateString("en-NG", { day: "2-digit", month: "long", year: "numeric" });
   const methodLabel = data.method === "paystack" ? "Online (Paystack)" : data.method === "bank_transfer" ? "Bank Transfer" : data.method;
 
   const rows = [
-    ["Pilgrim Name", data.pilgrimName],
-    data.bookingRef ? ["Booking Reference", data.bookingRef] : null,
-    data.packageName ? ["Package", data.packageName] : null,
-    ["Amount Paid", `<span style="color:#FF3B00;font-weight:800;">${amountStr}</span>`],
+    ["Pilgrim Name", safe(data.pilgrimName)],
+    data.bookingRef ? ["Booking Reference", safe(data.bookingRef)] : null,
+    data.packageName ? ["Package", safe(data.packageName)] : null,
+    ["Amount Paid", `<span style="color:#2D3199;font-weight:800;">${amountStr}</span>`],
     ["Payment Method", methodLabel],
-    data.reference ? ["Transaction Reference", data.reference] : null,
+    data.reference ? ["Transaction Reference", safe(data.reference)] : null,
     ["Payment Date", dateStr],
-    ["Status", `<span style="background:#DCFCE7;color:#16A34A;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;">CONFIRMED</span>`],
+    ["Status", `<span style="background:#DCFCE7;color:#16A34A;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;">VERIFIED</span>`],
   ].filter(Boolean) as [string, string][];
 
   const tableRows = rows.map(([label, value]) => `
@@ -287,16 +288,16 @@ export function buildReceiptEmail(data: ReceiptData): string {
       <div style="display:inline-block;background:#DCFCE7;border-radius:50%;width:64px;height:64px;line-height:64px;text-align:center;margin-bottom:16px;">
         <span style="font-size:28px;">✓</span>
       </div>
-      <h1 style="margin:0 0 8px;color:#0F172A;font-size:24px;font-weight:800;">Payment Confirmed!</h1>
-      <p style="margin:0;color:#64748B;font-size:15px;">As-salamu alaykum, ${data.pilgrimName}. Your payment has been received and your booking is confirmed.</p>
+      <h1 style="margin:0 0 8px;color:#0F172A;font-size:24px;font-weight:800;">Payment receipt</h1>
+      <p style="margin:0;color:#64748B;font-size:15px;">As-salamu alaykum, ${safe(data.pilgrimName)}. Your payment has been verified. Keep this receipt for your records.</p>
     </div>
     <div style="background:#F8FAFF;border-radius:12px;padding:24px;margin-bottom:28px;">
       <p style="margin:0 0 16px;color:#2D3199;font-size:12px;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;">Payment Details</p>
       <table width="100%" cellpadding="0" cellspacing="0">${tableRows}</table>
     </div>
-    <div style="background:linear-gradient(135deg,#FFF7F5 0%,#FFF0EC 100%);border:1px solid #FFDDD5;border-radius:12px;padding:20px;text-align:center;margin-bottom:28px;">
-      <p style="margin:0;color:#FF3B00;font-size:28px;font-weight:800;">${amountStr}</p>
-      <p style="margin:4px 0 0;color:#64748B;font-size:13px;">Total Amount Paid</p>
+    <div style="background:linear-gradient(135deg,#EFF2FF 0%,#F7F8FF 100%);border:1px solid #DCE3F0;border-radius:12px;padding:20px;text-align:center;margin-bottom:28px;">
+      <p style="margin:0;color:#2D3199;font-size:28px;font-weight:800;">${amountStr}</p>
+      <p style="margin:4px 0 0;color:#64748B;font-size:13px;">Amount received</p>
     </div>
     <p style="color:#64748B;font-size:14px;line-height:1.6;text-align:center;margin:0;">
       Jazakallah Khayran for choosing Raudah Travels &amp; Tours for your pilgrimage journey.<br/>

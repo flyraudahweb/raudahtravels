@@ -149,31 +149,46 @@ export default function AgentBookings() {
   const { toast } = useToast();
   const [openingOnline, setOpeningOnline] = useState<string | null>(null);
   const onlinePaymentInFlight = useRef(false);
+  const [returned, setReturned] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    const reference = query.get("reference") || query.get("trxref");
+    return reference ? { reference, bookingId: query.get("paidBookingId") || undefined } : null;
+  });
+  const [checking, setChecking] = useState(false);
   const checkedReturn = useRef(false);
 
-  useEffect(() => {
-    if (checkedReturn.current) return;
-    const url = new URL(window.location.href);
-    const reference = url.searchParams.get("reference") || url.searchParams.get("trxref");
-    if (!reference) return;
-    checkedReturn.current = true;
-    void verifyAgentPackagePayment(reference).then(async (verified) => {
-      if (verified) {
-        toast({ title: "Payment verified" });
-        await queryClient.invalidateQueries({ queryKey: ["agent-clients-bookings"] });
+  async function checkReturn() {
+    if (!returned || onlinePaymentInFlight.current) return;
+    onlinePaymentInFlight.current = true;
+    setChecking(true);
+    try {
+      const paid = await verifyAgentPackagePayment(returned.reference, returned.bookingId);
+      toast(paid ? { title: "Payment verified and booking fully paid" }
+        : { title: "Payment received", description: "Review the booking balance before continuing." });
+      setReturned(null);
+      const url = new URL(window.location.href);
+      if ((url.searchParams.get("reference") || url.searchParams.get("trxref")) === returned.reference) {
+        for (const key of ["reference", "trxref", "paidBookingId"]) url.searchParams.delete(key);
+        window.history.replaceState(window.history.state, "", url);
       }
-    }).catch(() => {
-      toast({ title: "Payment confirmation pending", description: "Check the balance on this booking before paying again." });
-    }).finally(() => {
-      if (window.location.pathname !== url.pathname) return;
-      url.searchParams.delete("reference");
-      url.searchParams.delete("trxref");
-      window.history.replaceState(window.history.state, "", url);
-    });
-  }, [queryClient, toast]);
+      await Promise.all(["agent-clients-bookings", "agent-clients"].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })));
+    } catch {
+      toast({ title: "Payment confirmation pending", description: "Check this payment before paying again." });
+    } finally {
+      onlinePaymentInFlight.current = false;
+      setChecking(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!returned || checkedReturn.current) return;
+    checkedReturn.current = true;
+    void checkReturn();
+  }, [returned]);
 
   async function payOnline(bookingId: string) {
-    if (onlinePaymentInFlight.current) return;
+    if (onlinePaymentInFlight.current || (returned && (!returned.bookingId || returned.bookingId === bookingId))) return;
     onlinePaymentInFlight.current = true;
     setOpeningOnline(bookingId);
     try {
@@ -334,6 +349,14 @@ export default function AgentBookings() {
         </Button>
       </div>
 
+      {returned && <div role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+        <p className="break-all">Checking payment {returned.reference}. If you were debited, do not pay again.</p>
+        <Button className="mt-2" disabled={checking || !!openingOnline} onClick={() => void checkReturn()}>
+          {checking ? "Checking…" : "Check payment status"}
+        </Button>
+        {!checking && <Link href="/agent/bookings" className="ml-3 underline" onClick={() => setReturned(null)}>Back to bookings</Link>}
+      </div>}
+
       {/* Filter pills */}
       <div className="flex items-center gap-2 flex-wrap">
         {FILTERS.map((f) => (
@@ -465,16 +488,16 @@ export default function AgentBookings() {
                         </div>
                         {(b.status === "pending" || b.status === "confirmed") && b.totalPrice > b.amountPaid && (
                           <div className="flex flex-wrap items-center gap-2 mt-2">
-                            <Button variant="outline" size="sm" disabled={!!openingOnline}
+                            <Button variant="outline" size="sm" disabled={!!openingOnline || checking || !!(returned && (!returned.bookingId || returned.bookingId === b.id))}
                               className="rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
                               onClick={() => void payOnline(b.id)}>
                               <CreditCard className="w-3.5 h-3.5" />
-                              {openingOnline === b.id ? "Opening…" : "Pay online"}
+                              {openingOnline === b.id ? "Opening…" : "Pay full balance online"}
                             </Button>
                             <Button
                               size="sm"
                               className="bg-[#FF3B00] hover:bg-[#D63200] text-white rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
-                              onClick={() => openRecordPayment(b)}
+                              disabled={checking || !!openingOnline || !!(returned && (!returned.bookingId || returned.bookingId === b.id))} onClick={() => openRecordPayment(b)}
                             >
                               <Plus className="w-3.5 h-3.5" /> Add Payment
                             </Button>

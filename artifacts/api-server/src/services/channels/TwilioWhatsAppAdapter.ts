@@ -1,3 +1,4 @@
+import { receiptMediaUrl } from "../payments/receiptPdf";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   getRegistrationConfig,
@@ -431,6 +432,17 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Messages.json`;
     const authHeader = `Basic ${Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64")}`;
 
+    const journeySid = process.env.TWILIO_JOURNEY_CONTENT_SID?.trim();
+    if (reply.journeyUpdate && journeySid) {
+      reply = { ...reply, twilioContent: { contentSid: journeySid,
+        variables: { "1": reply.journeyUpdate.reference, "2": reply.journeyUpdate.summary } } };
+    }
+    if (reply.paystackReceiptId) {
+      await sendWithRetry(endpoint, authHeader, new URLSearchParams({
+        From: from, To: to, MediaUrl: receiptMediaUrl(reply.paystackReceiptId),
+      }));
+      return;
+    }
     let sentWithContentSid = false;
     if (reply.twilioContent?.contentSid) {
       const form = new URLSearchParams({

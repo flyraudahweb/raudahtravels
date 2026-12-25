@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { portraitUrl, preparePrintedPortraits } from "@/lib/portrait";
 import { useState, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -31,6 +33,7 @@ interface Pilgrim {
   mahramName?: string;
   mahramRelationship?: string;
   package?: { id?: string; name: string; type: string; category?: string };
+  passportCopyUrl?: string | null;
   profilePhotoUrl?: string | null;
   user?: { email: string; avatarUrl?: string | null };
 }
@@ -112,6 +115,8 @@ function NigerianFlag({ w = 60, h = 40 }: { w?: number; h?: number }) {
 // ─── Landscape Card (800 × 450) ──────────────────────────────────────────────
 
 function LandscapeCard({ pilgrim }: { pilgrim: Pilgrim }) {
+  const photo = portraitUrl(pilgrim);
+  const [failed, setFailed] = useState("");
   const parts = (pilgrim.fullName || "").trim().split(/\s+/);
   const firstName = parts.length > 1 ? parts.slice(0, -1).join(" ") : (parts[0] || "—");
   const lastName  = parts.length > 1 ? parts[parts.length - 1] : "—";
@@ -156,8 +161,14 @@ function LandscapeCard({ pilgrim }: { pilgrim: Pilgrim }) {
       <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
         {/* Photo */}
         <div style={{ width: 178, background: "#F1F3FC", display: "flex", alignItems: "center", justifyContent: "center", borderRight: "1.5px solid #C7CCF0", flexShrink: 0, padding: 14 }}>
-          {(pilgrim.profilePhotoUrl || pilgrim.user?.avatarUrl) ? (
-            <img src={pilgrim.profilePhotoUrl || pilgrim.user?.avatarUrl || ""} alt="" style={{ width: 142, height: 168, objectFit: "cover", border: t.photoBorder, borderRadius: 4 }} />
+          {photo && failed !== photo ? (
+            <img key={photo} src={photo} alt="Pilgrim portrait"
+              onLoad={({ currentTarget: img }) => {
+                if (img.naturalWidth <= img.naturalHeight * 1.05) img.style.visibility = "visible";
+                else setFailed(photo);
+              }}
+              onError={() => setFailed(photo)}
+              style={{ visibility: "hidden", width: 142, height: 168, objectFit: "cover", border: t.photoBorder, borderRadius: 4 }} />
           ) : (
             <div style={{ width: 142, height: 168, border: t.photoBorder, borderRadius: 4, background: t.photoPlaceholderBg, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
               <div style={{ color: t.photoPlaceholderText, fontSize: 46, fontWeight: 900, fontFamily: "Arial, sans-serif", lineHeight: 1 }}>{initials}</div>
@@ -201,6 +212,8 @@ function LandscapeCard({ pilgrim }: { pilgrim: Pilgrim }) {
 // ─── Portrait Card (450 × 640) ───────────────────────────────────────────────
 
 function PortraitCard({ pilgrim }: { pilgrim: Pilgrim }) {
+  const photo = portraitUrl(pilgrim);
+  const [failed, setFailed] = useState("");
   const parts = (pilgrim.fullName || "").trim().split(/\s+/);
   const firstName = parts.length > 1 ? parts.slice(0, -1).join(" ") : (parts[0] || "—");
   const lastName  = parts.length > 1 ? parts[parts.length - 1] : "—";
@@ -251,8 +264,14 @@ function PortraitCard({ pilgrim }: { pilgrim: Pilgrim }) {
         {/* Left col: photo + reg + QR */}
         <div style={{ width: 128, display: "flex", flexDirection: "column", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {/* Photo */}
-          {(pilgrim.profilePhotoUrl || pilgrim.user?.avatarUrl) ? (
-            <img src={pilgrim.profilePhotoUrl || pilgrim.user?.avatarUrl || ""} alt="" style={{ width: 114, height: 138, objectFit: "cover", border: t.photoBorder, borderRadius: 4 }} />
+          {photo && failed !== photo ? (
+            <img key={photo} src={photo} alt="Pilgrim portrait"
+              onLoad={({ currentTarget: img }) => {
+                if (img.naturalWidth <= img.naturalHeight * 1.05) img.style.visibility = "visible";
+                else setFailed(photo);
+              }}
+              onError={() => setFailed(photo)}
+              style={{ visibility: "hidden", width: 114, height: 138, objectFit: "cover", border: t.photoBorder, borderRadius: 4 }} />
           ) : (
             <div style={{ width: 114, height: 138, border: t.photoBorder, borderRadius: 4, background: t.photoPlaceholderBg, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
               <div style={{ color: t.photoPlaceholderText, fontSize: 34, fontWeight: 900, fontFamily: "Arial, sans-serif", lineHeight: 1 }}>{initials}</div>
@@ -424,13 +443,13 @@ export default function AdminIdTags() {
       const portrait = cardType === "portrait" || cardType === "both";
       const landscape = cardType === "landscape" || cardType === "both";
       
-      const photoUrl = p.profilePhotoUrl || p.user?.avatarUrl;
+      const photoUrl = portraitUrl(p);
       const lPhotoHtml = photoUrl
-        ? `<img src="${photoUrl}" style="width:142px;height:168px;object-fit:cover;border:${t.photoBorder};border-radius:4px;" />`
+        ? `<img data-portrait src="${photoUrl}" style="visibility:hidden;width:142px;height:168px;object-fit:cover;border:${t.photoBorder};border-radius:4px;" />`
         : `<div style="width:142px;height:168px;border:${t.photoBorder};border-radius:4px;background:${t.photoPlaceholderBg};display:flex;flex-direction:column;align-items:center;justify-content:center;"><div style="color:${t.photoPlaceholderText};font-size:46px;font-weight:900;line-height:1;">${ini}</div><div style="color:${t.photoPlaceholderText};opacity:0.5;font-size:9px;letter-spacing:0.15em;margin-top:8px;text-transform:uppercase;">NO PHOTO</div></div>`;
       
       const pPhotoHtml = photoUrl
-        ? `<img src="${photoUrl}" style="width:114px;height:138px;object-fit:cover;border:${t.photoBorder};border-radius:4px;" />`
+        ? `<img data-portrait src="${photoUrl}" style="visibility:hidden;width:114px;height:138px;object-fit:cover;border:${t.photoBorder};border-radius:4px;" />`
         : `<div style="width:114px;height:138px;border:${t.photoBorder};border-radius:4px;background:${t.photoPlaceholderBg};display:flex;flex-direction:column;align-items:center;justify-content:center;"><div style="color:${t.photoPlaceholderText};font-size:34px;font-weight:900;line-height:1;">${ini}</div><div style="color:${t.photoPlaceholderText};opacity:0.5;font-size:8px;letter-spacing:0.1em;margin-top:6px;text-transform:uppercase;">NO PHOTO</div></div>`;
 
       const lCard = landscape ? `<div style="width:800px;height:450px;border:${t.border};border-radius:12px;overflow:hidden;display:flex;flex-direction:column;background:#fff;break-inside:avoid;transform-origin:top left;transform:scale(0.85);margin-bottom:-67px;margin-right:-120px;">
@@ -518,6 +537,7 @@ export default function AdminIdTags() {
     </div>
     ${cardsHtml}</body></html>`);
     w.document.close();
+    preparePrintedPortraits(w.document);
   };
 
   // ── Bulk PDF download ────────────────────────────────────────────────────
@@ -547,11 +567,13 @@ export default function AdminIdTags() {
     try {
       for (let bi = 0; bi < allCards.length; bi += PDF_BATCH) {
         const batch = allCards.slice(bi, bi + PDF_BATCH);
-        setPdfState(s => ({ ...s, current: bi, batch }));
-        await new Promise(r => setTimeout(r, 400));
-
-        const cards = pdfAreaRef.current?.querySelectorAll("[data-pdf-card]");
-        if (!cards) continue;
+        flushSync(() => setPdfState(s => ({ ...s, current: bi, batch })));
+        const area = pdfAreaRef.current;
+        if (!area) throw new Error("Missing card preview");
+        await Promise.all(Array.from(area.querySelectorAll("img"), img => img.decode().catch(() => undefined)));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const cards = area.querySelectorAll("[data-pdf-card]");
+        if (cards.length !== batch.length) throw new Error("Incomplete ID card batch");
 
         for (let ci = 0; ci < cards.length; ci++) {
           const card     = cards[ci] as HTMLElement;

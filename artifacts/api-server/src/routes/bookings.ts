@@ -1,3 +1,4 @@
+import { notifyJourney } from "../services/registration/journeyProgress";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
@@ -436,6 +437,10 @@ router.put("/bookings/:id", async (req, res) => {
           eq(bookingsTable.isArchived, false),
         )).for("update");
       await confirmTravellerRecords(tx, [saved, ...children]);
+    }
+    if (saved.aiSessionId && (saved.status !== current.status ||
+        Boolean(saved.ticketDocumentUrl) !== Boolean(current.ticketDocumentUrl))) {
+      await notifyJourney(tx, saved.id);
     }
     return saved;
   }).catch((error: unknown) => {

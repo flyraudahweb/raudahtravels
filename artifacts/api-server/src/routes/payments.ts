@@ -1,3 +1,4 @@
+import { authorizedReceipt, renderReceipt } from "../services/payments/receiptPdf";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -87,6 +88,26 @@ router.use((req, res, next) => {
   next();
 });
 
+// Signed media fetch for WhatsApp. No payment data is embedded in the URL.
+router.get("/payments/receipts/FlyRaudah.pdf", async (req, res) => {
+  const id = authorizedReceipt(req.query);
+  if (!id) return res.sendStatus(404);
+  const [row] = await db.select({
+    name: bookingsTable.fullName, booking: bookingsTable.reference, packageName: packagesTable.name,
+    amount: paymentsTable.amount, reference: paymentsTable.reference,
+    gateway: paymentsTable.paystackReference, date: paymentsTable.verifiedAt,
+  }).from(paymentsTable)
+    .innerJoin(bookingsTable, eq(bookingsTable.id, paymentsTable.bookingId))
+    .innerJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
+    .where(and(eq(paymentsTable.id,id), eq(paymentsTable.method,"paystack"),
+      eq(paymentsTable.status,"verified"), eq(paymentsTable.isArchived,false),
+      eq(bookingsTable.isArchived,false)));
+  if (!row) return res.sendStatus(404);
+  return res.attachment("FlyRaudah-Receipt.pdf").send(await renderReceipt({
+    ...row, reference: row.gateway || row.reference || id,
+  }));
+});
+
 const getProfileByClerkId = activeBookingProfile;
 
 function parsePagination(
@@ -173,78 +194,25 @@ router.get("/payments/stats", async (req, res) => {
   const isAdmin = (await hasStaffGrant(profile, "payments"));
   if (!isAdmin) return res.status(403).json({ error: "Admin access required" });
 
-  const [
-    totalRow,
-    verifiedRow,
-    pendingRow,
-    rejectedRow,
-    countRow,
-    verifiedCountRow,
-    pendingCountRow,
-  ] = await Promise.all([
-    db
-      .select({ sum: sql<string>`COALESCE(SUM(amount::numeric), 0)` })
-      .from(paymentsTable)
-      .where(eq(paymentsTable.isArchived, false)),
-    db
-      .select({ sum: sql<string>`COALESCE(SUM(amount::numeric), 0)` })
-      .from(paymentsTable)
-      .where(
-        and(
-          eq(paymentsTable.isArchived, false),
-          eq(paymentsTable.status, "verified"),
-        ),
-      ),
-    db
-      .select({ sum: sql<string>`COALESCE(SUM(amount::numeric), 0)` })
-      .from(paymentsTable)
-      .where(
-        and(
-          eq(paymentsTable.isArchived, false),
-          eq(paymentsTable.status, "pending"),
-        ),
-      ),
-    db
-      .select({ sum: sql<string>`COALESCE(SUM(amount::numeric), 0)` })
-      .from(paymentsTable)
-      .where(
-        and(
-          eq(paymentsTable.isArchived, false),
-          eq(paymentsTable.status, "rejected"),
-        ),
-      ),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(paymentsTable)
-      .where(eq(paymentsTable.isArchived, false)),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(paymentsTable)
-      .where(
-        and(
-          eq(paymentsTable.isArchived, false),
-          eq(paymentsTable.status, "verified"),
-        ),
-      ),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(paymentsTable)
-      .where(
-        and(
-          eq(paymentsTable.isArchived, false),
-          eq(paymentsTable.status, "pending"),
-        ),
-      ),
-  ]);
-
-  return res.json({
-    totalAmount: Number(totalRow[0].sum),
-    verifiedAmount: Number(verifiedRow[0].sum),
-    pendingAmount: Number(pendingRow[0].sum),
-    rejectedAmount: Number(rejectedRow[0].sum),
-    totalCount: Number(countRow[0].count),
-    verifiedCount: Number(verifiedCountRow[0].count),
-    pendingCount: Number(pendingCountRow[0].count),
+  const p = paymentsTable;
+  const rows = await db.select({
+    status: p.status,
+    count: sql<number>`count(*)::int`,
+    amount: sql<string>`sum(${p.amount}::numeric)`,
+  }).from(p).innerJoin(bookingsTable, eq(p.bookingId, bookingsTable.id))
+    .where(and(eq(p.isArchived, false), eq(bookingsTable.isArchived, false),
+      sql`(${p.status} <> 'pending' OR (${p.checkoutRetiredAt} IS NULL AND (${p.checkoutExpiresAt} IS NULL OR ${p.checkoutExpiresAt} > now())))`))
+    .groupBy(p.status);
+  const totals = (status: string) => {
+    const row = rows.find(r => r.status === status);
+    return { amount: Number(row?.amount ?? 0), count: Number(row?.count ?? 0) };
+  };
+  const verified = totals("verified"), pending = totals("pending"), rejected = totals("rejected");
+  return res.set("Cache-Control", "private, no-store").json({
+    totalAmount: verified.amount, totalCount: verified.count,
+    verifiedAmount: verified.amount, verifiedCount: verified.count,
+    pendingAmount: pending.amount, pendingCount: pending.count,
+    rejectedAmount: rejected.amount, rejectedCount: rejected.count,
   });
 });
 
@@ -273,6 +241,8 @@ router.get("/payments", async (req, res) => {
     conditions.push(eq(paymentsTable.isArchived, true));
   } else {
     conditions.push(eq(paymentsTable.isArchived, false));
+    if (isAdmin) conditions.push(eq(bookingsTable.isArchived, false),
+      sql`(${paymentsTable.status} <> 'pending' OR (${paymentsTable.checkoutRetiredAt} IS NULL AND (${paymentsTable.checkoutExpiresAt} IS NULL OR ${paymentsTable.checkoutExpiresAt} > now())))`);
   }
 
   const where = conditions.length ? and(...conditions) : undefined;
@@ -832,8 +802,11 @@ router.post("/payments/paystack/initialize", async (req, res) => {
       if (!canPayPackage(booking))
         throw new OnlinePaymentError("This booking cannot accept payment");
       const balance = packageBalanceKobo(booking);
-      if (balance <= 0)
+      if (!Number.isSafeInteger(balance) || balance <= 0)
         throw new OnlinePaymentError("No outstanding balance on this booking");
+      // Full balance only. Never initialize from a client-supplied amount or deposit.
+      if (["amount", "amountKobo", "amountPaid", "deposit", "paymentAmount"].some(key => key in req.body))
+        throw new OnlinePaymentError("Paystack requires the full outstanding balance. Omit custom amounts.", 400);
       const existing = await tx.query.paymentsTable.findMany({
         where: and(
           eq(paymentsTable.bookingId, bookingId),
@@ -861,11 +834,20 @@ router.post("/payments/paystack/initialize", async (req, res) => {
             payment: current,
             balance,
             samePayerAndAmount,
+            bookingReference: booking.reference,
+            pilgrimName: booking.fullName,
             action: "check_published" as const,
           };
         }
         if (!current.checkoutInitializedAt)
-          return { payment: current, balance, samePayerAndAmount, action: "check_legacy" as const };
+          return {
+            payment: current,
+            balance,
+            samePayerAndAmount,
+            bookingReference: booking.reference,
+            pilgrimName: booking.fullName,
+            action: "check_legacy" as const,
+          };
         if (Date.now() - current.checkoutInitializedAt.getTime() < 45000)
           throw new OnlinePaymentError(
             "Payment is being prepared. Check the booking before trying again.",
@@ -875,7 +857,14 @@ router.post("/payments/paystack/initialize", async (req, res) => {
           .set({ checkoutInitializedAt: new Date() })
           .where(eq(paymentsTable.id, current.id))
           .returning();
-        return { payment, balance, samePayerAndAmount, action: "resume" as const };
+        return {
+          payment,
+          balance,
+          samePayerAndAmount,
+          bookingReference: booking.reference,
+          pilgrimName: booking.fullName,
+          action: "resume" as const,
+        };
       }
       requireNewCheckout();
       const [payment] = await tx
@@ -893,7 +882,14 @@ router.post("/payments/paystack/initialize", async (req, res) => {
           checkoutKeyFingerprint: fingerprint,
         })
         .returning();
-      return { payment, balance, samePayerAndAmount: true, action: "initialize" as const };
+      return {
+        payment,
+        balance,
+        samePayerAndAmount: true,
+        bookingReference: booking.reference,
+        pilgrimName: booking.fullName,
+        action: "initialize" as const,
+      };
     });
 
     const send = (payment: typeof paymentsTable.$inferSelect) =>
@@ -914,11 +910,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
       if (gateway?.status === "success") {
         const result = await settleOnlinePayment(payment, gateway, verificationMode);
         notifyOnlinePayment(result, payment.reference!);
-        return res.json({
-          verified: true,
-          bookingConfirmed: result.booking?.status === "confirmed",
-          reference: payment.reference,
-        });
+        return res.json(packageSettlementResponse(result));
       }
       if (gateway && !matchesPaystackBinding(gateway, packageBinding(payment, verificationMode)))
         throw new OnlinePaymentError("The previous payment does not match this package booking.");
@@ -1019,6 +1011,11 @@ router.post("/payments/paystack/initialize", async (req, res) => {
     const timeout = await getPaystackSessionTimeout(secretKey);
     if (timeout === 0)
       throw new OnlinePaymentError("Online package checkout is unavailable until the payment session timeout is configured", 503);
+    const origin = otaAppOrigin();
+    const id = encodeURIComponent(bookingId);
+    const returnPath = profile.role === "agent" ? `/agent/bookings?paidBookingId=${id}`
+      : profile.role === "user" ? `/dashboard/bookings/${id}/pay`
+      : `/admin/book-pilgrim?paidBookingId=${id}`;
     const upstream = await fetch(
       "https://api.paystack.co/transaction/initialize",
       {
@@ -1038,8 +1035,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
             bookingId, userId: profile.id, type: "package_booking",
             ...(payment.checkoutMode ? { packagePaymentId: payment.id } : {}),
           },
-          ...(profile.role === "agent" && otaAppOrigin()
-            ? { callback_url: `${otaAppOrigin()}/agent/bookings` } : {}),
+          ...(origin ? { callback_url: origin + returnPath } : {}),
         }),
       },
     );
@@ -1224,6 +1220,23 @@ async function settleOnlinePayment(
     return { payment, booking, changed: true };
   });
 }
+// Return the transaction and balance from the same locked settlement, including on retries.
+function packageSettlementResponse(result: Awaited<ReturnType<typeof settleOnlinePayment>>) {
+  const { payment, booking } = result;
+  return {
+    verified: true,
+    reference: payment.reference,
+    payment: toPaymentResponse(payment),
+    bookingConfirmed: booking?.status === "confirmed" && !booking.isArchived,
+    balance: booking ? {
+      totalPrice: Number(booking.totalPrice),
+      amountPaid: Number(booking.amountPaid),
+      status: booking.status,
+      archived: booking.isArchived || payment.isArchived,
+    } : null,
+  };
+}
+
 function notifyOnlinePayment(
   result: Awaited<ReturnType<typeof settleOnlinePayment>>,
   reference: string,
@@ -1255,6 +1268,8 @@ router.post("/payments/paystack/verify", async (req, res) => {
     if (!profile) return res.status(403).json({ error: "Access denied" });
     const payment = await registeredOnlinePayment(req.body.reference);
     if (!payment)
+      return res.status(404).json({ error: "Online payment record not found" });
+    if (req.body.bookingId !== undefined && payment.bookingId !== req.body.bookingId)
       return res.status(404).json({ error: "Online payment record not found" });
     const isStaff = await hasStaffGrant(profile, "payments");
     if (!isStaff) {
@@ -1289,12 +1304,7 @@ router.post("/payments/paystack/verify", async (req, res) => {
       mode,
     );
     notifyOnlinePayment(result, payment.reference!);
-    return res.json({
-      verified: true,
-      payment: toPaymentResponse(result.payment),
-      bookingConfirmed:
-        !!result.booking && result.booking.status === "confirmed",
-    });
+    return res.json(packageSettlementResponse(result));
   } catch (error) {
     return res
       .status(error instanceof OnlinePaymentError ? error.status : 503)

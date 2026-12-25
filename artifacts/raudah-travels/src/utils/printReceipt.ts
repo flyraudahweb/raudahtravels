@@ -29,12 +29,15 @@ const METHOD_LABELS: Record<string, string> = {
 };
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
+  refunded: { label: "REFUNDED", color: "#475569" },
   verified: { label: "VERIFIED", color: "#059669" },
   pending:  { label: "PENDING VERIFICATION", color: "#D97706" },
   rejected: { label: "REJECTED", color: "#DC2626" },
 };
 
 export function printReceipt(data: ReceiptData) {
+  const safe = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const money = (value: number) => value.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const origin = window.location.origin;
   const logoUrl = `${origin}/logo.png`;
   const now = new Date();
@@ -62,7 +65,7 @@ export function printReceipt(data: ReceiptData) {
     .header { background: linear-gradient(135deg, #2D3199 0%, #4C56B8 100%); padding: 36px 40px 28px; color: white; }
     .header-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
     .logo-wrap { display: flex; align-items: center; gap: 12px; }
-    .logo-img { width: 48px; height: 48px; object-fit: contain; background: white; border-radius: 10px; padding: 4px; }
+    .logo-img { width: 86px; height: 48px; object-fit: contain; background: white; border-radius: 10px; padding: 4px; }
     .company-name { font-size: 20px; font-weight: 900; letter-spacing: -0.3px; }
     .company-tagline { font-size: 11px; opacity: 0.75; font-weight: 500; margin-top: 2px; }
     .receipt-label { text-align: right; }
@@ -81,9 +84,9 @@ export function printReceipt(data: ReceiptData) {
     /* Section */
     .section { margin-bottom: 24px; }
     .section-title { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 2px; color: #94A3B8; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid #F1F5F9; }
-    .row { display: flex; justify-content: space-between; align-items: baseline; padding: 6px 0; }
+    .row { break-inside:avoid; display: flex; justify-content: space-between; align-items: baseline; padding: 6px 0; }
     .row-label { font-size: 13px; color: #64748B; font-weight: 500; }
-    .row-value { font-size: 13px; color: #0F172A; font-weight: 700; text-align: right; max-width: 60%; }
+    .row-value { overflow-wrap:anywhere; font-size: 13px; color: #0F172A; font-weight: 700; text-align: right; max-width: 60%; }
     .row-value.mono { font-family: monospace; font-size: 12px; }
     .row-value.accent { color: #2D3199; }
     .row + .row { border-top: 1px solid #F8FAFC; }
@@ -116,7 +119,7 @@ export function printReceipt(data: ReceiptData) {
 
   <!-- Print button (web only) -->
   <div class="no-print" style="background:#EEF0FF;padding:12px 40px;display:flex;align-items:center;justify-content:space-between;">
-    <span style="font-size:13px;font-weight:700;color:#2D3199;">Payment Receipt Preview</span>
+    <span style="font-size:13px;font-weight:700;color:#2D3199;">Payment record preview</span>
     <button onclick="window.print()" style="background:#2D3199;color:white;border:none;border-radius:8px;padding:8px 20px;font-size:13px;font-weight:700;cursor:pointer;">🖨 Print / Save PDF</button>
   </div>
 
@@ -126,19 +129,19 @@ export function printReceipt(data: ReceiptData) {
       <div class="logo-wrap">
         <img class="logo-img" src="${logoUrl}" alt="Raudah Travels" onerror="this.style.display='none'" />
         <div>
-          <div class="company-name">Raudah Travels & Tours</div>
+          <div class="company-name">Raudah Travel & Tours</div>
           <div class="company-tagline">Hajj & Umrah Specialists · Nigeria</div>
         </div>
       </div>
       <div class="receipt-label">
-        <p>Payment Receipt</p>
+        <p>${data.status === "verified" ? "Payment receipt" : "Payment record"}</p>
         <div class="receipt-no">${receiptNo}</div>
       </div>
     </div>
     <div class="amount-row">
       <div class="amount-block">
-        <p>Amount Paid</p>
-        <div class="amount-big">₦${data.amount.toLocaleString()}</div>
+        <p>${data.status === "verified" ? "Amount received" : "Transaction amount"}</p>
+        <div class="amount-big">₦${money(data.amount)}</div>
       </div>
       <div class="status-pill">
         <div class="status-dot"></div>
@@ -168,7 +171,7 @@ export function printReceipt(data: ReceiptData) {
       ${data.reference ? `
       <div class="row">
         <span class="row-label">Transaction Reference</span>
-        <span class="row-value mono">${data.reference}</span>
+        <span class="row-value mono">${safe(data.reference)}</span>
       </div>` : ""}
       ${data.bookingId ? `
       <div class="row">
@@ -184,12 +187,12 @@ export function printReceipt(data: ReceiptData) {
       ${data.pilgrimName ? `
       <div class="row">
         <span class="row-label">Pilgrim Name</span>
-        <span class="row-value">${data.pilgrimName}</span>
+        <span class="row-value">${safe(data.pilgrimName)}</span>
       </div>` : ""}
       ${data.packageName ? `
       <div class="row">
         <span class="row-label">Package</span>
-        <span class="row-value">${data.packageName}</span>
+        <span class="row-value">${safe(data.packageName)}</span>
       </div>` : ""}
       ${data.departureDate ? `
       <div class="row">
@@ -221,7 +224,7 @@ export function printReceipt(data: ReceiptData) {
     ${data.notes ? `
     <div class="section">
       <div class="section-title">Notes</div>
-      <p style="font-size:13px;color:#64748B;line-height:1.6;">${data.notes}</p>
+      <p style="font-size:13px;color:#64748B;line-height:1.6;">${safe(data.notes)}</p>
     </div>` : ""}
 
     <!-- Status Stamp -->
@@ -241,8 +244,8 @@ export function printReceipt(data: ReceiptData) {
         <span class="row-value">₦${data.totalPrice.toLocaleString()}</span>
       </div>` : ""}
       <div class="row" style="background:#EEF0FF; padding:10px 12px; border-radius:8px; margin: 8px 0;">
-        <span class="row-label" style="color:#2D3199; font-weight:800;">Amount Paid (This Transaction)</span>
-        <span class="row-value accent" style="font-size:16px;">₦${data.amount.toLocaleString()}</span>
+        <span class="row-label" style="color:#2D3199; font-weight:800;">Transaction amount</span>
+        <span class="row-value accent" style="font-size:16px;">₦${money(data.amount)}</span>
       </div>
       ${data.amountPaidSoFar !== undefined && data.totalPrice !== undefined ? `
       <div class="row">
@@ -262,10 +265,10 @@ export function printReceipt(data: ReceiptData) {
 
   <div class="footer">
     <p class="footer-text">
-      Thank you for choosing Raudah Travels & Tours for your sacred pilgrimage.<br>
+      Thank you for choosing Raudah Travel & Tours for your sacred pilgrimage.<br>
       May Allah accept your Hajj/Umrah and grant you a blessed journey.
     </p>
-    <p class="footer-contact">Raudah Travels & Tours Ltd · Nigeria · raudahtravels.com</p>
+    <p class="footer-contact">Raudah Travel & Tours Ltd · Nigeria · www.flyraudah.com.ng</p>
     <p class="print-date">Printed on ${now.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })} at ${now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}</p>
   </div>
 

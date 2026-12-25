@@ -1,3 +1,4 @@
+import { notifyJourney } from "../services/registration/journeyProgress";
 import { agentCommission, commissionRateError } from "../services/commissions/rates";
 import { changeAgentStatus } from "../services/agentStatus";
 import { registrationTransaction, registrationDb } from "../services/registration/database";
@@ -26,6 +27,7 @@ import {
   notificationsTable, supportMessagesTable, loginSessionsTable, commissionsTable,
   commissionRecordsTable, aiRegistrationSubmissionsTable,
 } from "@workspace/db";
+import { analyticsPeriod } from "../services/analyticsPeriod";
 import { eq, ilike, and, sql, or, desc, ne, gte, lte, inArray, isNull, isNotNull, lt, gt } from "drizzle-orm";
 import { createHash } from "crypto";
 import { randomUUID } from "crypto";
@@ -1690,93 +1692,53 @@ router.put("/admin/staff/:id/profile", async (req, res) => {
 
 // ── Analytics ─────────────────────────────────────────────────────────────────
 
-router.get("/admin/analytics", async (req, res) => {
+router.get("/admin/analytics", requireStaffGrant("analytics"), async (req, res) => {
   const { period = "month", month, year } = req.query as Record<string, string>;
-  const allBookings = await db.query.bookingsTable.findMany({ where: eq(bookingsTable.isArchived, false) });
-  const allPayments = await db.query.paymentsTable.findMany({ where: eq(paymentsTable.isArchived, false) });
-  const allProfiles = await db.query.profilesTable.findMany({ where: eq(profilesTable.role, "user") });
-  const allPackages = await db.query.packagesTable.findMany();
+  const range = analyticsPeriod(period, month, year);
+  if (!range) return res.status(400).json({ error: "Invalid reporting period" });
+  const { start, end } = range;
+  const { travellers, allPayments, allPackages } = await db.transaction(async tx => {
+    const b = bookingsTable, p = paymentsTable;
+    const travellers = await tx.select({
+      packageId: b.packageId, parentBookingId: b.parentBookingId, status: b.status,
+      totalPrice: b.totalPrice, pilgrimCount: b.pilgrimCount, createdAt: b.createdAt,
+    }).from(b).where(and(eq(b.isArchived, false), gte(b.createdAt, start), lt(b.createdAt, end)));
+    // Legacy and immediate wallet credits can lack a separate verification timestamp.
+    const paidAt = sql`coalesce(${p.verifiedAt}, ${p.createdAt})`;
+    const allPayments = await tx.select({
+      status: p.status, amount: p.amount, method: p.method, verifiedAt: p.verifiedAt, createdAt: p.createdAt,
+    }).from(p).innerJoin(b, eq(b.id, p.bookingId)).where(and(
+      eq(b.isArchived, false), eq(p.isArchived, false),
+      or(and(eq(p.status, "verified"), gte(paidAt, start.toISOString()), lt(paidAt, end.toISOString())),
+        and(eq(p.status, "pending"), isNull(p.checkoutRetiredAt), or(isNull(p.checkoutExpiresAt), sql`${p.checkoutExpiresAt} > now()`), gte(p.createdAt, start), lt(p.createdAt, end))),
+    ));
+    const allPackages = await tx.select({ id: packagesTable.id, name: packagesTable.name,
+      type: packagesTable.type, capacity: packagesTable.capacity }).from(packagesTable);
+    return { travellers, allPayments, allPackages };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  // Included children occupy seats but share their parent's priced booking.
+  const allBookings = travellers.filter(b => !b.parentBookingId || Number(b.totalPrice) > 0);
+  const verified = allPayments.filter(p => p.status === "verified");
+  const collected = (rows: typeof verified) => rows.reduce((n,p) => n + Math.round(Number(p.amount)*100), 0)/100;
+  const expected = (rows: typeof allBookings) => rows.reduce((n,b) =>
+    n + (["confirmed","completed"].includes(b.status) ? Math.round(Number(b.totalPrice)*100) : 0), 0)/100;
+  const seats = (rows: typeof travellers) => rows.reduce((n,b) => n + (b.status === "cancelled" ? 0 : b.pilgrimCount), 0);
+  const collectedRevenue = collected(verified);
+  const expectedRevenue = expected(allBookings);
+  const pendingRevenue = collected(allPayments.filter(p => p.status === "pending"));
+  const revenueByPeriod = range.buckets.map(({ start, end, label }) => {
+    const inside = (date: Date) => date >= start && date < end;
+    const bookings = allBookings.filter(b => inside(b.createdAt));
+    return { label, bookings: bookings.length, revenue: expected(bookings),
+      collected: collected(verified.filter(p => inside(p.verifiedAt ?? p.createdAt))) };
+  });
 
-  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const now = new Date();
-
-  // Revenue metrics
-  const collectedRevenue = allPayments.filter(p => p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-  const expectedRevenue = allBookings.filter(b => ["confirmed", "completed"].includes(b.status)).reduce((s, b) => s + Number(b.totalPrice), 0);
-  const pendingRevenue = allPayments.filter(p => p.status === "pending").reduce((s, p) => s + Number(p.amount), 0);
-
-  // Helper: day range filter
-  const inDay = (date: Date, d: Date) => {
-    const next = new Date(d); next.setDate(next.getDate() + 1);
-    return date >= d && date < next;
-  };
-  const inMonth = (date: Date, d: Date) =>
-    date.getMonth() === d.getMonth() && date.getFullYear() === d.getFullYear();
-
-  // Period-aware time series
-  const revenueByPeriod: Array<{ label: string; revenue: number; bookings: number; collected: number }> = [];
-
-  if (month && year) {
-    const m = parseInt(month) - 1;
-    const y = parseInt(year);
-    const daysInMonth = new Date(y, m + 1, 0).getDate();
-    for (let dd = 1; dd <= daysInMonth; dd++) {
-      const dayStart = new Date(y, m, dd);
-      const rev = allBookings.filter(b => inDay(new Date(b.createdAt), dayStart)).reduce((s, b) => s + Number(b.totalPrice), 0);
-      const col = allPayments.filter(p => inDay(new Date(p.createdAt), dayStart) && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-      const bk = allBookings.filter(b => inDay(new Date(b.createdAt), dayStart)).length;
-      revenueByPeriod.push({ label: `${dd}`, revenue: rev, bookings: bk, collected: col });
-    }
-  } else if (period === "week") {
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now); d.setDate(d.getDate() - i); d.setHours(0, 0, 0, 0);
-      const label = DAYS[d.getDay()];
-      const rev = allBookings.filter(b => inDay(new Date(b.createdAt), d)).reduce((s, b) => s + Number(b.totalPrice), 0);
-      const col = allPayments.filter(p => inDay(new Date(p.createdAt), d) && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-      const bk = allBookings.filter(b => inDay(new Date(b.createdAt), d)).length;
-      revenueByPeriod.push({ label, revenue: rev, bookings: bk, collected: col });
-    }
-  } else if (period === "quarter") {
-    for (let i = 2; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const rev = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).reduce((s, b) => s + Number(b.totalPrice), 0);
-      const col = allPayments.filter(p => inMonth(new Date(p.createdAt), d) && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-      const bk = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).length;
-      revenueByPeriod.push({ label: MONTHS[d.getMonth()], revenue: rev, bookings: bk, collected: col });
-    }
-  } else if (period === "year") {
-    for (let i = 11; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const rev = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).reduce((s, b) => s + Number(b.totalPrice), 0);
-      const col = allPayments.filter(p => inMonth(new Date(p.createdAt), d) && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-      const bk = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).length;
-      revenueByPeriod.push({ label: MONTHS[d.getMonth()], revenue: rev, bookings: bk, collected: col });
-    }
-  } else {
-    // default: last 6 months
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const rev = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).reduce((s, b) => s + Number(b.totalPrice), 0);
-      const col = allPayments.filter(p => inMonth(new Date(p.createdAt), d) && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0);
-      const bk = allBookings.filter(b => inMonth(new Date(b.createdAt), d)).length;
-      revenueByPeriod.push({ label: MONTHS[d.getMonth()], revenue: rev, bookings: bk, collected: col });
-    }
-  }
-
-  // Package breakdown
   const packageBreakdown = allPackages.map(pkg => {
-    const pkgBookings = allBookings.filter(b => b.packageId === pkg.id);
-    const pkgRevenue = pkgBookings.filter(b => ["confirmed", "completed"].includes(b.status)).reduce((s, b) => s + Number(b.totalPrice), 0);
-    return {
-      name: pkg.name,
-      type: pkg.type,
-      bookings: pkgBookings.length,
-      revenue: pkgRevenue,
-      capacity: pkg.capacity,
-      fillRate: pkg.capacity > 0 ? Math.round((pkgBookings.length / pkg.capacity) * 100) : 0,
-    };
-  }).sort((a, b) => b.bookings - a.bookings);
+    const rows = allBookings.filter(b => b.packageId === pkg.id);
+    const count = seats(travellers.filter(b => b.packageId === pkg.id));
+    return { name: pkg.name, type: pkg.type, bookings: rows.length, revenue: expected(rows),
+      capacity: pkg.capacity, fillRate: pkg.capacity > 0 ? Math.round(count * 100 / pkg.capacity) : 0 };
+  }).sort((a,b) => b.bookings - a.bookings);
 
   // Hajj vs Umrah
   const pkgTypeMap = Object.fromEntries(allPackages.map(p => [p.id, p.type]));
@@ -1785,11 +1747,11 @@ router.get("/admin/analytics", async (req, res) => {
   const total = allBookings.length;
 
   // Payment method breakdown
-  const paymentMethodBreakdown = ["paystack", "bank_transfer", "cash"].map(method => ({
-    method: method === "bank_transfer" ? "Bank Transfer" : method === "paystack" ? "Online" : "Cash",
-    count: allPayments.filter(p => p.method === method).length,
-    collected: allPayments.filter(p => p.method === method && p.status === "verified").reduce((s, p) => s + Number(p.amount), 0),
-  }));
+  const methods = { paystack: "Online", bank_transfer: "Bank Transfer", cash: "Cash", ussd: "USSD", wallet: "Wallet" };
+  const paymentMethodBreakdown = Object.entries(methods).map(([key, method]) => {
+    const rows = verified.filter(p => p.method === key);
+    return { method, count: rows.length, collected: collected(rows) };
+  });
 
   const pendingCount = allBookings.filter(b => b.status === "pending").length;
   const confirmedCount = allBookings.filter(b => b.status === "confirmed").length;
@@ -1803,8 +1765,8 @@ router.get("/admin/analytics", async (req, res) => {
     expectedRevenue,
     pendingRevenue,
     totalBookings: total,
-    newPilgrims: allProfiles.length,
-    conversionRate: total > 0 ? Math.round((confirmedCount / total) * 100) : 0,
+    newPilgrims: seats(travellers),
+    conversionRate: total > 0 ? Math.round(((confirmedCount + completedCount) / total) * 100) : 0,
     cancellationRate: total > 0 ? Math.round((cancelledCount / total) * 100) : 0,
     revenueByPeriod,
     packageBreakdown,
@@ -2583,7 +2545,7 @@ router.post("/admin/visa/bulk-approve", async (req, res) => {
   const actor = (req as any).adminProfile;
   const approved = await db.transaction(async tx => {
     const candidates = await tx.select({
-      id: bookingsTable.id, status: bookingsTable.status, isArchived: bookingsTable.isArchived,
+      id: bookingsTable.id, aiSessionId: bookingsTable.aiSessionId, status: bookingsTable.status, isArchived: bookingsTable.isArchived,
       totalPrice: bookingsTable.totalPrice, amountPaid: bookingsTable.amountPaid,
     }).from(bookingsTable).where(inArray(bookingsTable.id,
       tx.select({ id: visaApplicationsTable.bookingId }).from(visaApplicationsTable)
@@ -2601,6 +2563,9 @@ router.post("/admin/visa/bulk-approve", async (req, res) => {
       id: randomUUID(), userId: actor.id, bookingId: row.bookingId, eventType: "visa_status_changed",
       metadata: { newStatus: "approved", visaId: row.id, bulk: true },
     })));
+    for (const row of rows) {
+      if (candidates.find(b => b.id === row.bookingId)?.aiSessionId) await notifyJourney(tx, row.bookingId);
+    }
     return rows;
   });
   return res.json({ success: true, count: approved.length, skipped: uniqueIds.length - approved.length });
@@ -2650,6 +2615,11 @@ router.put("/admin/visa/:id", async (req, res) => {
       eventType: saved.status === previous.status ? "visa_updated" : "visa_status_changed",
       metadata: { actorName: actor.fullName, actorRole: actor.role, newStatus: saved.status, visaId: saved.id },
     });
+    if (saved && booking.aiSessionId && (saved.status !== previous.status ||
+      Boolean(saved.visaDocumentUrl) !== Boolean(previous.visaDocumentUrl) ||
+      Boolean(saved.ticketDocumentUrl) !== Boolean(previous.ticketDocumentUrl))) {
+      await notifyJourney(tx, booking.id);
+    }
     return saved;
   });
   if (visa === null) return res.status(409).json({ error: "Check payment, booking eligibility and the current visa status before changing this application." });

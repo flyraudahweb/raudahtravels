@@ -1,5 +1,7 @@
+import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import AgentPicker, { type BookingAgent } from "@/components/booking/AgentPicker";
+import { checkPayment, fullyPaid, loadPaystack, payBooking } from "@/lib/pilgrim-checkout";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 import { uploadScannedImage } from "@/lib/upload";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -312,7 +314,36 @@ type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[]
 
 import { deskDraft } from "@/lib/deskDraft";
 
-export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCommission }: { canTakePayment: boolean; staffId: string; canApproveCommission: boolean }) {
+type DeskProps = { canTakePayment: boolean; staffId: string; canApproveCommission: boolean };
+
+export default function AdminBookPilgrim(props: DeskProps) {
+  const query = new URLSearchParams(window.location.search);
+  const id = query.get("paidBookingId");
+  const reference = query.get("reference") || query.get("trxref");
+  if (props.canTakePayment && id && reference)
+    return <DeskPaymentReturn key={id + reference} bookingId={id} reference={reference} />;
+  return <RegistrationDesk {...props} />;
+}
+
+function DeskPaymentReturn({ bookingId, reference }: { bookingId: string; reference: string }) {
+  const [status, setStatus] = useState("Checking payment…");
+  useEffect(() => {
+    let here = true;
+    void checkPayment(bookingId, reference).then(({ settlement }) => {
+      if (here) setStatus(fullyPaid(settlement) ? "Payment verified and booking fully paid"
+        : settlement ? "Payment received. Review this booking with Finance." : "Payment verification pending");
+    });
+    return () => { here = false; };
+  }, [bookingId, reference]);
+  return <div className="mx-auto max-w-lg rounded-xl bg-white p-6 text-center">
+    <h2 role="status" className="text-xl font-bold">{status}</h2>
+    <p className="my-4 break-all">{reference}</p>
+    <p>Return to the registration tab and select Check payment status.</p>
+    <Button className="mt-4" onClick={() => window.location.reload()}>Check again</Button>
+  </div>;
+}
+
+function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: DeskProps) {
   const draftKey = "admin_pilgrim_draft:" + staffId;
   const [waitForAgent, setWaitForAgent] = useState(false);
   const { toast } = useToast();
@@ -375,7 +406,8 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
   const [batchResults, setBatchResults] = useState<{ name: string; success: boolean; reference?: string; bookingId?: string; error?: string }[]>([]);
-  const paystackScriptLoaded = useRef(false);
+  const deskActive = useRef(false);
+  const [pendingPayments, setPendingPayments] = useState<Record<string, { reference: string; url?: string }>>({});
   const { isOnline, wasOffline } = useOnlineStatus();
 
   // Restore draft on mount
@@ -482,14 +514,10 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
   const canRegister = !agentIssue && isOnline && !!pkgData && !packageError && (!canTakePayment || paystackEnabled || approvalRequested);
 
   useEffect(() => {
-    if (!paystackScriptLoaded.current) {
-      const script = document.createElement("script");
-      script.src = "https://js.paystack.co/v2/inline.js";
-      script.async = true;
-      document.body.appendChild(script);
-      paystackScriptLoaded.current = true;
-    }
-  }, []);
+    deskActive.current = true;
+    if (canTakePayment) void loadPaystack();
+    return () => { deskActive.current = false; };
+  }, [canTakePayment]);
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
   const schedule = useBookingSchedule(selectedPkg);
@@ -567,54 +595,33 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
   const showAdditionalSection = show("maritalStatus") || show("levelOfStudy") || show("partner") || show("underCover") || show("observation");
 
   const handlePaystackPayment = async (bookingId: string) => {
-    if (!isOnline || !canTakePayment || paymentLock.current || !paystackEnabled || paidIds.includes(bookingId)) return;
+    const pending = pendingPayments[bookingId];
+    if (!isOnline || !canTakePayment || paymentLock.current || (!pending && !paystackEnabled) || paidIds.includes(bookingId)) return;
     paymentLock.current = true;
     setPaying(true);
-    const finish = () => { paymentLock.current = false; setPaying(false); };
-    const verified = () => {
-      setPaidIds(ids => [...ids, bookingId]);
-      finish();
-    };
+    let url: string | undefined;
     try {
-      const res = await fetch("/api/payments/paystack/initialize", {
-        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
-        body: JSON.stringify({ bookingId }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error((errBody as any).error || "Initialize failed");
+      // Preserve all family and batch references in this tab during hosted checkout.
+      const result = pending
+        ? await checkPayment(bookingId, pending.reference)
+        : await payBooking(bookingId, "", () => deskActive.current, href => { url = href; });
+      if (!deskActive.current) return;
+      if (!result) {
+        toast({ title: "Checkout closed", description: "The booking is saved. Check its status before trying again." });
+      } else if (fullyPaid(result.settlement)) {
+        setPaidIds(ids => [...ids, bookingId]);
+      } else {
+        setPendingPayments(prev => ({ ...prev, [bookingId]: {
+          reference: result.reference, url: result.settlement ? undefined : url ?? pending?.url,
+        } }));
+        toast({ title: result.settlement ? "Booking needs review" : url ? "Open Paystack to continue" : "Payment verification pending",
+          description: result.settlement ? "Payment received. Check the balance with Finance." : "Check payment status before paying again." });
       }
-      const data = await res.json() as { reference?: string; accessCode?: string; verified?: boolean };
-      if (data.verified) { verified(); return; }
-      if (!data.accessCode) throw new Error("Open the saved booking to check its payment status.");
-      if (!window.PaystackPop) throw new Error("Paystack script not loaded");
-      const popup = new window.PaystackPop();
-      popup.resumeTransaction(data.accessCode, {
-        onSuccess: async ({ reference }) => {
-          const verification = await fetch("/api/payments/paystack/verify", {
-            method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ reference }),
-          }).catch(() => null);
-          const receipt = verification?.ok ? await verification.json().catch(() => null) : null;
-          if (receipt?.verified !== true) {
-            finish();
-            toast({ title: "Payment verification pending", description: "Check the saved booking before making another payment." });
-            return;
-          }
-          verified();
-        },
-        onCancel: () => {
-          finish();
-          toast({ title: "Payment cancelled", description: "The booking is saved. Check its payment status before retrying." });
-        },
-        onError: (err) => {
-          finish();
-          toast({ title: "Payment error", description: err.message || "The booking is saved. Check its payment status before retrying.", variant: "destructive" });
-        }
-      });
-    } catch (err: any) {
-      finish();
-      toast({ title: "Payment error", description: err.message || "The booking is saved. Check its payment status before retrying.", variant: "destructive" });
+    } catch (err) {
+      toast({ title: "Payment unavailable", description: err instanceof Error ? err.message : "Check the saved booking.", variant: "destructive" });
+    } finally {
+      paymentLock.current = false;
+      setPaying(false);
     }
   };
 
@@ -775,6 +782,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
     setPhoneCode("+234");
     setAiFields([]);
     setPaidIds([]);
+    setPendingPayments({});
     try { deskDraft.removeItem(draftKey); } catch { /* Storage is optional. */ }
     setStep(1); setResult(null); setPackageId(""); setPackageDateId("");
     chooseAgent("");
@@ -795,6 +803,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
     setPhoneCode("+234");
     setAiFields([]);
     setPaidIds([]);
+    setPendingPayments({});
     chooseAgent("");
     // Keep the package but require a fresh agency choice for a new traveller.
     setResult(null);
@@ -811,6 +820,14 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
     const payAction = (id: string) => {
       if (!canTakePayment) return <span className="text-sm text-slate-600">Awaiting online payment</span>;
       if (paidIds.includes(id)) return <span className="text-sm font-semibold text-emerald-700">Payment verified</span>;
+      const pending = pendingPayments[id];
+      if (pending) return <div className="flex flex-wrap justify-center gap-2">
+        {pending.url && <a className="rounded-lg bg-indigo-800 px-3 py-2 text-sm text-white" href={pending.url} target="_blank" rel="noopener noreferrer">Open Paystack</a>}
+        <Button size="sm" disabled={paying || !isOnline} onClick={() => void handlePaystackPayment(id)}>Check payment status</Button>
+        {!pending.url && <Button variant="outline" size="sm" disabled={paying} onClick={() => setPendingPayments(old => {
+          const next = { ...old }; delete next[id]; return next;
+        })}>Review payment options</Button>}
+      </div>;
       if (approvalRequested) return <span className="text-sm font-semibold text-indigo-900">Awaiting agent wallet payment</span>;
       return <Button size="sm" disabled={paying || !paystackEnabled || !isOnline} onClick={() => void handlePaystackPayment(id)}>Pay Online</Button>;
     };
@@ -1035,10 +1052,59 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
                   {selectedAgent && !changingAgent && !agentsError && (
                     <>
                       {canTakePayment && (
-                        <label className="flex min-h-10 cursor-pointer items-center gap-2 text-slate-800">
-                          <input type="checkbox" className="h-4 w-4 accent-[#2D3199]" checked={waitForAgent} onChange={e => setWaitForAgent(e.target.checked)} />
-                          Request agent wallet approval
-                        </label>
+                        <div className="rounded-xl border border-[#DCE3F0] bg-[#F8FAFF] p-3 space-y-2">
+                          <p className="text-[11px] font-black uppercase tracking-wider text-[#1C1F66]">
+                            How will this agency booking be paid?
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <label
+                              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-all ${
+                                !waitForAgent
+                                  ? "border-[#2D3199] bg-white ring-2 ring-[#2D3199]/15"
+                                  : "border-[#DCE3F0] bg-white/70 hover:bg-white"
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="agent-wallet-payment-mode"
+                                className="mt-0.5 h-4 w-4 accent-[#2D3199] shrink-0"
+                                checked={!waitForAgent}
+                                onChange={() => setWaitForAgent(false)}
+                              />
+                              <span className="min-w-0">
+                                <span className="block text-xs font-bold text-[#0F172A]">
+                                  Pay Online (Paystack)
+                                </span>
+                                <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                  Opens Paystack checkout immediately after booking for full online payment.
+                                </span>
+                              </span>
+                            </label>
+                            <label
+                              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-all ${
+                                waitForAgent
+                                  ? "border-[#2D3199] bg-[#EEF0FF]/70 ring-2 ring-[#2D3199]/15"
+                                  : "border-[#DCE3F0] bg-white/70 hover:bg-white"
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name="agent-wallet-payment-mode"
+                                className="mt-0.5 h-4 w-4 accent-[#2D3199] shrink-0"
+                                checked={waitForAgent}
+                                onChange={() => setWaitForAgent(true)}
+                              />
+                              <span className="min-w-0">
+                                <span className="block text-xs font-bold text-[#0F172A]">
+                                  Request agent wallet approval
+                                </span>
+                                <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                  Skips Paystack and alerts the agent to approve wallet deduction; click Charge Wallet once approved.
+                                </span>
+                              </span>
+                            </label>
+                          </div>
+                        </div>
                       )}
                       {editingCommission || customCommission !== "" ? (
                         <div>
@@ -1144,7 +1210,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
                       <div className="flex items-center justify-between">
                         <h3 className="font-black text-[#1C1F66] text-sm">Pilgrim {batchActiveIndex + 1} of {batchPilgrims.length}</h3>
                         {ap.passportCopyUrl && (
-                          <button type="button" onClick={() => setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl })}
+                          <button type="button" onClick={() => { setBatchCropState(null); setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl }); }}
                             className="flex items-center gap-1 text-xs font-bold text-[#2D3199] bg-[#EEF0FF] px-3 py-1.5 rounded-lg hover:bg-[#2D3199] hover:text-white transition-all">
                             ✂ Crop Profile Photo
                           </button>
@@ -1327,7 +1393,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
                   <h3 className="font-black text-[#1C1F66] text-sm">Payment — {batchPilgrims.length} Pilgrim{batchPilgrims.length !== 1 ? "s" : ""}</h3>
                   <Button type="button" variant="outline" disabled={isBatchSubmitting} onClick={() => { setBatchActiveIndex(batchPilgrims.length - 1); setBatchStep("details"); }} className="rounded-xl text-xs font-bold h-8">← Back to Details</Button>
                 </div>
-                <p className="text-sm text-slate-600">{approvalRequested ? "Each booking needs a separate approval in the agent’s Wallet." : !canTakePayment ? "Bookings will be saved for online payment by an authorized colleague." : paystackEnabled ? "Pay online for each booking separately after registration." : "Online payment is currently unavailable."}</p>
+                <p className="text-sm text-slate-600">{approvalRequested ? "Each booking needs a separate approval in the agent’s Wallet." : !canTakePayment ? "Bookings will be saved for online payment by an authorized colleague." : paystackEnabled ? "Pay the full balance of each booking separately after registration." : "Online payment is currently unavailable."}</p>
                 {batchPilgrims.map((p, i) => {
                   const detType = detectPilgrimType(p.dateOfBirth);
                   const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
@@ -1923,7 +1989,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
             <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm">
               <p className="font-bold text-[#1C1F66]">{approvalRequested ? "Agent wallet · Approval required" : "Pay Online"}</p>
               <p className="mt-1 text-slate-700">{approvalRequested ? "The agent must approve the final balance in their Wallet before you can charge it." : !canTakePayment ? "This booking will be saved for online payment by an authorized colleague." : paystackEnabled
-                ? childEntries.length ? "Paystack opens for the main traveller first. Pay for each child separately after registration." : "Paystack opens after the booking is saved."
+                ? childEntries.length ? "Paystack opens for the main traveller first. Pay for each child separately after registration." : "Paystack collects the full outstanding balance after the booking is saved."
                 : "Online payment is currently unavailable. Please try again later."}</p>
             </div>
           </div>
@@ -1983,16 +2049,16 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
               <DialogDescription className="text-xs text-[#64748B]">Drag to frame the face. Click Confirm to save.</DialogDescription>
             </DialogHeader>
             <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[300px]">
-              <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={1} keepSelection className="max-h-[60vh]">
+              <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
                 <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
                   className="max-w-full max-h-[60vh] object-contain rounded-lg"
-                  onLoad={() => setBatchCropState({ unit: "%" as const, x: 3, y: 7, width: 28, height: 61 })} />
+                  onLoad={({ currentTarget: img }) => setBatchCropState(portraitCrop(null, img.naturalWidth, img.naturalHeight))} />
               </ReactCrop>
             </div>
             <DialogFooter className="p-4 bg-white flex items-center justify-between">
               <Button type="button" variant="outline" onClick={() => setBatchCropTarget(null)} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
               <Button type="button" onClick={async () => {
-                if (!batchCropImgRef.current || !batchCropState) return;
+                if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) return;
                 const img = batchCropImgRef.current;
                 const scaleX = img.naturalWidth / img.width, scaleY = img.naturalHeight / img.height;
                 const pxX = (batchCropState.x / 100) * img.width, pxY = (batchCropState.y / 100) * img.height;
@@ -2001,9 +2067,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
                 canvas.width = pxW * scaleX; canvas.height = pxH * scaleY;
                 const ctx = canvas.getContext("2d");
                 if (ctx) ctx.drawImage(img, pxX * scaleX, pxY * scaleY, pxW * scaleX, pxH * scaleY, 0, 0, canvas.width, canvas.height);
-                const final = document.createElement("canvas"); final.width = 400; final.height = 400;
+                const final = document.createElement("canvas"); final.width = 400; final.height = 480;
                 const fCtx = final.getContext("2d");
-                if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0,0,400,400); fCtx.drawImage(canvas,0,0,canvas.width,canvas.height,0,0,400,400); }
+                if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0,0,400,480); fCtx.drawImage(canvas,0,0,canvas.width,canvas.height,0,0,400,480); }
                 const dataUrl = final.toDataURL("image/jpeg", 0.92);
                 try {
                   // CSP-safe: convert data URL to File without fetch()
@@ -2015,11 +2081,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId, canApproveCo
                   const file = new File([bytes], "profile.jpg", { type: mime });
                   const { uploadFile } = await import("@/lib/upload");
                   const url = await uploadFile(file, "photos");
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index ? { ...p, profilePhotoUrl: url } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: url } : p));
                 } catch { /* fallback: store dataUrl locally */
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index ? { ...p, profilePhotoUrl: dataUrl } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
                 }
-                setBatchCropTarget(null);
+                setBatchCropTarget(current => current === batchCropTarget ? null : current);
               }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">Confirm Crop</Button>
             </DialogFooter>
           </DialogContent>

@@ -1,3 +1,4 @@
+import { journeyProgress } from "./journeyProgress";
 import { registrationDb as db } from "./database";
 import {
   aiChannelLinksTable,
@@ -46,6 +47,7 @@ export interface ActiveAgentSummary {
 }
 
 export interface RecentActorSubmission {
+  progress?: string;
   submissionId: string;
   fullName: string;
   status: "pending_review" | "approved" | "rejected";
@@ -585,7 +587,7 @@ export async function getRecentActorSubmissions(
     .orderBy(desc(aiRegistrationSubmissionsTable.createdAt))
     .limit(safeLimit);
 
-  return rows.map((row) => {
+  return Promise.all(rows.map(async (row) => {
     const review = (row.submission.reviewData as Record<string, unknown> | null) || {};
     const snap = (row.submission.snapshot as Record<string, unknown> | null) || {};
     const name =
@@ -594,6 +596,8 @@ export async function getRecentActorSubmissions(
       row.session.displayName ||
       "Pilgrim";
     return {
+      progress: channel === "whatsapp" && actor.actorRole === "user" && row.submission.bookingId
+        ? (await journeyProgress(db, row.submission.bookingId, channelUserId))?.text : undefined,
       submissionId: row.submission.id,
       fullName: name,
       status: row.submission.status,
@@ -601,7 +605,7 @@ export async function getRecentActorSubmissions(
       rejectionReason: row.submission.rejectionReason ?? null,
       createdAt: row.submission.createdAt,
     };
-  });
+  }));
 }
 
 function escapeIlikePattern(value: string): string {

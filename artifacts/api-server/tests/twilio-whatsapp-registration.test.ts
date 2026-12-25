@@ -579,6 +579,23 @@ describe("unit / adapter layer", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ sid: "SM_OUT" }), { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
 
+    await twilioMod.TwilioWhatsAppAdapter.sendReply("2348031234567", { text: "Receipt", paystackReceiptId: "receipt-test" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const mediaParams = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+    expect(mediaParams.get("MediaUrl")).toContain("/payments/receipts/FlyRaudah.pdf?");
+    expect(mediaParams.has("Body")).toBe(false);
+    fetchMock.mockClear();
+
+    vi.stubEnv("TWILIO_JOURNEY_CONTENT_SID", "HX" + "b".repeat(32));
+    try {
+      await twilioMod.TwilioWhatsAppAdapter.sendReply("2348031234567", {
+        text: "Update", journeyUpdate: {reference:"RDH-01", summary:"Visa submitted"},
+      });
+      const vars = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+      expect(JSON.parse(vars.get("ContentVariables")!)).toEqual({"1":"RDH-01", "2":"Visa submitted"});
+    } finally { vi.unstubAllEnvs(); }
+    fetchMock.mockClear();
+
     // ContentSid outbound payload
     const contentSid = "HX" + "c".repeat(32);
     await twilioMod.TwilioWhatsAppAdapter.sendReply("2348031234567", {
@@ -638,6 +655,22 @@ describe("unit / adapter layer", () => {
 
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ messages: [{ id: "wamid.out" }] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+
+    await metaMod.WhatsAppAdapter.sendReply("2348099999999", { text: "Receipt", paystackReceiptId: "receipt-test" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      type: "document", document: { filename: "FlyRaudah-Receipt.pdf", link: expect.stringContaining("FlyRaudah.pdf?") },
+    });
+    fetchMock.mockClear();
+
+    vi.stubEnv("WHATSAPP_JOURNEY_TEMPLATE", "travel_update");
+    try {
+      await metaMod.WhatsAppAdapter.sendReply("2348099999999", {
+        text:"Update", journeyUpdate:{reference:"RDH-01",summary:"Visa submitted"},
+      });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).template.name).toBe("travel_update");
+    } finally { vi.unstubAllEnvs(); }
+    fetchMock.mockClear();
 
     // 1) <=3 buttons, <=1000 chars, no URL -> interactive buttons
     await metaMod.WhatsAppAdapter.sendReply("2348099999999", {
@@ -2438,6 +2471,16 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(queuedPaystackReceiptText).toContain("Umrah Tier 1");
       expect(queuedPaystackReceiptText).toContain(approvePaystackBody.booking.reference);
       expect(queuedPaystackReceiptText).toContain("Paystack");
+      const { receiptMediaUrl } = await import("../src/services/payments/receiptPdf");
+      const receiptId = paystackReceiptJobs[0].payload.paystackReceiptId;
+      expect(receiptId).toBeTruthy();
+      const media = new URL(receiptMediaUrl(receiptId));
+      const pdf = await fetch(media.href);
+      expect(pdf.status).toBe(200);
+      expect(pdf.headers.get("content-type")).toContain("application/pdf");
+      expect(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString()).toBe("%PDF-");
+      media.searchParams.set("id", "wrong");
+      expect((await fetch(media.href)).status).toBe(404);
       expect(queuedPaystackReceiptText).toContain("Confirmed & Paid in Full");
 
       await drainQueue();
@@ -2453,6 +2496,24 @@ describe("real PostgreSQL + Express E2E layer", () => {
       ).rows;
       expect(settledBooking.status).toBe("confirmed");
       expect(Number(settledBooking.amount_paid)).toBe(150000);
+
+      mocks.twilioSend.mockClear();
+      const list = await api("/admin/visa?bookingId=" + settledBooking.id, "GET", undefined, "clerk-admin");
+      const [visa] = (await list.json()).visas;
+      const changed = await api("/admin/visa/" + visa.id, "PUT", {
+        status: "submitted", updatedAt: visa.updatedAt,
+      }, "clerk-admin");
+      expect(changed.status, await changed.text()).toBe(200);
+      await drainQueue();
+      const updates = () => mocks.twilioSend.mock.calls.filter(([to]) => to === wa2).map(([,m]) => m.text).join(" ");
+      expect(updates()).toContain("Visa · Submitted");
+      expect(updates()).not.toContain("passport");
+      await dbModule.pool.query("UPDATE visa_applications SET status='approved', ticket_document_url='private-ticket' WHERE booking_id=$1", [settledBooking.id]);
+      mocks.twilioSend.mockClear();
+      await waTurn(wa2, "/track");
+      expect(updates()).toContain("Ticket · file ready");
+      expect(updates()).toContain("Approved · awaiting file");
+      expect(updates()).not.toContain("private-ticket");
 
       // 3. PUT /api/payments/:id/verify on a bank-transfer payment for an AI-registered booking ALSO enqueues Official Payment Receipt
       await dbModule.pool.query("UPDATE site_settings SET value = 'false'::jsonb WHERE key = 'paystack_enabled'");

@@ -32,20 +32,7 @@ import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTota
 
 const STEPS = ["Package", "Passport", "Personal Info", "Contact", "Payment & Review"];
 
-declare global {
-  interface Window {
-    PaystackPop?: new () => {
-      resumeTransaction(
-        accessCode: string,
-        options?: {
-          onSuccess?: (transaction: { reference: string }) => void;
-          onCancel?: () => void;
-          onError?: (error: Error) => void;
-        }
-      ): void;
-    };
-  }
-}
+import { fullyPaid, loadPaystack, payBooking, type PaymentOutcome } from "@/lib/pilgrim-checkout";
 
 const CIVILITY_OPTIONS = ["Mr", "Mrs", "Miss", "Dr", "Prof", "Alhaji", "Alhaja", "Mal.", "Hajiya"];
 const NATIONALITIES    = ["Nigerian", "Burkinabe", "Nigerien", "Ghanaian", "Senegalese", "Cameroonian", "Other"];
@@ -190,7 +177,8 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const checkoutIdRef = useRef<string | null>(null);
   const submitting = useRef(false);
   const scannedUploads = useRef(new Map<string, Promise<unknown>>());
-  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const [outcome, setOutcome] = useState<PaymentOutcome>();
+  const paymentConfirmed = fullyPaid(outcome?.settlement);
 
   // Step 1: Passport
   const [passportForm, setPassportForm] = useState({
@@ -219,7 +207,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const [done, setDone]           = useState(false);
   const [processing, setProcessing] = useState(false);
   const [phoneCode, setPhoneCode] = useState("+234");
-  const paystackScriptLoaded = useRef(false);
+  const active = useRef(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
 
@@ -257,13 +245,9 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const groupTooLarge = pilgrimCount + childEntries.length > seatsLeft;
 
   useEffect(() => {
-    if (!paystackScriptLoaded.current) {
-      const script = document.createElement("script");
-      script.src = "https://js.paystack.co/v2/inline.js";
-      script.async = true;
-      document.body.appendChild(script);
-      paystackScriptLoaded.current = true;
-    }
+    active.current = true;
+    void loadPaystack();
+    return () => { active.current = false; };
   }, []);
 
   // ── Child/Infant helpers ──────────────────────────────────────────
@@ -472,68 +456,17 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
 
   const handlePaystackPayment = async (bookingId: string) => {
     try {
-      const res = await fetch("/api/payments/paystack/initialize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          bookingId,
-          email: contactForm.email || user?.primaryEmailAddress?.emailAddress || fullName,
-        }),
-      });
-      const data = await res.json() as { accessCode?: string; reference?: string; verified?: boolean; bookingConfirmed?: boolean; error?: string };
-      if (!res.ok) throw new Error(data.error || "Payment could not be prepared");
-      if (data.verified) {
-        setPaymentConfirmed(data.bookingConfirmed === true);
+      const result = await payBooking(bookingId, contactForm.email || user?.primaryEmailAddress?.emailAddress || "", () => active.current);
+      if (!active.current) return;
+      if (result) {
+        setOutcome(result);
         setDone(true);
-        setProcessing(false);
-        return;
+      } else {
+        toast({ title: "Checkout closed", description: "Your booking is saved. Check the balance before trying again." });
       }
-      if (!data.accessCode) throw new Error("Checkout is not available. Check My Bookings.");
-      if (!window.PaystackPop) throw new Error("Paystack script not loaded");
-
-      // Paystack Popup v2: use resumeTransaction with the access_code from the server
-      const popup = new window.PaystackPop();
-      popup.resumeTransaction(data.accessCode, {
-        onSuccess: async (transaction) => {
-          // Always verify server-side: confirms status=success and amount matches before showing success
-          try {
-            const verifyRes = await fetch("/api/payments/paystack/verify", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              credentials: "include",
-              body: JSON.stringify({ reference: transaction.reference }),
-            });
-            if (!verifyRes.ok) {
-              const err = await verifyRes.json() as { error?: string };
-              throw new Error(err.error ?? "Verification failed");
-            }
-            const result = await verifyRes.json() as { bookingConfirmed?: boolean };
-            setPaymentConfirmed(result.bookingConfirmed === true);
-          } catch (verifyErr) {
-            toast({
-              title: "Payment received but unconfirmed",
-              description: "Check My Bookings for the verified status before paying again.",
-            });
-          }
-          setDone(true);
-          setProcessing(false);
-        },
-        onCancel: () => {
-          toast({
-            title: "Payment not completed",
-            description: "Check the payment status before making another payment.",
-          });
-          setProcessing(false);
-          // Do NOT set done=true here — booking exists but no payment yet
-        },
-        onError: (_err) => {
-          toast({ title: "Payment status unavailable", description: "Check the booking before making another payment.", variant: "destructive" });
-          setProcessing(false);
-        },
-      });
     } catch (error) {
       toast({ title: "Payment unavailable", description: error instanceof Error ? error.message : "Check My Bookings before trying again.", variant: "destructive" });
+    } finally {
       setProcessing(false);
     }
   };
@@ -578,17 +511,22 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
           <CheckCircle2 className={`w-10 h-10 ${isPaid ? "text-green-600" : "text-amber-600"}`} />
         </div>
         <h1 className="text-3xl font-serif font-bold text-primary mb-4">
-          {isPaid ? "Booking Confirmed!" : "Payment verification pending"}
+          {isPaid ? "Booking Confirmed!" : outcome?.settlement ? "Payment verified" : "Payment verification pending"}
         </h1>
         <p className="text-muted-foreground mb-2">
           Your booking for <strong>{pkg.name}</strong> has been submitted.
         </p>
         <p className="text-muted-foreground mb-8">
           {isPaid
-            ? "Your payment was received. Your visa application is now in progress."
-            : "Check My Bookings for the latest payment and reservation status."}
+            ? "Your payment was received and your booking is fully paid."
+            : outcome?.settlement
+              ? "Check My Bookings for your remaining balance and reservation status."
+              : "Check your payment status before paying again."}
         </p>
-        <div className="flex gap-3 justify-center">
+        <div className="flex flex-wrap gap-3 justify-center">
+          {!outcome?.settlement && savedBooking && outcome?.reference && (
+            <Button onClick={() => setLocation("/dashboard/bookings/" + encodeURIComponent(savedBooking.id) + "/pay?reference=" + encodeURIComponent(outcome.reference))}>Check status</Button>
+          )}
           <Button variant="outline" onClick={() => setLocation("/dashboard/payments")}>View Payments</Button>
           <Button onClick={() => setLocation("/dashboard/bookings")}>My Bookings</Button>
         </div>

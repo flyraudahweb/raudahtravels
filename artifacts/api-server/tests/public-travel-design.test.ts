@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  print: vi.fn(),
   signedIn: false,
   error: false,
   loading: false,
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   savedBooking: null as any,
   payments: [] as any[],
 }));
+vi.mock("@/utils/printReceipt", () => ({ printReceipt: state.print }));
 vi.mock("wouter", () => ({
   useSearch: () => state.search,
   useLocation: () => ["/dashboard/book/umrah-a", vi.fn()],
@@ -118,6 +120,7 @@ const button = (text: string) =>
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   sessionStorage.clear();
+  state.print.mockClear();
   state.signedIn = false;
   state.error = false;
   state.loading = false;
@@ -276,8 +279,8 @@ it("collects package departure and room choices once and carries them into check
 
   state.paystackEnabled = true;
   await render(h(BookingWizard));
-  const gateway = vi.fn().mockResolvedValueOnce(Response.json({ accessCode: "checkout-token" }))
-    .mockResolvedValueOnce(Response.json({ bookingConfirmed: true }));
+  const gateway = vi.fn().mockResolvedValueOnce(Response.json({ accessCode: "checkout-token", reference: "RDH-test" }))
+    .mockResolvedValueOnce(Response.json(settled("package-booking", "RDH-test")));
   const resumeTransaction = vi.fn();
   vi.stubGlobal("fetch", gateway);
   vi.stubGlobal("PaystackPop", class { resumeTransaction = resumeTransaction; });
@@ -299,7 +302,7 @@ it("keeps cancelled checkout tied to the saved booking after refresh and clears 
   state.signedIn = true;
   const resume = vi.fn((_access, options) => options.onCancel());
   vi.stubGlobal("PaystackPop", class { resumeTransaction = resume; });
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ accessCode: "token" })));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ accessCode: "token", reference: "RDH-test" })));
   await render(h(BookingWizard));
   for (let step = 0; step < 4; step++) await act(async () => button("Continue").click());
   await act(async () => button("Pay Online · ₦2,400,000").click());
@@ -346,10 +349,61 @@ it("excludes past and closed flights and keeps same-day departures selectable", 
   expect(container.textContent).toContain("Selected flight");
 });
 
+function settled(bookingId: string, reference: string, amount = 1900000) {
+  const amountPaid = 500000 + amount;
+  const bookingConfirmed = amountPaid >= 2400000;
+  return {
+    verified: true, reference, bookingConfirmed,
+    payment: { id: "payment-id", bookingId, amount, createdAt: "2026-01-01T00:00:00Z", reference, status: "verified", method: "paystack" },
+    balance: { amountPaid, totalPrice: 2400000, status: bookingConfirmed ? "confirmed" : "pending", archived: false },
+  };
+}
+
+it("keeps the receipt hidden until a successful recheck and prints only the credited payment", async () => {
+  state.signedIn = true;
+  state.savedBooking = { status: "pending", totalPrice: 2400000, amountPaid: 500000, package: fixture() };
+  const gateway = vi.fn().mockResolvedValueOnce(Response.json({ accessCode: "code", reference: "RDH-existing" }))
+    .mockResolvedValueOnce(Response.json({ error: "unavailable" }, {status: 503}))
+    .mockResolvedValueOnce(Response.json(settled("umrah-a", "RDH-existing", 100000)));
+  const resume = vi.fn();
+  vi.stubGlobal("PaystackPop", class { resumeTransaction = resume; });
+  vi.stubGlobal("fetch", gateway);
+  await render(h(DashboardPayExisting));
+  const pay = button("Pay Online · ₦1,900,000");
+  await act(async () => { pay.click(); pay.click(); });
+  expect(resume).toHaveBeenCalledTimes(1);
+  const callbacks = resume.mock.calls[0][1];
+  await act(async () => { callbacks.onSuccess({ reference: "other" }); callbacks.onCancel(); });
+  expect(button("Print Receipt")).toBeUndefined();
+  expect(container.textContent).toContain("Payment verification pending");
+  expect(JSON.parse(gateway.mock.calls[1][1].body)).toEqual({ bookingId: "umrah-a", reference: "RDH-existing" });
+  await act(async () => button("Check payment status").click());
+  expect(container.textContent).toContain("Remaining balance₦1,800,000");
+  expect(container.textContent).not.toContain("Payment Confirmed!");
+  await act(async () => button("Print Receipt").click());
+  expect(state.print).toHaveBeenCalledWith(expect.objectContaining({
+    id: "payment-id", amount: 100000, amountPaidSoFar: 600000, createdAt: "2026-01-01T00:00:00Z",
+  }));
+  expect(gateway).toHaveBeenCalledTimes(3);
+});
+
+it.each(["reference", "trxref"])("verifies a hosted return via %s without opening another checkout", async param => {
+  state.signedIn = true;
+  state.search = "?" + param + "=RDH-existing";
+  state.savedBooking = { status: "confirmed", totalPrice: 2400000, amountPaid: 2400000, package: fixture() };
+  const gateway = vi.fn().mockResolvedValue(Response.json(settled("umrah-a", "RDH-existing")));
+  vi.stubGlobal("fetch", gateway);
+  await render(h(DashboardPayExisting));
+  expect(gateway).toHaveBeenCalledTimes(1);
+  expect(gateway.mock.calls[0][0]).toBe("/api/payments/paystack/verify");
+  expect(container.textContent).toContain("Payment Confirmed!");
+  expect(container.textContent).toContain("Payment amount₦1,900,000");
+});
+
 it("opens Paystack to pay an existing package balance and keeps historical payment records visible", async () => {
   state.signedIn = true;
   state.savedBooking = { status: "pending", pilgrimCount: 1, totalPrice: 2400000, amountPaid: 500000, package: fixture(), fullName: "Test Traveller", reference: "REF-123", packageDate: { outbound: "2031-01-01", outboundRoute: "KANO-JED" } };
-  const gateway = vi.fn().mockResolvedValue(Response.json({ verified: true, reference: "RDH-existing" }));
+  const gateway = vi.fn().mockResolvedValue(Response.json(settled("umrah-a", "RDH-existing")));
   vi.stubGlobal("fetch", gateway);
   await render(h(DashboardPayExisting));
   expect(container.textContent).toMatch(/Test Traveller.*REF-123.*KANO-JED.*2031/);
@@ -362,6 +416,10 @@ it("opens Paystack to pay an existing package balance and keeps historical payme
   state.payments = [{ id: "legacy-payment", status: "verified", method: "bank_transfer", amount: 500000, createdAt: "2026-01-01" }];
   await render(h(DashboardPayments));
   expect(container.textContent).toContain("Bank Transfer");
+  expect(container.querySelectorAll('[title="Print receipt"]')).toHaveLength(1);
+  state.payments = [{ ...state.payments[0], status: "pending", method: "paystack" }];
+  await render(h(DashboardPayments));
+  expect(container.querySelector('[title="Print receipt"]')).toBeNull();
   expect(button("Record Payment")).toBeUndefined();
   expect(container.querySelector('a[href="/dashboard/bookings"]')?.textContent).toContain("Pay Online");
 });

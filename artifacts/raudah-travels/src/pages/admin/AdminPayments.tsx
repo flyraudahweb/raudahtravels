@@ -24,11 +24,13 @@ import { printReceipt } from "@/utils/printReceipt";
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; border: string; icon: typeof CheckCircle2 }> = {
   pending:  { label: "Pending",  bg: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",  icon: Clock },
   verified: { label: "Verified", bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", icon: CheckCircle2 },
+  refunded: { label: "Refunded", bg: "bg-slate-50", text: "text-slate-700", border: "border-slate-200", icon: CreditCard },
   rejected: { label: "Rejected", bg: "bg-red-50",     text: "text-red-700",     border: "border-red-200",    icon: XCircle },
 };
 
 const METHOD_CONFIG: Record<string, { label: string; icon: string; bg: string }> = {
   bank_transfer: { label: "Bank Transfer", icon: "🏦", bg: "bg-blue-50" },
+  ussd:          { label: "USSD", icon: "#", bg: "bg-indigo-50" },
   card:          { label: "Card",          icon: "💳", bg: "bg-purple-50" },
   cash:          { label: "Cash",          icon: "💵", bg: "bg-green-50" },
   wallet:        { label: "Wallet",        icon: "👛", bg: "bg-amber-50" },
@@ -234,11 +236,7 @@ function OutstandingBalancesTab() {
   const totalResults = outstandingQuery.data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(totalResults / OUTSTANDING_PAGE_SIZE));
 
-  const HISTORY_STATUS: Record<string, { label: string; bg: string; text: string; border: string; icon: typeof CheckCircle2 }> = {
-    verified: { label: "Verified", bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", icon: CheckCircle2 },
-    pending:  { label: "Pending",  bg: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",  icon: Clock },
-    rejected: { label: "Rejected", bg: "bg-red-50",     text: "text-red-700",     border: "border-red-200",    icon: XCircle },
-  };
+  const HISTORY_STATUS = STATUS_CONFIG;
 
   return (
     <div className="space-y-5">
@@ -650,16 +648,21 @@ export default function AdminPayments() {
   if (filterArchived) params.archived = "true";
 
   // ── True aggregate stats (independent of pagination) ──
-  const { data: statsData } = useQuery<{
-    totalAmount: number; verifiedAmount: number; pendingAmount: number;
-    totalCount: number; verifiedCount: number; pendingCount: number;
+  const { data: statsData, isError: statsError, refetch: reloadStats } = useQuery<{
+    rejectedAmount: number; verifiedAmount: number; pendingAmount: number;
+    rejectedCount: number; verifiedCount: number; pendingCount: number;
   }>({
     queryKey: ["payments", "stats"],
-    queryFn: () => fetch("/api/payments/stats", { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const response = await fetch("/api/payments/stats", { credentials: "include" });
+      if (!response.ok) throw new Error("Payment totals unavailable");
+      return response.json();
+    },
+    refetchInterval: 30000,
     staleTime: 30_000,
   });
 
-  const { data, isLoading } = useListPayments(params, { query: { queryKey: getListPaymentsQueryKey(params) } });
+  const { data, isLoading, isError: listError, refetch: reloadPayments } = useListPayments(params, { query: { queryKey: getListPaymentsQueryKey(params) } });
   const verifyPayment = useVerifyPayment();
   const [isGatewayVerifying, setIsGatewayVerifying] = useState(false);
   const allPayments = data?.payments || [];
@@ -739,13 +742,7 @@ export default function AdminPayments() {
     }
   };
 
-  // Use server-side stats for accurate header totals (not limited by pagination)
-  const totalAll      = statsData?.totalAmount ?? 0;
-  const totalPending  = statsData?.pendingAmount ?? 0;
-  const totalVerified = statsData?.verifiedAmount ?? 0;
-  const countAll      = statsData?.totalCount ?? allPayments.length;
-  const countPending  = statsData?.pendingCount ?? allPayments.filter(p => p.status === "pending").length;
-  const countVerified = statsData?.verifiedCount ?? allPayments.filter(p => p.status === "verified").length;
+
 
   const handlePrint = (payment: typeof allPayments[0]) => {
     printReceipt({
@@ -814,33 +811,37 @@ export default function AdminPayments() {
       {activeTab === "all" && (
         <>
           {/* Summary cards */}
+          {statsError ? <button className="text-red-700" onClick={() => reloadStats()}>Payment totals unavailable. Retry</button>
+            : !statsData ? <p>Loading payment totals…</p> : <>
+          <p className="text-sm text-slate-600">All-time totals for unarchived bookings and payments. Filters below apply to the list only.</p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-gradient-to-br from-[#2D3199] to-[#4C56B8] rounded-2xl p-5 text-white">
               <div className="flex items-center justify-between mb-3">
-                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Total Payments</p>
+                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Verified collections</p>
                 <DollarSign className="w-4 h-4 text-white/50" />
               </div>
-              <p className="text-2xl font-black">₦{totalAll.toLocaleString()}</p>
-              <p className="text-white/60 text-xs mt-1">{countAll} records</p>
+              <p className="text-2xl font-black">₦{statsData.verifiedAmount.toLocaleString()}</p>
+              <p className="text-white/60 text-xs mt-1">{statsData.verifiedCount} records</p>
             </div>
-            <div className="bg-gradient-to-br from-amber-500 to-amber-400 rounded-2xl p-5 text-white">
+            <div className="bg-gradient-to-br from-amber-700 to-amber-600 rounded-2xl p-5 text-white">
               <div className="flex items-center justify-between mb-3">
-                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Pending Review</p>
+                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Pending · uncollected</p>
                 <Clock className="w-4 h-4 text-white/50" />
               </div>
-              <p className="text-2xl font-black">₦{totalPending.toLocaleString()}</p>
-              <p className="text-white/60 text-xs mt-1">{countPending} payments</p>
+              <p className="text-2xl font-black">₦{statsData.pendingAmount.toLocaleString()}</p>
+              <p className="text-white/60 text-xs mt-1">{statsData.pendingCount} payments</p>
             </div>
-            <div className="bg-gradient-to-br from-emerald-600 to-emerald-500 rounded-2xl p-5 text-white">
+            <div className="bg-gradient-to-br from-slate-700 to-slate-600 rounded-2xl p-5 text-white">
               <div className="flex items-center justify-between mb-3">
-                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Verified</p>
-                <CheckCircle2 className="w-4 h-4 text-white/50" />
+                <p className="text-white/70 text-xs font-semibold uppercase tracking-widest">Rejected · uncollected</p>
+                <XCircle className="w-4 h-4 text-white/50" />
               </div>
-              <p className="text-2xl font-black">₦{totalVerified.toLocaleString()}</p>
-              <p className="text-white/60 text-xs mt-1">{countVerified} payments</p>
+              <p className="text-2xl font-black">₦{statsData.rejectedAmount.toLocaleString()}</p>
+              <p className="text-white/60 text-xs mt-1">{statsData.rejectedCount} payments</p>
             </div>
           </div>
 
+          </>}
           {/* Search + Filter */}
           <div className="flex gap-3 flex-wrap items-center">
             <div className="relative flex-1 min-w-[200px]">
@@ -853,7 +854,7 @@ export default function AdminPayments() {
               />
             </div>
             <div className="flex gap-1.5 bg-white rounded-xl border border-[#DCE3F0] p-1 flex-wrap">
-              {["all", "pending", "verified", "rejected"].map(s => (
+              {["all", "pending", "verified", "rejected", "refunded"].map(s => (
                 <button key={s} onClick={() => { setStatusFilter(s); setPage(1); }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all capitalize whitespace-nowrap ${statusFilter === s ? "bg-[#2D3199] text-white shadow-sm" : "text-[#64748B] hover:text-[#2D3199]"}`}
                   data-testid={`filter-${s}`}>
@@ -876,7 +877,7 @@ export default function AdminPayments() {
           </div>
 
           {/* List */}
-          {isLoading ? (
+          {listError ? <button className="text-red-700" onClick={() => reloadPayments()}>Payment list unavailable. Retry</button> : isLoading ? (
             <div className="space-y-3">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
           ) : payments.length === 0 ? (
             <div className="flex flex-col items-center py-16 text-center bg-white rounded-2xl border border-dashed border-[#DCE3F0]">

@@ -590,6 +590,8 @@ router.post("/agent/register-client", async (req, res) => {
   }
 
   const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v) as string | undefined;
+  if (rawPaid > 0 && (paymentMethod === "paystack" || paymentMethod === "online"))
+    return res.status(400).json({ error: "Paystack payments must be collected in full after registration." });
   const bookingReference = `RDH-${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
 
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];

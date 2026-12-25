@@ -1,3 +1,4 @@
+import { receiptMediaUrl } from "../payments/receiptPdf";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   getRegistrationConfig,
@@ -196,6 +197,18 @@ export const WhatsAppAdapter: ChannelAdapter = {
   },
 
   async sendReply(channelUserId, reply: OutboundReply) {
+    const journeyTemplate = process.env.WHATSAPP_JOURNEY_TEMPLATE?.trim();
+    if (reply.journeyUpdate && journeyTemplate) {
+      reply = { ...reply, template: { name: journeyTemplate, language: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en",
+        parameters: [reply.journeyUpdate.reference, reply.journeyUpdate.summary] } };
+    }
+    if (reply.paystackReceiptId) {
+      await sendWithRetry({
+        messaging_product: "whatsapp", to: channelUserId, type: "document",
+        document: { link: receiptMediaUrl(reply.paystackReceiptId), filename: "FlyRaudah-Receipt.pdf" },
+      });
+      return;
+    }
     if (reply.template?.name) {
       await sendWithRetry({
         messaging_product: "whatsapp",

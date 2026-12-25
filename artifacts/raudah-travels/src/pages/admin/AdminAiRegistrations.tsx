@@ -1,3 +1,4 @@
+import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import { useEffect, useRef, useState } from "react";
 import { useSearch } from "wouter";
 import ReactCrop, { type Crop, type PercentCrop } from "react-image-crop";
@@ -322,51 +323,7 @@ function getAttributionBadges(
 /* ── Passport Auto-Crop Helpers ────────────────────────────────────────── */
 
 function calculateInitialCrop(bbox: BBox | null | undefined, W: number, H: number): { crop: PercentCrop; usingAi: boolean } {
-  function toNorm(v: number, dim: number): number {
-    if (!Number.isFinite(v) || v < 0) return 0;
-    if (v <= 1.5) return Math.min(1, v);
-    if (v <= 2) return Math.min(1, v);
-    if (v <= 100) return v / 100;
-    if (v <= 1500) return Math.min(1, v / 1000);
-    return dim > 0 ? Math.min(1, v / dim) : 0;
-  }
-
-  let xmin = 0, ymin = 0, xmax = 1, ymax = 1;
-  let usingAi = false;
-
-  if (bbox && typeof bbox.xmin === "number" && typeof bbox.xmax === "number" && typeof bbox.ymin === "number" && typeof bbox.ymax === "number") {
-    const nx0 = toNorm(bbox.xmin, W);
-    const ny0 = toNorm(bbox.ymin, H);
-    const nx1 = toNorm(bbox.xmax, W);
-    const ny1 = toNorm(bbox.ymax, H);
-    const area = (nx1 - nx0) * (ny1 - ny0);
-    if (nx1 > nx0 + 0.02 && ny1 > ny0 + 0.02 && area > 0.003 && area < 0.75) {
-      xmin = nx0;
-      ymin = ny0;
-      xmax = nx1;
-      ymax = ny1;
-      usingAi = true;
-    }
-  }
-
-  if (!usingAi) {
-    xmin = 0.03;
-    ymin = 0.07;
-    xmax = 0.31;
-    ymax = 0.68;
-  }
-
-  const padX = (xmax - xmin) * 0.12;
-  const padY = (ymax - ymin) * 0.14;
-  const cx = Math.max(0, xmin - padX) * 100;
-  const cy = Math.max(0, ymin - padY) * 100;
-  const cw = Math.min(100 - cx, (xmax - xmin + 2 * padX) * 100);
-  const ch = Math.min(100 - cy, (ymax - ymin + 2 * padY) * 100);
-
-  return {
-    crop: { unit: "%", x: cx, y: cy, width: cw, height: ch },
-    usingAi,
-  };
+  return { crop: portraitCrop(bbox, W, H), usingAi: Boolean(bbox) };
 }
 
 function generateCroppedImage(image: HTMLImageElement, crop: Crop): string {
@@ -398,12 +355,12 @@ function generateCroppedImage(image: HTMLImageElement, crop: Crop): string {
 
   const finalCanvas = document.createElement("canvas");
   finalCanvas.width = 400;
-  finalCanvas.height = 400;
+  finalCanvas.height = 480;
   const fCtx = finalCanvas.getContext("2d");
   if (fCtx) {
     fCtx.fillStyle = "#ffffff";
-    fCtx.fillRect(0, 0, 400, 400);
-    fCtx.drawImage(srcCanvas, 0, 0, srcCanvas.width, srcCanvas.height, 0, 0, 400, 400);
+    fCtx.fillRect(0, 0, 400, 480);
+    fCtx.drawImage(srcCanvas, 0, 0, srcCanvas.width, srcCanvas.height, 0, 0, 400, 480);
   }
   return finalCanvas.toDataURL("image/jpeg", 0.92);
 }
@@ -2401,7 +2358,7 @@ export default function AdminAiRegistrations() {
                         <ReactCrop
                           crop={crop}
                           onChange={(_, pct) => setCrop(pct)}
-                          aspect={1}
+                          aspect={portraitAspect}
                           minWidth={24}
                           minHeight={24}
                         >
@@ -2422,7 +2379,7 @@ export default function AdminAiRegistrations() {
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] text-[#64748B]">
-                          Adjust the square crop around the pilgrim&apos;s face, then confirm.
+                          Adjust the crop around the pilgrim&apos;s face, then confirm.
                         </p>
                         <div className="flex items-center gap-2">
                           {isRecropping && persistedPhotoUrl && (

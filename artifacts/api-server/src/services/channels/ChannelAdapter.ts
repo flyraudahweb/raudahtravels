@@ -26,6 +26,8 @@ export interface NormalizedInboundMessage {
 }
 
 export interface OutboundReply {
+  paystackReceiptId?: string;
+  journeyUpdate?: { reference: string; summary: string };
   template?: { name: string; language: string; parameters: string[] };
   /** Twilio Content API template (ContentSid + numbered template variables) */
   twilioContent?: { contentSid: string; variables: Record<string, string> };

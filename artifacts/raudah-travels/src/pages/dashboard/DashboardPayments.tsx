@@ -44,6 +44,7 @@ export default function DashboardPayments() {
   });
 
   const handlePrint = (payment: typeof allPayments[0]) => {
+    if (payment.status !== "verified") return;
     printReceipt({
       id: payment.id,
       amount: payment.amount,
@@ -176,11 +177,11 @@ export default function DashboardPayments() {
                     </div>
                   </div>
                   {/* Print receipt */}
-                  <button onClick={() => handlePrint(payment)}
+                  {payment.status === "verified" && <button onClick={() => handlePrint(payment)}
                     className="w-9 h-9 rounded-xl bg-[#EEF0FF] hover:bg-[#2D3199] group flex items-center justify-center transition-colors flex-shrink-0"
                     title="Print receipt">
                     <Printer className="w-4 h-4 text-[#2D3199] group-hover:text-white transition-colors" />
-                  </button>
+                  </button>}
                 </div>
                 {payment.status === "pending" && (
                   <div className="mt-3 pt-3 border-t border-[#F1F5F9]">

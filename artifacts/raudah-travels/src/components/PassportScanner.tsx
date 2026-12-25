@@ -1,3 +1,4 @@
+import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import { useRef, useState } from "react";
 import { ScanLine, Loader2, CheckCircle2, AlertTriangle, X, PenLine, RefreshCw, Crop as CropIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -157,15 +158,15 @@ function generateCroppedImage(image: HTMLImageElement, crop: Crop): string {
     canvas.height
   );
 
-  // Scale down to a 400×400 profile picture
+  // Scale down to a 400×480 profile picture
   const finalCanvas = document.createElement("canvas");
   finalCanvas.width = 400;
-  finalCanvas.height = 400;
+  finalCanvas.height = 480;
   const fCtx = finalCanvas.getContext("2d");
   if (fCtx) {
     fCtx.fillStyle = "#fff";
-    fCtx.fillRect(0, 0, 400, 400);
-    fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 400);
+    fCtx.fillRect(0, 0, 400, 480);
+    fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 480);
   }
   return finalCanvas.toDataURL("image/jpeg", 0.92);
 }
@@ -183,52 +184,6 @@ function dataUrlToFile(dataUrl: string, filename: string): File {
     bytes[i] = binary.charCodeAt(i);
   }
   return new File([bytes], filename, { type: mime });
-}
-
-function calculateInitialCrop(bbox: BBox | null | undefined, W: number, H: number): PercentCrop {
-  function toNorm(v: number, dim: number): number {
-    if (!isFinite(v) || v < 0) return 0;
-    if (v <= 1.5)   return Math.min(1, v);
-    if (v <= 2)     return Math.min(1, v);
-    if (v <= 100)   return v / 100;
-    if (v <= 1500)  return Math.min(1, v / 1000);
-    return Math.min(1, v / dim);
-  }
-
-  let xmin = 0, ymin = 0, xmax = 1, ymax = 1;
-  let usingAi = false;
-
-  if (bbox && typeof bbox.xmin === "number" && typeof bbox.xmax === "number") {
-    const nx0 = toNorm(bbox.xmin, W);
-    const ny0 = toNorm(bbox.ymin, H);
-    const nx1 = toNorm(bbox.xmax, W);
-    const ny1 = toNorm(bbox.ymax, H);
-    const area = (nx1 - nx0) * (ny1 - ny0);
-    if (nx1 > nx0 + 0.02 && ny1 > ny0 + 0.02 && area > 0.003 && area < 0.75) {
-      xmin = nx0; ymin = ny0; xmax = nx1; ymax = ny1;
-      usingAi = true;
-    }
-  }
-
-  if (!usingAi) {
-    xmin = 0.03; ymin = 0.07; xmax = 0.31; ymax = 0.68;
-  }
-
-  const padX = (xmax - xmin) * 0.12;
-  const padY = (ymax - ymin) * 0.14;
-
-  const cx = Math.max(0, xmin - padX) * 100;
-  const cy = Math.max(0, ymin - padY) * 100;
-  const cw = Math.min(100 - cx, (xmax - xmin + 2 * padX) * 100);
-  const ch = Math.min(100 - cy, (ymax - ymin + 2 * padY) * 100);
-  
-  return {
-    unit: '%',
-    x: cx,
-    y: cy,
-    width: cw,
-    height: ch,
-  };
 }
 
 export default function PassportScanner({ onExtracted, onProfilePhoto, compact, requirePrivateUpload = false }: Props) {
@@ -414,7 +369,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
             <ReactCrop
               crop={crop}
               onChange={(_, percentCrop) => setCrop(percentCrop)}
-              aspect={1}
+              aspect={portraitAspect}
               className="max-h-[60vh]"
               keepSelection
             >
@@ -425,7 +380,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
                 className="max-w-full max-h-[60vh] object-contain rounded-lg shadow-xl"
                 onLoad={(e) => {
                   const img = e.currentTarget;
-                  setCrop(calculateInitialCrop(pendingCrop.bbox, img.naturalWidth, img.naturalHeight));
+                  setCrop(portraitCrop(pendingCrop.bbox, img.naturalWidth, img.naturalHeight));
                 }}
               />
             </ReactCrop>

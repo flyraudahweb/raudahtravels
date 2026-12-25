@@ -45,9 +45,9 @@ function fmt(n: number) {
 }
 
 function KpiCard({
-  label, value, sub, icon: Icon, color, bg,
+  label, value, sub, exact, icon: Icon, color, bg,
 }: {
-  label: string; value: string | number; sub?: string;
+  label: string; value: string | number; sub?: string; exact?: number;
   icon: typeof DollarSign; color: string; bg: string;
 }) {
   return (
@@ -60,14 +60,15 @@ function KpiCard({
       </div>
       <p className="text-2xl font-black text-[#0F172A] leading-tight">{value}</p>
       <p className="text-xs font-semibold text-[#94A3B8] mt-1 uppercase tracking-widest">{label}</p>
-      {sub && <p className="text-[10px] text-[#CBD5E1] mt-0.5">{sub}</p>}
+      {exact !== undefined && <p className="text-xs text-slate-700 tabular-nums break-words mt-1">₦{exact.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>}
+      {sub && <p className="text-[11px] text-slate-600 mt-0.5">{sub}</p>}
     </div>
   );
 }
 
 export default function AdminAnalytics() {
   const [period, setPeriod] = useState<string>("month");
-  const [reportMonth, setReportMonth] = useState(format(new Date(), "yyyy-MM"));
+  const [reportMonth, setReportMonth] = useState(new Date(Date.now() + 3600000).toISOString().slice(0, 7));
   const [tablePage, setTablePage] = useState(0);
   const TABLE_PAGE_SIZE = 5;
   const chartRef = useRef<HTMLDivElement>(null);
@@ -102,12 +103,12 @@ export default function AdminAnalytics() {
       ["Expected Revenue", d.expectedRevenue],
       ["Collected Revenue", d.collectedRevenue],
       ["Total Bookings", d.totalBookings],
-      ["Pilgrims Registered", d.newPilgrims],
+      ["Travellers (excluding cancelled)", d.newPilgrims],
       ["Confirmed Bookings", d.bookingsByStatus?.confirmed ?? 0],
       ["Pending Bookings", d.bookingsByStatus?.pending ?? 0],
       ["Cancelled Bookings", d.bookingsByStatus?.cancelled ?? 0],
       ["Completed Bookings", d.bookingsByStatus?.completed ?? 0],
-      ["Conversion Rate", `${d.conversionRate ?? 0}%`],
+      ["Confirmation Rate", `${d.conversionRate ?? 0}%`],
     ];
     const ws1 = XLSX.utils.aoa_to_sheet(summaryData);
     ws1["!cols"] = [{ wch: 28 }, { wch: 20 }];
@@ -369,7 +370,7 @@ export default function AdminAnalytics() {
           </button>
           <div className="flex gap-1.5 bg-white rounded-2xl border border-[#DCE3F0] p-1 shadow-sm overflow-x-auto shrink-0 max-w-full">
             {PERIODS.map(p => (
-              <button key={p.value} onClick={() => setPeriod(p.value)}
+              <button key={p.value} onClick={() => { setTablePage(0); setPeriod(p.value); }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${period === p.value ? "bg-[#2D3199] text-white shadow-sm" : "text-[#64748B] hover:text-[#2D3199]"}`}>
                 {p.label}
               </button>
@@ -389,18 +390,19 @@ export default function AdminAnalytics() {
           <div className="w-16 h-16 rounded-2xl bg-[#EEF0FF] flex items-center justify-center mb-4">
             <BarChart2 className="w-7 h-7 text-[#2D3199]/40" />
           </div>
-          <p className="text-[#0F172A] font-bold mb-1">No analytics data</p>
-          <p className="text-[#94A3B8] text-sm">Data will appear as bookings and payments come in</p>
+          <p className="text-[#0F172A] font-bold mb-1">Could not load analytics</p>
+          <button className="text-[#2D3199] font-bold" onClick={() => refetch()}>Try again</button>
         </div>
       ) : (
         <>
+          <p className="text-sm text-slate-600">Package bookings and travellers follow registration dates. Collections follow payment verification dates and can include earlier bookings. All dates use Lagos time.</p>
           {/* ── KPI Row ──────────────────────────────────────────────────── */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-            <KpiCard label="Expected Revenue" value={fmt(d.expectedRevenue ?? 0)} sub="Confirmed bookings" icon={Wallet} color="#2D3199" bg="#EEF0FF" />
-            <KpiCard label="Collected Revenue" value={fmt(d.collectedRevenue ?? 0)} sub="Verified payments" icon={DollarSign} color="#10B981" bg="#ECFDF5" />
-            <KpiCard label="Total Bookings" value={d.totalBookings ?? 0} sub={period} icon={BookOpen} color="#8B5CF6" bg="#F5F3FF" />
-            <KpiCard label="Pilgrims" value={d.newPilgrims ?? 0} sub="Registered" icon={Users} color="#F59E0B" bg="#FFFBEB" />
-            <KpiCard label="Conversion Rate" value={`${d.conversionRate ?? 0}%`} sub="Confirmed / total" icon={TrendingUp} color="#FF3B00" bg="#FFF1F0" />
+            <KpiCard label="Expected Revenue" exact={d.expectedRevenue} value={fmt(d.expectedRevenue ?? 0)} sub="Confirmed + completed" icon={Wallet} color="#2D3199" bg="#EEF0FF" />
+            <KpiCard label="Collected Revenue" exact={d.collectedRevenue} value={fmt(d.collectedRevenue ?? 0)} sub="Verified payments" icon={DollarSign} color="#10B981" bg="#ECFDF5" />
+            <KpiCard label="Total Bookings" value={d.totalBookings ?? 0} sub={PERIODS.find(item => item.value === period)?.label} icon={BookOpen} color="#8B5CF6" bg="#F5F3FF" />
+            <KpiCard label="Pilgrims" value={d.newPilgrims ?? 0} sub="Excludes cancelled" icon={Users} color="#F59E0B" bg="#FFFBEB" />
+            <KpiCard label="Confirmation Rate" value={`${d.conversionRate ?? 0}%`} sub="Confirmed + completed / total" icon={TrendingUp} color="#FF3B00" bg="#FFF1F0" />
           </div>
 
           {/* ── Revenue Trend ─────────────────────────────────────────────── */}
@@ -740,7 +742,7 @@ export default function AdminAnalytics() {
                     type="month"
                     value={reportMonth}
                     onChange={e => setReportMonth(e.target.value)}
-                    max={format(new Date(), "yyyy-MM")}
+                    max={new Date(Date.now() + 3600000).toISOString().slice(0, 7)}
                     className="px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white text-sm font-medium outline-none focus:border-white/50 transition-all [color-scheme:dark]" />
                 </div>
                 <div className="flex gap-2 mt-4 sm:mt-0">

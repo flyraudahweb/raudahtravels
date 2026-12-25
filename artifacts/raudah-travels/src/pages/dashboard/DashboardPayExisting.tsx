@@ -1,7 +1,7 @@
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRoute, useLocation } from "wouter";
+import { useRoute, useLocation, useSearch } from "wouter";
 import { useGetBooking } from "@workspace/api-client-react";
 import { useUser } from "@clerk/react";
 import { Card, CardContent } from "@/components/ui/card";
@@ -12,36 +12,29 @@ import { useToast } from "@/hooks/use-toast";
 import { CreditCard, CheckCircle2, CalendarDays, Users, ChevronLeft, Printer } from "lucide-react";
 import { printReceipt } from "@/utils/printReceipt";
 
-declare global {
-  interface Window {
-    PaystackPop?: new () => {
-      resumeTransaction(
-        accessCode: string,
-        options?: {
-          onSuccess?: (transaction: { reference: string }) => void;
-          onCancel?: () => void;
-          onError?: (error: Error) => void;
-        }
-      ): void;
-    };
-  }
-}
+import { checkPayment, fullyPaid, loadPaystack, payBooking, type PaymentOutcome } from "@/lib/pilgrim-checkout";
 
 export default function DashboardPayExisting() {
   const [, params] = useRoute("/dashboard/bookings/:id/pay");
+  const { user } = useUser();
+  const query = new URLSearchParams(useSearch());
+  const reference = query.get("reference") || query.get("trxref") || "";
+  const bookingId = params?.id ?? "";
+  return <PaymentPage key={JSON.stringify([user?.id, bookingId, reference])} bookingId={bookingId} reference={reference} />;
+}
+
+function PaymentPage({ bookingId, reference }: { bookingId: string; reference: string }) {
   const [, setLocation] = useLocation();
   const { user } = useUser();
   const { toast } = useToast();
-
-  const bookingId = params?.id ?? "";
   const { data: booking, isLoading, error, refetch } = useGetBooking(bookingId);
-
-  const [processing, setProcessing] = useState(false);
-  const [done, setDone] = useState(false);
-  const [paymentVerified, setPaymentVerified] = useState(false);
-  const [donePaymentRef, setDonePaymentRef] = useState<string | undefined>();
-
-  const paystackScriptLoaded = useRef(false);
+  const [processing, setProcessing] = useState(!!reference);
+  const [outcome, setOutcome] = useState<PaymentOutcome>();
+  const settlement = outcome?.settlement;
+  const paymentVerified = fullyPaid(settlement);
+  const donePaymentRef = outcome?.reference;
+  const done = !!outcome;
+  const active = useRef(false);
   const submitting = useRef(false);
 
   const { data: appConfig, isPending: loadingPaymentConfig } = useQuery<{ paystackEnabled: boolean }>({
@@ -52,14 +45,20 @@ export default function DashboardPayExisting() {
   const paystackEnabled = appConfig?.paystackEnabled === true;
 
   useEffect(() => {
-    if (!paystackScriptLoaded.current) {
-      const script = document.createElement("script");
-      script.src = "https://js.paystack.co/v2/inline.js";
-      script.async = true;
-      document.body.appendChild(script);
-      paystackScriptLoaded.current = true;
-    }
-  }, []);
+    active.current = true;
+    if (!reference) void loadPaystack();
+    return () => { active.current = false; };
+  }, [reference]);
+
+  useEffect(() => {
+    if (!reference || !booking || outcome || submitting.current) return;
+    submitting.current = true;
+    void checkPayment(bookingId, reference).then(result => {
+      setOutcome(result);
+      setProcessing(false);
+      submitting.current = false;
+    });
+  }, [bookingId, reference, booking, outcome]);
 
   const saved = booking as (typeof booking & {
     reference?: string; fullName?: string;
@@ -80,81 +79,35 @@ export default function DashboardPayExisting() {
     } catch { /* Storage is optional. */ }
   }, [user?.id, booking?.packageId, bookingId, paymentVerified, amountDue]);
 
-  const finishAttempt = () => {
-    submitting.current = false;
-    setProcessing(false);
-  };
-
-  const handlePaystackPayment = async () => {
+  const handleSubmit = async () => {
+    if (submitting.current || !canPay || processing) return;
+    submitting.current = true;
+    setProcessing(true);
     try {
-      const email = user?.primaryEmailAddress?.emailAddress ?? "";
-      const res = await fetch("/api/payments/paystack/initialize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ bookingId, email }),
-      });
-      const data = await res.json() as { accessCode?: string; reference?: string; verified?: boolean; error?: string };
-      if (!res.ok) throw new Error(data.error || "Failed to initialize payment");
-      if (data.verified) {
-        setPaymentVerified(true);
-        setDonePaymentRef(data.reference || "");
-        setDone(true);
-        finishAttempt();
-        return;
-      }
-      if (!data.accessCode) throw new Error("Open the booking to check its payment status.");
-      if (!window.PaystackPop) throw new Error("Paystack script not loaded");
-
-      const popup = new window.PaystackPop();
-      popup.resumeTransaction(data.accessCode, {
-        onSuccess: async (transaction) => {
-          try {
-            const verifyRes = await fetch("/api/payments/paystack/verify", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              credentials: "include",
-              body: JSON.stringify({ reference: transaction.reference }),
-            });
-            if (!verifyRes.ok) {
-              const err = await verifyRes.json() as { error?: string };
-              throw new Error(err.error ?? "Verification failed");
-            }
-            const result = await verifyRes.json() as { verified?: boolean };
-            setPaymentVerified(result.verified === true);
-          } catch {
-            toast({
-              title: "Payment received but unconfirmed",
-              description: "We received your payment but could not confirm it immediately. Our team will verify it shortly.",
-            });
-          }
-          setDonePaymentRef(transaction.reference);
-          setDone(true);
-          finishAttempt();
-        },
-        onCancel: () => {
-          toast({
-            title: "Payment not completed",
-            description: "Check your booking’s payment status before trying again.",
-          });
-          finishAttempt();
-        },
-        onError: () => {
-          toast({ title: "Payment status unavailable", description: "Check the booking before making another payment.", variant: "destructive" });
-          finishAttempt();
-        },
-      });
+      const result = await payBooking(bookingId, user?.primaryEmailAddress?.emailAddress ?? "", () => active.current);
+      if (!active.current) return;
+      if (result) setOutcome(result);
+      else toast({ title: "Checkout closed", description: "Check your booking before trying again." });
+      void refetch?.();
     } catch (error) {
-      toast({ title: "Payment unavailable", description: error instanceof Error ? error.message : "Check the booking status before trying again.", variant: "destructive" });
-      finishAttempt();
+      toast({ title: "Payment unavailable", description: error instanceof Error ? error.message : "Check your booking before trying again.", variant: "destructive" });
+    } finally {
+      submitting.current = false;
+      setProcessing(false);
     }
   };
 
-  const handleSubmit = async () => {
-    if (submitting.current || !canPay) return;
+  const recheck = async () => {
+    if (!donePaymentRef || submitting.current) return;
     submitting.current = true;
     setProcessing(true);
-    await handlePaystackPayment();
+    try {
+      setOutcome(await checkPayment(bookingId, donePaymentRef));
+      void refetch?.();
+    } finally {
+      submitting.current = false;
+      setProcessing(false);
+    }
   };
 
   if (isLoading) return (
@@ -169,6 +122,8 @@ export default function DashboardPayExisting() {
     <div className="text-center py-12 text-muted-foreground">Booking not found.</div>
   );
 
+  if (reference && !done) return <p role="status">Checking your payment…</p>;
+
   if (booking.status === "confirmed" && amountDue <= 0 && !done) return (
     <div className="max-w-xl mx-auto text-center py-16 space-y-4">
       <CheckCircle2 className="w-16 h-16 text-green-500 mx-auto" />
@@ -180,19 +135,14 @@ export default function DashboardPayExisting() {
 
   if (done) {
     const handlePrintDone = () => {
+      if (!settlement || settlement.balance.archived) return;
       printReceipt({
-        id: bookingId,
-        amount: amountDue,
-        method: "paystack",
-        status: paymentVerified ? "verified" : "pending",
-        reference: donePaymentRef,
-        createdAt: new Date().toISOString(),
-        pilgrimName: user?.fullName ?? undefined,
+        ...settlement.payment,
+        pilgrimName: saved?.fullName || user?.fullName || undefined,
         packageName: (booking as any)?.package?.name,
-        departureDate: (booking as any)?.package?.departureDate,
-        bookingId,
-        totalPrice: totalPrice,
-        amountPaidSoFar: amountPaid + amountDue,
+        departureDate: departure,
+        totalPrice: settlement.balance.totalPrice,
+        amountPaidSoFar: settlement.balance.amountPaid,
         breakdown: {
           basePrice: (booking as any)?.package?.price || 0,
           roomSurcharge: (booking as any)?.roomSurcharge || 0,
@@ -211,21 +161,23 @@ export default function DashboardPayExisting() {
               <CheckCircle2 className="w-9 h-9 text-white" />
             </div>
             <h2 className="text-2xl font-black text-white">
-              {paymentVerified ? "Payment Confirmed!" : "Payment verification pending"}
+              {paymentVerified ? "Payment Confirmed!" : settlement ? "Payment verified" : "Payment verification pending"}
             </h2>
             <p className="text-white/80 text-sm mt-2">
               {paymentVerified
                 ? "Your payment was processed successfully via Paystack."
-                : "Our team will verify your payment within 24 hours."}
+                : settlement ? "Your payment was received. Check your booking status below."
+                : "We could not verify this payment yet. Check its status before paying again."}
             </p>
           </div>
 
           {/* Payment summary */}
           <div className="px-8 py-6 space-y-3 border-b border-[#F1F5F9]">
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-[#64748B]">Amount</span>
-              <span className="font-black text-[#0F172A] text-lg">₦{amountDue.toLocaleString()}</span>
-            </div>
+            {settlement && <>
+              <div className="flex justify-between"><span>Payment amount</span><strong>₦{settlement.payment.amount.toLocaleString()}</strong></div>
+              <div className="flex justify-between"><span>Booking status</span><strong className="capitalize">{settlement.balance.archived ? "Archived" : settlement.balance.status}</strong></div>
+              {!settlement.balance.archived && <div className="flex justify-between"><span>Remaining balance</span><strong>₦{Math.max(0, settlement.balance.totalPrice - settlement.balance.amountPaid).toLocaleString()}</strong></div>}
+            </>}
             <div className="flex justify-between items-center">
               <span className="text-sm text-[#64748B]">Method</span>
               <span className="font-semibold text-[#334155] capitalize">Online (Paystack)</span>
@@ -233,7 +185,7 @@ export default function DashboardPayExisting() {
             {donePaymentRef && (
               <div className="flex justify-between items-center">
                 <span className="text-sm text-[#64748B]">Reference</span>
-                <span className="font-mono text-sm text-[#2D3199] font-bold">{donePaymentRef}</span>
+                <span className="font-mono text-sm text-[#2D3199] font-bold break-all">{donePaymentRef}</span>
               </div>
             )}
             {(booking as any)?.package?.name && (
@@ -249,16 +201,18 @@ export default function DashboardPayExisting() {
             <p className="text-[#64748B] text-xs mt-1.5">
               {paymentVerified
                 ? "May Allah accept your Hajj/Umrah and grant you a blessed journey."
-                : "We've received your submission. Our team will confirm shortly, insha'Allah."}
+                : settlement ? "Review your booking in My Bookings or contact Raudah for assistance."
+                : "If your account was debited, do not pay again. Keep your payment reference."}
             </p>
           </div>
 
           {/* Actions */}
           <div className="px-8 pb-8 pt-5 flex flex-col gap-3">
-            <button onClick={handlePrintDone}
+            {!settlement && <Button disabled={processing || !donePaymentRef} onClick={recheck}>{processing ? "Checking…" : "Check payment status"}</Button>}
+            {settlement && !settlement.balance.archived && <button onClick={handlePrintDone}
               className="w-full flex items-center justify-center gap-2 py-3 bg-[#2D3199] hover:bg-[#1C1F66] text-white font-bold rounded-xl text-sm transition-colors">
               <Printer className="w-4 h-4" /> Print Receipt
-            </button>
+            </button>}
             <div className="grid grid-cols-2 gap-3">
               <button onClick={() => setLocation("/dashboard/payments")}
                 className="py-2.5 rounded-xl border border-[#DCE3F0] text-sm font-semibold text-[#64748B] hover:bg-[#F8FAFC] transition-colors">

@@ -1,3 +1,4 @@
+import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import { fetchAgentWallet } from "@/lib/agent-wallet";
 import React, { useState, useRef, useCallback, useEffect } from "react";
@@ -1038,7 +1039,7 @@ export default function AgentClients() {
                           <div className="flex items-center justify-between">
                             <h3 className="font-black text-[#1C1F66] text-sm">Pilgrim {batchActiveIndex + 1} of {batchPilgrims.length}</h3>
                             {ap.passportCopyUrl && (
-                              <button type="button" onClick={() => setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl })}
+                              <button type="button" onClick={() => { setBatchCropState(null); setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl }); }}
                                 className="flex items-center gap-1 text-xs font-bold text-[#2D3199] bg-[#EEF0FF] px-3 py-1.5 rounded-lg hover:bg-[#2D3199] hover:text-white transition-all">
                                 ✂ Crop Profile Photo
                               </button>
@@ -1769,7 +1770,7 @@ export default function AgentClients() {
                   )}
                   {form.paymentMethod === "paystack" && (
                     <p className="text-sm text-slate-600">{paystackEnabled
-                      ? "Paystack opens after registration. You can resume payment from Agent Bookings."
+                      ? "Paystack collects the full balance after registration. Resume payment from Agent Bookings."
                       : "Online payment is unavailable. Select Wallet or try again later."}</p>
                   )}
                   {form.paymentMethod === "wallet" && discountLoading && (
@@ -1933,15 +1934,15 @@ export default function AgentClients() {
               <DialogDescription className="text-xs text-[#64748B]">Drag to frame the face. Click Confirm to save. This step is required.</DialogDescription>
             </DialogHeader>
             <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[300px]">
-              <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={1} keepSelection className="max-h-[60vh]">
+              <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
                 <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
                   className="max-w-full max-h-[60vh] object-contain rounded-lg"
-                  onLoad={() => setBatchCropState({ unit: "%" as const, x: 3, y: 7, width: 28, height: 61 })} />
+                  onLoad={({ currentTarget: img }) => setBatchCropState(portraitCrop(null, img.naturalWidth, img.naturalHeight))} />
               </ReactCrop>
             </div>
             <DialogFooter className="p-4 bg-white flex items-center justify-end">
               <Button type="button" onClick={async () => {
-                if (!batchCropImgRef.current || !batchCropState) return;
+                if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) return;
                 const img = batchCropImgRef.current;
                 const scaleX = img.naturalWidth / img.width, scaleY = img.naturalHeight / img.height;
                 const pxX = (batchCropState.x / 100) * img.width, pxY = (batchCropState.y / 100) * img.height;
@@ -1950,9 +1951,9 @@ export default function AgentClients() {
                 canvas.width = pxW * scaleX; canvas.height = pxH * scaleY;
                 const ctx = canvas.getContext("2d");
                 if (ctx) ctx.drawImage(img, pxX * scaleX, pxY * scaleY, pxW * scaleX, pxH * scaleY, 0, 0, canvas.width, canvas.height);
-                const final = document.createElement("canvas"); final.width = 400; final.height = 400;
+                const final = document.createElement("canvas"); final.width = 400; final.height = 480;
                 const fCtx = final.getContext("2d");
-                if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0,0,400,400); fCtx.drawImage(canvas,0,0,canvas.width,canvas.height,0,0,400,400); }
+                if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0,0,400,480); fCtx.drawImage(canvas,0,0,canvas.width,canvas.height,0,0,400,480); }
                 const dataUrl = final.toDataURL("image/jpeg", 0.92);
                 try {
                   // CSP-safe: convert data URL to File without fetch()
@@ -1964,11 +1965,11 @@ export default function AgentClients() {
                   const file = new File([bytes], "profile.jpg", { type: mime });
                   const { uploadFile } = await import("@/lib/upload");
                   const url = await uploadFile(file, "photos");
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index ? { ...p, profilePhotoUrl: url } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: url } : p));
                 } catch { /* fallback: store dataUrl locally */
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index ? { ...p, profilePhotoUrl: dataUrl } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
                 }
-                setBatchCropTarget(null);
+                setBatchCropTarget(current => current === batchCropTarget ? null : current);
               }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">Confirm Crop</Button>
             </DialogFooter>
           </DialogContent>

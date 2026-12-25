@@ -1,3 +1,4 @@
+import { notifyJourney } from "./journeyProgress";
 import { canChangeVisa, paidForVisa } from "../visaPolicy";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
@@ -711,7 +712,10 @@ export async function updateVisaFromChannel(params: {
       await db.insert(notificationsTable).values(notificationRows);
     }
 
+    const tracked = booking.aiSessionId && params.notifyPilgrim !== false && existingVisa?.status !== savedVisa.status
+      && await notifyJourney(db, booking.id);
     if (
+      !tracked && existingVisa?.status !== savedVisa.status &&
       params.status === "approved" &&
       params.notifyPilgrim !== false &&
       booking.aiSessionId &&

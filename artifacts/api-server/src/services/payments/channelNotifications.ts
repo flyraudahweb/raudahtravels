@@ -76,7 +76,7 @@ function formatExpiryTime(expiresAt: Date): string {
   }
 }
 
-async function enqueueOutboundJob(
+export async function enqueueOutboundJob(
   channel: AiChannel,
   channelUserId: string,
   reply: OutboundReply,
@@ -504,7 +504,10 @@ export async function enqueueChannelPaymentReceipt(
     const ok = await enqueueOutboundJob(
       recipient.channel,
       recipient.channelUserId,
-      { text: lines.join("\n") },
+      { text: lines.join("\n"),
+        ...(recipient.channel === "whatsapp" && params.payment.method === "paystack" && !isCancelledOrArchived
+          ? { paystackReceiptId: params.payment.id } : {}),
+      },
       dedupeKey,
       recipient.sessionId ?? null,
       executor,

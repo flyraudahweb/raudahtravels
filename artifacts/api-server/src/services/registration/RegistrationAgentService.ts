@@ -726,7 +726,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
           "• /revoke_wallet <REF> — Revoke an unused wallet approval",
         ]
       : []),
-    "• /my — View your recent registrations & booking references",
+    "• /my — View recent registrations and references\n• /track — Check payment, visa and ticket progress",
     "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
     "• /human — Pause bot & request live assistance from a FlyRaudah team member",
     "• /bot — Resume the automated assistant after human support",
@@ -928,7 +928,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       MENU_CMD_RE.test(effectiveCmd) ||
       HUMAN_HELP_CMD_RE.test(effectiveCmd) ||
       BOT_RESUME_CMD_RE.test(effectiveCmd) ||
-      /^\/?(logout|unlink|whoami|my|recent|help)$/i.test(effectiveCmd) ||
+      /^\/?(logout|unlink|whoami|my|recent|track|help)$/i.test(effectiveCmd) ||
       isWalletOrPaymentCommand);
 
   const wantsNewFromSubmitted =
@@ -1325,7 +1325,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     }
 
     // 1e. /my or /recent
-    if (/^\/?(my|recent)$/i.test(trimmedCmd)) {
+    if (/^\/?(my|recent|track)$/i.test(trimmedCmd)) {
       session = await patchTransientSessionData(session, {
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
@@ -1357,7 +1357,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const lines = [
         "Your Recent Registrations:",
         "",
-        ...items.map((item, idx) => `${idx + 1}. ${item.fullName} — ${statusLabel(item)}`),
+        ...items.map((item, idx) => `${idx + 1}. ${item.fullName} — ${statusLabel(item)}${item.progress ? "\n" + item.progress + "\n" : ""}`),
       ];
       return {
         session,

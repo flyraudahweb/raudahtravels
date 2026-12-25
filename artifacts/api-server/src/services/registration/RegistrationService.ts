@@ -205,6 +205,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     if (!Number.isFinite(amountPaidInput) || amountPaidInput < 0 || amountPaidInput > price)
       throw new RegistrationError("The recorded payment amount is outside the booking balance", 400);
     const markVerified = input.markVerified === true;
+    if (paymentMethod === "paystack" && amountPaidInput !== 0)
+      throw new RegistrationError("Paystack payments must be collected in full after registration.", 400);
     if (markVerified && (paymentMethod === "paystack" || amountPaidInput <= 0))
       throw new RegistrationError("Only explicitly recorded offline payments can be verified during registration", 400);
 

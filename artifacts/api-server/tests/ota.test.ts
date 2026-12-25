@@ -2301,6 +2301,60 @@ describe("package checkout consistency", () => {
     expect(rows.find((row) => row.parentBookingId === first.id)?.pilgrimType).toBe("child");
   });
 
+  it.each(["admin", "agent"])("collects the full registered balance exactly once for %s", async role => {
+    const packageId = await packageWithCapacity(2);
+    const actor = role === "admin" ? "admin" : randomUUID();
+    if (role === "agent") {
+      await module.db.insert(module.profilesTable).values({ id: actor, clerkUserId: actor,
+        fullName: "Payment Agent", email: actor + "@example.test", role: "agent" });
+      await module.db.insert(module.agentsTable).values({
+        id: randomUUID(), userId: actor, businessName: "Agency", status: "active",
+      });
+    }
+    const register = (amountPaid: number) => legacyRequest(
+      role === "admin" ? "/admin/book-pilgrim" : "/agent/register-client", actor,
+      { packageId, firstName: "Sample", lastName: "Pilgrim", paymentMethod: "paystack", amountPaid,
+        ...(role === "admin" ? { registrationId: randomUUID() } : { checkoutId: randomUUID() }) },
+    );
+    expect((await register(100)).ok).toBe(false);
+    const saved = await register(0);
+    expect(saved.status).toBe(201);
+    const data = await saved.json();
+    const bookingId = data.booking?.id ?? data.id;
+    const booking = await module.db.query.bookingsTable.findFirst({ where: eq(module.bookingsTable.id, bookingId) });
+    const full = Math.round(Number(booking!.totalPrice) * 100);
+    expect(full).toBeGreaterThan(100);
+    expect(Number(booking!.amountPaid)).toBe(0);
+    const original = globalThis.fetch;
+    const requests: any[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
+      if (!String(url).endsWith("api.paystack.co/transaction/initialize")) return original(url, options);
+      const payload = JSON.parse(String(options?.body));
+      requests.push(payload);
+      return Response.json({ status: true, data: { reference: payload.reference,
+        authorization_url: "https://checkout.paystack.com/checkout", access_code: "checkout" } });
+    });
+    const start = (extra = {}) => legacyRequest("/payments/paystack/initialize", actor, { bookingId, ...extra });
+    expect((await start({ amount: 100 })).status).toBe(400);
+    expect((await start()).ok).toBe(true);
+    expect(requests).toHaveLength(1);
+    const { reference, metadata, callback_url } = requests[0];
+    expect(requests[0]).toMatchObject({ amount: full, currency: "NGN" });
+    expect(callback_url).toBe("https://example.test/" + (role === "admin" ? "admin/book-pilgrim" : "agent/bookings") + "?paidBookingId=" + bookingId);
+    const verify = () => legacyRequest("/payments/paystack/verify", actor, { bookingId, reference });
+    gatewayPatch = { metadata, amount: full - 1 };
+    expect((await verify()).ok).toBe(false);
+    expect(Number((await module.db.query.bookingsTable.findFirst())!.amountPaid)).toBe(0);
+    gatewayPatch.amount = full;
+    const results = await Promise.all([verify(), verify()]);
+    for (const response of results) expect(await response.json()).toMatchObject({
+      verified: true, bookingConfirmed: true, balance: { amountPaid: full / 100, status: "confirmed" },
+    });
+    expect(await module.db.query.paystackSettlementsTable.findMany()).toHaveLength(1);
+    expect((await start()).ok).toBe(false);
+    expect(requests).toHaveLength(1);
+  });
+
   it("reuses one Paystack checkout while retaining the records needed for settlement", async () => {
     const packageId = await packageWithCapacity(1);
     const booking = await (await legacyRequest("/bookings", "user", { packageId, fullName: "Guest" })).json();
@@ -2309,7 +2363,8 @@ describe("package checkout consistency", () => {
     vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
       if (!String(url).endsWith("api.paystack.co/transaction/initialize")) return originalFetch(url, options);
       initializations++;
-      const { reference } = JSON.parse(String(options?.body));
+      const { reference, callback_url } = JSON.parse(String(options?.body));
+      expect(callback_url).toBe("https://example.test/dashboard/bookings/" + booking.id + "/pay");
       return Response.json({ status: true, data: { reference, authorization_url: "https://checkout.paystack.com/package-session", access_code: "package-session" } });
     });
     const initialize = () => legacyRequest("/payments/paystack/initialize", "user", { bookingId: booking.id });
@@ -2322,6 +2377,9 @@ describe("package checkout consistency", () => {
     };
     expect((await (await initialize()).json()).reference).toBe(first.reference);
     expect(initializations).toBe(1);
+    expect((await legacyRequest("/payments/paystack/verify", "user", {
+      bookingId: "different", reference: first.reference,
+    })).status).toBe(404);
     expect((await legacyRequest("/bookings/" + booking.id, "user", undefined, "DELETE")).status).toBe(409);
     expect((await module.db.select().from(module.paymentsTable).where(eq(module.paymentsTable.bookingId, booking.id)))).toHaveLength(1);
   });
@@ -2780,6 +2838,51 @@ async function packageFixture(references = ["RDH-package"]) {
   return bookingId;
 }
 describe("dashboard reconciliation", () => {
+  it("reports only verified collections and excludes expired or retired payment attempts", async () => {
+    const bookingId = await packageFixture([]);
+    const base = { userId: "user", bookingId, method: "paystack" as const, amount: "550.25" };
+    await module.db.insert(module.paymentsTable).values([
+      { ...base, id: randomUUID(), status: "verified" },
+      { ...base, id: randomUUID(), status: "verified", isArchived: true },
+      { ...base, id: randomUUID(), status: "pending" },
+      { ...base, id: randomUUID(), status: "pending", checkoutRetiredAt: new Date() },
+      { ...base, id: randomUUID(), status: "pending", checkoutExpiresAt: new Date(0) },
+      { ...base, id: randomUUID(), status: "rejected" },
+    ]);
+    const response = await legacyRequest("/payments/stats", "admin", undefined, "GET");
+    expect(await response.json()).toMatchObject({
+      totalAmount: 550.25, verifiedCount: 1, pendingCount: 1, pendingAmount: 550.25, rejectedCount: 1,
+    });
+  });
+  it("scopes analytics by Lagos registration and verification dates independently", async () => {
+    const id = await packageFixture([]);
+    const createdAt = new Date("2024-01-31T23:00:00Z");
+    const [booking] = await module.db.update(module.bookingsTable)
+      .set({ status: "confirmed", createdAt, pilgrimCount: 2 })
+      .where(eq(module.bookingsTable.id, id)).returning();
+    await module.db.insert(module.bookingsTable).values({
+      id: randomUUID(), userId: "user", packageId: booking.packageId, parentBookingId: id,
+      status: "confirmed", createdAt, totalPrice: "0", fullName: "Included child", pilgrimCount: 1,
+    });
+    await module.db.insert(module.paymentsTable).values({
+      id: randomUUID(), bookingId: id, userId: "user", reference: randomUUID(),
+      amount: "200000", status: "verified", method: "wallet", createdAt,
+      verifiedAt: new Date("2024-02-29T23:00:00Z"),
+    });
+    const report = async (month: string) => {
+      const res = await legacyRequest("/admin/analytics?period=month&year=2024&month=" + month, "admin", undefined, "GET");
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const feb = await report("02");
+    expect(feb).toMatchObject({ totalBookings: 1, newPilgrims: 3, expectedRevenue: 200000, collectedRevenue: 0, conversionRate: 100 });
+    expect(feb.revenueByPeriod).toHaveLength(29);
+    expect(feb.revenueByPeriod[0].revenue).toBe(200000);
+    const march = await report("03");
+    expect(march).toMatchObject({ totalBookings: 0, collectedRevenue: 200000, expectedRevenue: 0 });
+    expect(march.revenueByPeriod[0].collected).toBe(200000);
+  });
+
   it("checks live account, agency and page permissions on dashboard reads", async () => {
     const staff = randomUUID(), owner = randomUUID(), agency = randomUUID();
     await module.db.insert(module.profilesTable).values([
@@ -3040,6 +3143,12 @@ describe("shared Paystack payment isolation", () => {
       ),
     );
     expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    const snapshots = await Promise.all(responses.map(r => r.json()));
+    expect(snapshots.map(r => r.balance.amountPaid).sort()).toEqual([100000, 200000]);
+    for (const result of snapshots) {
+      expect(result.payment).toMatchObject({ amount: 100000, status: "verified", reference: result.reference });
+      expect(result.bookingConfirmed).toBe(result.balance.amountPaid === 200000);
+    }
     const saved = await module.db.query.bookingsTable.findFirst();
     expect(Number(saved?.amountPaid)).toBe(200000);
     expect(saved?.status).toBe("confirmed");

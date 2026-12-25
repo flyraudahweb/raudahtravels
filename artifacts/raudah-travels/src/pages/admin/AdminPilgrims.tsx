@@ -1,3 +1,4 @@
+import { portraitCrop, portraitAspect, portraitUrl, preparePrintedPortraits } from "@/lib/portrait";
 import FlightSchedulePicker from "@/components/FlightSchedulePicker";
 import { useBookingSchedule } from "@/lib/package-registration";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
@@ -412,6 +413,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
       });
       if (!res.ok) { const err = await res.json().catch(() => ({ error: "Failed" })); throw new Error(err.error || "Failed to save"); }
       toast({ title: "Pilgrim info updated successfully" });
+      qc.invalidateQueries({ queryKey: ["admin-id-tags-pilgrims"] });
       qc.invalidateQueries({ queryKey: ["admin-pilgrims"] });
       setIsEditing(false);
     } catch (e: any) {
@@ -434,9 +436,9 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
     if (!ctx) return "";
     ctx.drawImage(image, pxX * scaleX, pxY * scaleY, pxW * scaleX, pxH * scaleY, 0, 0, canvas.width, canvas.height);
     const finalCanvas = document.createElement("canvas");
-    finalCanvas.width = 400; finalCanvas.height = 400;
+    finalCanvas.width = 400; finalCanvas.height = 480;
     const fCtx = finalCanvas.getContext("2d");
-    if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0, 0, 400, 400); fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 400); }
+    if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0, 0, 400, 480); fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 480); }
     return finalCanvas.toDataURL("image/jpeg", 0.92);
   }
   function dataUrlToFile(dataUrl: string, filename: string): File {
@@ -451,7 +453,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   const handleProfilePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => { if (typeof reader.result === "string") { setCropImageSrc(reader.result); setShowCropDialog(true); } };
+    reader.onload = () => { if (typeof reader.result === "string") { setCrop(undefined); setCropImageSrc(reader.result); setShowCropDialog(true); } };
     reader.readAsDataURL(file);
     if (e.target) e.target.value = "";
   };
@@ -462,10 +464,9 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
     try {
       const b64 = generateCroppedImage(cropImgRef.current, crop);
       const file = dataUrlToFile(b64, `profile-${Date.now()}.jpg`);
-      let url: string;
-      try { url = await uploadFile(file, "photos"); } catch { url = b64; }
+      const url = await uploadFile(file, "photos");
       updateField("profilePhotoUrl", url);
-      toast({ title: "Profile photo updated" });
+      toast({ title: "Photo ready. Save changes to update the ID card." });
     } catch { toast({ title: "Failed to crop photo", variant: "destructive" }); }
     finally { setIsUploadingPhoto(false); setShowCropDialog(false); setCropImageSrc(""); }
   };
@@ -1072,8 +1073,14 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                           <input ref={profileInputRef} type="file" accept="image/*" className="hidden" onChange={handleProfilePhotoSelect} />
                           <button onClick={() => profileInputRef.current?.click()}
                             className="text-[10px] font-bold text-[#2D3199] hover:underline flex items-center gap-1">
-                            <Camera className="w-3 h-3" /> {editData.profilePhotoUrl ? "Re-crop" : "Upload"}
+                            <Camera className="w-3 h-3" /> {editData.profilePhotoUrl ? "Replace photo" : "Upload"}
                           </button>
+                          {editData.passportCopyUrl && !/\.pdf($|[?#])/i.test(editData.passportCopyUrl) && (
+                            <button type="button" className="text-xs font-bold text-[#2D3199] hover:underline"
+                              onClick={() => { setCrop(undefined); setCropImageSrc(editData.passportCopyUrl); setShowCropDialog(true); }}>
+                              Crop from passport
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -1311,16 +1318,17 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
           </DialogTitle>
           <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center relative min-h-[300px]">
             {cropImageSrc && (
-              <ReactCrop crop={crop} onChange={(_, pc) => setCrop(pc)} aspect={1} className="max-h-[60vh]" keepSelection>
+              <ReactCrop crop={crop} onChange={(_, pc) => setCrop(pc)} aspect={portraitAspect} className="max-h-[60vh]" keepSelection>
                 <img ref={cropImgRef} src={cropImageSrc} alt="Crop" className="max-w-full max-h-[60vh] object-contain rounded-lg shadow-xl"
-                  onLoad={() => setCrop({ unit: "%" as const, x: 10, y: 10, width: 80, height: 80 })} />
+                  onError={() => { setShowCropDialog(false); toast({ title: "Could not open image. Upload a portrait instead.", variant: "destructive" }); }}
+                  onLoad={({ currentTarget: img }) => setCrop(portraitCrop(null, img.naturalWidth, img.naturalHeight, cropImageSrc === editData.passportCopyUrl))} />
               </ReactCrop>
             )}
           </div>
           <div className="p-4 bg-white flex items-center justify-end gap-3">
             <button onClick={() => { setShowCropDialog(false); setCropImageSrc(""); }}
               className="h-10 px-4 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors">Cancel</button>
-            <button onClick={handleCropConfirm} disabled={isUploadingPhoto}
+            <button onClick={handleCropConfirm} disabled={isUploadingPhoto || !crop?.width || !crop.height}
               className="h-10 px-6 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-sm font-bold transition-colors disabled:opacity-50 flex items-center gap-2">
               {isUploadingPhoto ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : "Confirm Crop"}
             </button>
@@ -2328,7 +2336,7 @@ export default function AdminPilgrims() {
     const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const tagHtml = pilgrims.map(p => {
       const name = esc(p.fullName || [p.civility, p.firstName, p.lastName].filter(Boolean).join(" ") || "—");
-      const photo = p.profilePhotoUrl ? `<img src="${p.profilePhotoUrl}" style="width:80px;height:100px;object-fit:cover;border-radius:8px;border:2px solid #2D3199;"/>` : `<div style="width:80px;height:100px;background:#f1f5f9;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:32px;color:#94a3b8;border:2px solid #e2e8f0;">👤</div>`;
+      const photo = portraitUrl(p) ? `<img data-portrait src="${portraitUrl(p)}" style="visibility:hidden;width:80px;height:100px;object-fit:cover;border-radius:8px;border:2px solid #2D3199;"/>` : `<div style="width:80px;height:100px;background:#f1f5f9;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:32px;color:#94a3b8;border:2px solid #e2e8f0;">👤</div>`;
       return `<div style="border:2px solid #2D3199;border-radius:16px;padding:20px;width:340px;display:inline-block;margin:8px;page-break-inside:avoid;font-family:system-ui,sans-serif;">
         <div style="display:flex;gap:16px;align-items:flex-start;">
           ${photo}
@@ -2349,6 +2357,7 @@ export default function AdminPilgrims() {
     if (win) {
       win.document.write(`<html><head><title>ID Tags — ${pilgrims.length} Pilgrims</title><style>@media print{body{margin:0;}@page{margin:10mm;}}</style></head><body style="padding:16px;">${tagHtml}</body></html>`);
       win.document.close();
+      preparePrintedPortraits(win.document);
       setTimeout(() => win.print(), 400);
     }
   }
