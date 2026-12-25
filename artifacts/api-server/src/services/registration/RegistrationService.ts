@@ -4,7 +4,7 @@ import { assistedPrice } from "./pricing";
 import { registrationDb as db, registrationTransaction } from "./database";
 import {
   bookingsTable, packagesTable, profilesTable, visaApplicationsTable,
-  paymentsTable, commissionsTable, agentsTable, agentPackageDiscountsTable,
+  userActivityTable, staffPermissionsTable, paymentsTable, commissionsTable, agentsTable, agentPackageDiscountsTable,
 } from "@workspace/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
@@ -42,6 +42,7 @@ export interface CreateBookingInput {
   parentBookingId?: string | null;
   batchId?: string | null;
   customCommission?: number;
+  commissionReason?: string;
 
   /** Who performed this registration (staff profile id), if any */
   registeredByStaffId?: string;
@@ -123,6 +124,21 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       throw new RegistrationError(unavailableDeparture, 400);
     let price = await assistedPrice(tx, pkgRow.price, pkgRow.pricing_overrides, input.pilgrimType);
     let commissionAmount = 0;
+    if (input.customCommission != null) {
+      if (!agentIdValue || !input.registeredByStaffId)
+        throw new RegistrationError("A commission override requires an agent and authorized staff.", 403);
+      const actor = await tx.query.profilesTable.findFirst({
+        where: and(eq(profilesTable.id, input.registeredByStaffId), eq(profilesTable.accountStatus, "active")),
+      });
+      const permitted = actor && (["admin", "super_admin"].includes(actor.role) ||
+        (actor.role === "staff" && await tx.query.staffPermissionsTable.findFirst({
+          where: and(eq(staffPermissionsTable.userId, actor.id), eq(staffPermissionsTable.permission, "commission_approve")),
+        })));
+      if (!permitted) throw new RegistrationError("Commission approval permission required.", 403);
+      if (typeof input.customCommission !== "number" || !/^\d+(\.\d{1,2})?$/.test(String(input.customCommission)) ||
+          typeof input.commissionReason !== "string" || !input.commissionReason.trim() || input.commissionReason.length > 300)
+        throw new RegistrationError("Enter a valid commission and a reason of up to 300 characters.", 400);
+    }
     let agentRecord: any = null;
     let hasAgentDiscount = false;
 
@@ -145,8 +161,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       if (agentRecord) {
         if (input.customCommission != null && Number(input.customCommission) >= 0) {
           commissionAmount = Number(input.customCommission);
-          if (!Number.isFinite(commissionAmount) || commissionAmount > price)
-            throw new RegistrationError("Commission cannot exceed the package balance.", 400);
+          if (!Number.isFinite(commissionAmount) || commissionAmount >= price && commissionAmount > 0)
+            throw new RegistrationError("A commission override must leave a positive package balance.", 400);
           price = Math.max(0, price - commissionAmount);
         } else if (!hasAgentDiscount) {
           const commRate = Number(agentRecord.commissionRate);
@@ -302,6 +318,14 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       });
     }
 
+    if (agentIdValue && input.customCommission != null) {
+      await tx.insert(userActivityTable).values({
+        id: randomUUID(), userId: input.registeredByStaffId!, bookingId: booking.id,
+        eventType: "commission_override",
+        metadata: { agentId: agentIdValue, amount: commissionAmount, reason: input.commissionReason!.trim(),
+          defaultType: agentRecord.commissionType, defaultRate: agentRecord.commissionRate },
+      });
+    }
     if (agentIdValue && commissionAmount > 0) {
       await tx.insert(commissionsTable).values({
         id: randomUUID(),
