@@ -1654,12 +1654,8 @@ export default function AgentClients() {
                     </div>
                   )}
                   <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">Occupation</Label>
-                      <Input value={form.occupation} onChange={e => set("occupation", e.target.value)} placeholder="e.g. Teacher" className="rounded-xl border-[#E2E8F0] h-12 bg-white" />
-                    </div>
                     {show("city") && (
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 col-span-2">
                         <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("city", "City")}</Label>
                         <Input value={form.city} onChange={e => set("city", e.target.value)} placeholder="City" className="rounded-xl border-[#E2E8F0] h-12 bg-white" />
                       </div>

@@ -12,7 +12,7 @@ export type FieldCfgFn = (fieldName: string) => { visible: boolean; required: bo
 // Omitted registration fields still exist on saved pilgrim records. Legacy
 // required flags must not block a booking, even while settings are loading.
 const omittedFields = new Set([
-  "civility", "placeOfBirth", "ethnicGroup", "levelOfStudy", "underCover",
+  "civility", "placeOfBirth", "ethnicGroup", "levelOfStudy", "occupation", "underCover",
   "observation", "roomPreference", "passportExpiry", "passportIssuingAuthority",
 ]);
 
