@@ -16,6 +16,7 @@ import { useQuery } from "@tanstack/react-query";
 import heroAircraftImg from "@/assets/images/hero-aircraft.jpg";
 import PackageCard from "@/components/packages/PackageCard";
 import AppSection from "@/components/home/AppSection";
+import WhatsAppLaunchSection from "@/components/home/WhatsAppLaunchSection";
 import FeaturedHotelDestinations from "@/components/home/FeaturedHotelDestinations";
 import OtaSearchWidget from "@/components/ota/OtaSearchWidget";
 import ExchangeRates from "@/components/ota/ExchangeRates";
@@ -298,6 +299,8 @@ export default function Home() {
             </div>
           </details>
         </div>
+
+        <WhatsAppLaunchSection />
 
         {/* ── INTERACTIVE ROUTE & FLIGHT EXPLORER (Trip.com style) ── */}
         <section
