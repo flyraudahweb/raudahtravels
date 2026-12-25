@@ -51,11 +51,11 @@ export function isCompanyQuestion(
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
   // Never hijack explicit bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev)\b/i.test(text)) {
+  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev)\b/i.test(text)) {
     return false;
   }
   // Never hijack structured chat callback action IDs (Paystack / Wallet / Agent selection)
-  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent):[A-Za-z0-9_:-]+$/i.test(text)) {
+  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent|agent_pay_paystack|agent_pay_wallet):[A-Za-z0-9_:-]+$/i.test(text)) {
     return false;
   }
   // Never hijack portal link codes or package deep links

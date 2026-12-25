@@ -79,9 +79,11 @@ router.get(
   "/admin/ai-registrations",
   requireAiRegistrationAccess() as any,
   async (req, res) => {
-    const { status, channel, duplicateStatus, q, page: pageStr = "1", limit: limitStr = "20" } = req.query as Record<string, string>;
+    const { status, channel, duplicateStatus, spotCheck, q, page: pageStr = "1", limit: limitStr = "20" } = req.query as Record<string, string>;
     if ((status && !["pending_review", "approved", "rejected"].includes(status)) || (channel && !["whatsapp", "telegram"].includes(channel)) ||
-      (duplicateStatus && !["duplicate_confirmed", "possible_duplicate", "no_duplicate_detected"].includes(duplicateStatus)) || (q && (typeof q !== "string" || q.length > 200))) {
+      (duplicateStatus && !["duplicate_confirmed", "possible_duplicate", "no_duplicate_detected"].includes(duplicateStatus)) ||
+      (spotCheck && !["pending"].includes(spotCheck)) ||
+      (q && (typeof q !== "string" || q.length > 200))) {
       return res.status(400).json({ error: "Invalid list filters" });
     }
     const page = Math.max(1, Math.min(100000, parseInt(pageStr) || 1));
@@ -90,6 +92,11 @@ router.get(
     const conditions: any[] = [];
     if (status) conditions.push(eq(aiRegistrationSubmissionsTable.status, status as any));
     if (duplicateStatus) conditions.push(eq(aiRegistrationSubmissionsTable.duplicateStatus, duplicateStatus as any));
+    if (spotCheck === "pending") {
+      conditions.push(
+        sql`(${aiRegistrationSubmissionsTable.snapshot}->>'needsPassportSpotCheck') = 'true' AND (${aiRegistrationSubmissionsTable.snapshot}->>'passportSpotCheckedAt') IS NULL`,
+      );
+    }
 
     const rows = await db
       .select({
@@ -224,6 +231,12 @@ router.get(
           agentId: effectiveAgentId,
           agentName: resolvedAgentName,
           packageName: pkgId ? (packageNameMap.get(pkgId) ?? null) : null,
+          autoApproved: snap.autoApproved === true,
+          agentInstantBooked: snap.agentInstantBooked === true,
+          needsPassportSpotCheck: snap.needsPassportSpotCheck === true && !snap.passportSpotCheckedAt,
+          passportSpotCheckedAt: typeof snap.passportSpotCheckedAt === "string" ? snap.passportSpotCheckedAt : null,
+          autoApproveFallbackReason:
+            typeof snap.autoApproveFallbackReason === "string" ? snap.autoApproveFallbackReason : null,
           booking: bookingSummary,
           activePaymentLink: bookingId ? (paymentLinks.get(bookingId) ?? null) : null,
           walletApproval: bookingId ? (walletApprovalsMap.get(bookingId) ?? null) : null,
@@ -267,12 +280,23 @@ router.get(
       .from(aiRegistrationSessionsTable)
       .where(eq(aiRegistrationSessionsTable.fallbackTriggered, true));
 
+    const [{ needsSpotCheck }] = await db
+      .select({ needsSpotCheck: sql<number>`count(*)` })
+      .from(aiRegistrationSubmissionsTable)
+      .where(
+        and(
+          eq(aiRegistrationSubmissionsTable.status, "approved"),
+          sql`(${aiRegistrationSubmissionsTable.snapshot}->>'needsPassportSpotCheck') = 'true' AND (${aiRegistrationSubmissionsTable.snapshot}->>'passportSpotCheckedAt') IS NULL`,
+        ),
+      );
+
     return res.json({
       byStatus: Object.fromEntries(byStatus.map((r) => [r.status, Number(r.count)])),
       byChannel: Object.fromEntries(byChannel.map((r) => [r.channel, Number(r.count)])),
       byProvider: Object.fromEntries(byProvider.map((r) => [r.provider ?? "none", Number(r.count)])),
       byDuplicateStatus: Object.fromEntries(byDuplicateStatus.map((r) => [r.duplicateStatus ?? "none", Number(r.count)])),
       geminiFallbackCount: Number(fallbackCount),
+      needsSpotCheck: Number(needsSpotCheck),
       queue: rowsOf(await db.execute(sql`SELECT direction, status, count(*)::int AS count, min(created_at) AS oldest FROM ai_registration_jobs GROUP BY direction, status`)),
       extraction: rowsOf(await db.execute(sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE extraction_provider IS NOT NULL)::int AS succeeded FROM ai_registration_submissions`))[0],
     });
@@ -283,6 +307,61 @@ router.post("/admin/ai-registrations/purge", requireAiRegistrationAccess() as an
   const purged = await purgeRetainedMedia();
   return res.json({ purged });
 });
+
+router.post(
+  "/admin/ai-registrations/:id/spot-check",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({
+      where: eq(aiRegistrationSubmissionsTable.id, req.params.id),
+    });
+    if (!submission) return res.status(404).json({ error: "Submission not found" });
+    if (submission.status !== "approved") {
+      return res.status(409).json({ error: "Only approved submissions can be marked as passport spot-checked." });
+    }
+    const existingSnap =
+      submission.snapshot && typeof submission.snapshot === "object" && !Array.isArray(submission.snapshot)
+        ? (submission.snapshot as Record<string, unknown>)
+        : {};
+    const checkedAt = new Date().toISOString();
+    const [updated] = await db
+      .update(aiRegistrationSubmissionsTable)
+      .set({
+        snapshot: {
+          ...existingSnap,
+          needsPassportSpotCheck: false,
+          passportSpotCheckedAt: checkedAt,
+          passportSpotCheckedBy: staffProfile.id,
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(aiRegistrationSubmissionsTable.id, submission.id))
+      .returning();
+
+    await db.insert(aiRegistrationAuditTable).values({
+      id: randomUUID(),
+      sessionId: submission.sessionId,
+      submissionId: submission.id,
+      event: "passport_spot_checked",
+      actor: `staff:${staffProfile.id}`,
+      metadata: { bookingId: submission.bookingId, checkedAt },
+    });
+    await db.insert(userActivityTable).values({
+      id: randomUUID(),
+      userId: staffProfile.id,
+      eventType: "ai_registration_passport_spot_checked",
+      bookingId: submission.bookingId,
+      metadata: { submissionId: submission.id },
+    });
+
+    return res.json({
+      verified: true,
+      passportSpotCheckedAt: checkedAt,
+      submissionId: updated?.id ?? submission.id,
+    });
+  },
+);
 router.get("/admin/ai-registrations/jobs", requireAiRegistrationAccess() as any, async (_req, res) => {
   return res.json({ jobs: rowsOf(await db.execute(sql`SELECT id, direction, channel, attempts, created_at, last_error FROM ai_registration_jobs WHERE status = 'failed' ORDER BY created_at LIMIT 100`)) });
 });
@@ -426,6 +505,12 @@ router.get(
         actorName: typeof snap.actorName === "string" ? snap.actorName : null,
         agentId: effectiveAgentId,
         agentName: resolvedAgentName,
+        autoApproved: snap.autoApproved === true,
+        agentInstantBooked: snap.agentInstantBooked === true,
+        needsPassportSpotCheck: snap.needsPassportSpotCheck === true && !snap.passportSpotCheckedAt,
+        passportSpotCheckedAt: typeof snap.passportSpotCheckedAt === "string" ? snap.passportSpotCheckedAt : null,
+        autoApproveFallbackReason:
+          typeof snap.autoApproveFallbackReason === "string" ? snap.autoApproveFallbackReason : null,
       },
       session,
       booking: bookingSummary,

@@ -58,6 +58,8 @@ export const registrationConfigSchema = z.object({
   geminiModel: z.string().regex(/^[\w.-]+$/).max(128).default("gemini-2.5-flash"),
   mistralModel: z.string().regex(/^[\w.-]+$/).max(128).default("mistral-small-latest"),
   autoFallback: z.boolean().default(true),
+  autoApproveCleanRegistrations: z.boolean().default(false),
+  agentInstantPaymentChoice: z.boolean().default(true),
   sessionTtlHours: z.number().int().min(1).max(720).default(48),
   rateLimitPerMin: z.number().int().min(1).max(300).default(20),
 }).strict();
@@ -187,6 +189,8 @@ export async function getRegistrationConfig(): Promise<RegistrationConfig> {
     geminiModel: env.GEMINI_PASSPORT_MODEL || "gemini-2.5-flash",
     mistralModel: env.MISTRAL_PASSPORT_MODEL || "mistral-small-latest",
     autoFallback: env.AI_REGISTRATION_AUTO_FALLBACK !== "false",
+    autoApproveCleanRegistrations: env.AI_REGISTRATION_AUTO_APPROVE_CLEAN === "true",
+    agentInstantPaymentChoice: env.AI_REGISTRATION_AGENT_INSTANT_PAYMENT !== "false",
     sessionTtlHours: parseIntEnv(env.AI_REGISTRATION_SESSION_TTL_HOURS, 48, 1, 720),
     rateLimitPerMin: parseIntEnv(env.AI_REGISTRATION_RATE_LIMIT_PER_MIN, 20, 1, 300),
     ...stored,

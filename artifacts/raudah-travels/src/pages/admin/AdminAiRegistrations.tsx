@@ -99,6 +99,11 @@ interface AiSubmission {
   agentId?: string | null;
   agentName?: string | null;
   packageName?: string | null;
+  autoApproved?: boolean;
+  agentInstantBooked?: boolean;
+  needsPassportSpotCheck?: boolean;
+  passportSpotCheckedAt?: string | null;
+  autoApproveFallbackReason?: string | null;
   booking?: BookingPaymentSummary | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
   walletApproval?: WalletApprovalSummary | null;
@@ -342,8 +347,19 @@ function dataUrlToFile(dataUrl: string, filename: string): File {
 /* ── API ───────────────────────────────────────────────────────────────── */
 
 async function fetchSubmissions(
-  status: string, page: number, channel: string, duplicateStatus: string, q: string,
+  status: string, page: number, channel: string, duplicateStatus: string, q: string, spotCheck?: "pending",
 ): Promise<{ submissions: AiSubmission[]; total: number }> {
+  if (spotCheck === "pending") {
+    const params = new URLSearchParams({ limit: "30", page: String(page), spotCheck: "pending" });
+    if (status !== "all") params.set("status", status);
+    if (channel !== "all") params.set("channel", channel);
+    if (duplicateStatus !== "all") params.set("duplicateStatus", duplicateStatus);
+    if (q) params.set("q", q);
+    const r = await fetch(`/api/admin/ai-registrations?${params.toString()}`, { credentials: "include" });
+    if (!r.ok) throw new Error("Failed to load registrations");
+    const data = await r.json();
+    return { submissions: (data.submissions ?? []) as AiSubmission[], total: data.total ?? 0 };
+  }
   const result = await listAiRegistrations({
     limit: 30,
     page,
@@ -353,6 +369,20 @@ async function fetchSubmissions(
     q: q || undefined,
   });
   return { submissions: (result.submissions ?? []) as AiSubmission[], total: result.total ?? 0 };
+}
+
+async function markPassportSpotChecked(
+  id: string,
+): Promise<{ verified: boolean; passportSpotCheckedAt: string; submissionId: string }> {
+  const res = await fetch(`/api/admin/ai-registrations/${encodeURIComponent(id)}/spot-check`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Could not mark passport as verified");
+  return data;
 }
 
 async function fetchDetail(id: string): Promise<AiSubmissionDetail> {
@@ -476,6 +506,7 @@ export default function AdminAiRegistrations() {
   const [duplicateFilter, setDuplicateFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending_review");
+  const [spotCheckOnly, setSpotCheckOnly] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -518,8 +549,16 @@ export default function AdminAiRegistrations() {
   const [isUploadingCrop, setIsUploadingCrop] = useState(false);
 
   const { data, isLoading, error: listError } = useQuery({
-    queryKey: ["admin-ai-registrations", statusFilter, page, channelFilter, duplicateFilter, search],
-    queryFn: () => fetchSubmissions(statusFilter, page, channelFilter, duplicateFilter, search),
+    queryKey: ["admin-ai-registrations", statusFilter, spotCheckOnly, page, channelFilter, duplicateFilter, search],
+    queryFn: () =>
+      fetchSubmissions(
+        statusFilter,
+        page,
+        channelFilter,
+        duplicateFilter,
+        search,
+        spotCheckOnly ? "pending" : undefined,
+      ),
     refetchInterval: 30000,
   });
   const submissions = data?.submissions || [];
@@ -678,6 +717,26 @@ export default function AdminAiRegistrations() {
       toast({
         title: "Wallet approval request failed",
         description: e?.message || "Could not request agent wallet approval",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const spotCheckMutation = useMutation({
+    mutationFn: (id: string) => markPassportSpotChecked(id),
+    onSuccess: (_result, id) => {
+      qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+      qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", id] });
+      toast({
+        title: "Passport spot-check completed",
+        description: "This auto-approved booking has been marked as verified by staff.",
+      });
+    },
+    onError: (e: any) => {
+      toast({
+        title: "Spot-check failed",
+        description: e?.message || "Could not verify passport spot-check",
         variant: "destructive",
       });
     },
@@ -1018,12 +1077,12 @@ export default function AdminAiRegistrations() {
               count: Object.values((stats.byStatus as Record<string, number>) || {}).reduce((acc, n) => acc + Number(n || 0), 0),
             },
           ].map((tab) => {
-            const active = statusFilter === tab.key;
+            const active = !spotCheckOnly && statusFilter === tab.key;
             return (
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => { setStatusFilter(tab.key); setPage(1); }}
+                onClick={() => { setSpotCheckOnly(false); setStatusFilter(tab.key); setPage(1); }}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold border transition-colors ${
                   active
                     ? "bg-[#2D3199] text-white border-[#2D3199]"
@@ -1037,6 +1096,26 @@ export default function AdminAiRegistrations() {
               </button>
             );
           })}
+          {(Number((stats as any)?.needsSpotCheck ?? 0) > 0 || spotCheckOnly) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSpotCheckOnly(true);
+                setStatusFilter("approved");
+                setPage(1);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold border transition-colors ${
+                spotCheckOnly
+                  ? "bg-amber-600 text-white border-amber-600"
+                  : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+              }`}
+            >
+              <span>Needs Passport Spot-Check</span>
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${spotCheckOnly ? "bg-white/20 text-white" : "bg-amber-200/70 text-amber-900"}`}>
+                {Number((stats as any)?.needsSpotCheck ?? 0)}
+              </span>
+            </button>
+          )}
           <span className="text-xs text-[#64748B] ml-auto">
             Pending review: {String((stats.byStatus as Record<string, number>)?.pending_review ?? 0)} · Provider fallbacks: {String(stats.geminiFallbackCount ?? 0)}
           </span>
@@ -1161,6 +1240,21 @@ export default function AdminAiRegistrations() {
                       {s.snapshot?.bulkId && (
                         <span className="text-[10px] border px-2 py-0.5 rounded-full text-indigo-700" title={`Group ${s.snapshot.bulkId}`}>
                           Group {String(s.snapshot.bulkId).slice(0, 8)} · {s.snapshot.bulkIndex}/{s.snapshot.bulkSize}
+                        </span>
+                      )}
+                      {s.autoApproved && (
+                        <span className="text-[10px] border px-2 py-0.5 rounded-full font-bold bg-sky-50 text-sky-700 border-sky-200">
+                          Auto-Approved
+                        </span>
+                      )}
+                      {s.agentInstantBooked && (
+                        <span className="text-[10px] border px-2 py-0.5 rounded-full font-bold bg-indigo-50 text-indigo-700 border-indigo-200">
+                          Agent Instant
+                        </span>
+                      )}
+                      {s.needsPassportSpotCheck && (
+                        <span className="text-[10px] border px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 border-amber-200">
+                          Needs Passport Spot-Check
                         </span>
                       )}
                       <span className={`text-[10px] border px-2 py-0.5 rounded-full font-bold capitalize ${cfg.cls}`}>{cfg.label}</span>
@@ -1855,6 +1949,31 @@ export default function AdminAiRegistrations() {
                 );
               })()}
 
+              {detail.submission.needsPassportSpotCheck && (
+                <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      {detail.submission.autoApproved
+                        ? "Auto-Approved Registration · Needs Passport Spot-Check"
+                        : "Agent Instant Booking · Needs Passport Spot-Check"}
+                    </p>
+                    <p className="text-amber-800">
+                      Review the passport scan below and confirm the pilgrim details match.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={spotCheckMutation.isPending}
+                    onClick={() => spotCheckMutation.mutate(detail.submission.id)}
+                    className="bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs gap-1.5 shrink-0"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {spotCheckMutation.isPending ? "Verifying…" : "Mark Passport Verified"}
+                  </Button>
+                </div>
+              )}
+
               {detail.passportImageUrl && (
                 <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                   <p className="text-xs font-bold text-[#0F172A] mb-2">Passport Scan</p>
@@ -1929,6 +2048,13 @@ export default function AdminAiRegistrations() {
               )}
 
               {/* Passport Image + Auto-Crop Confirmation */}
+              {detail.submission.autoApproveFallbackReason && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+                  <span className="font-bold">Routed to Staff Review:</span>{" "}
+                  {detail.submission.autoApproveFallbackReason}
+                </div>
+              )}
+
               {detail.passportImageUrl && (
                 <div className={`rounded-xl p-3 border space-y-2.5 ${mode === "confirm_crop" ? "bg-amber-50/70 border-amber-300" : "bg-[#F8FAFC] border-[#E2E8F0]"}`}>
                   <div className="flex items-center justify-between gap-2">

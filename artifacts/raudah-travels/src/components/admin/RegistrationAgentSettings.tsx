@@ -122,6 +122,8 @@ const FIELD_LABEL_MAP: Record<string, string> = Object.fromEntries([
   ["whatsappProvider", "WhatsApp Provider"],
   ["enabled", "Enable registration"],
   ["autoFallback", "Mistral auto-fallback"],
+  ["autoApproveCleanRegistrations", "Hybrid Smart Auto-Approve (Normal Users)"],
+  ["agentInstantPaymentChoice", "Linked Travel Agent Instant Payment Choice"],
 ]);
 
 class RegistrationSettingsError extends Error {
@@ -312,6 +314,11 @@ export default function RegistrationAgentSettings() {
         enabled: Boolean(values.enabled),
         whatsappProvider,
         autoFallback: Boolean(values.autoFallback),
+        autoApproveCleanRegistrations: Boolean(values.autoApproveCleanRegistrations),
+        agentInstantPaymentChoice:
+          values.agentInstantPaymentChoice === undefined
+            ? true
+            : Boolean(values.agentInstantPaymentChoice),
       };
       for (const field of ALL_FIELDS) {
         const val = values[field.key];
@@ -424,6 +431,81 @@ export default function RegistrationAgentSettings() {
             </p>
           </div>
         )}
+
+        {/* Payment Link & Auto-Approval Flow */}
+        <div className="space-y-3 pt-3 border-t border-[#F1F5F9]">
+          <Label className="text-xs font-black uppercase tracking-wider text-[#64748B]">
+            Payment Link &amp; Auto-Approval Flow
+          </Label>
+
+          <div className="rounded-xl border border-[#DCE3F0] bg-[#F8FAFF] p-3.5 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Switch
+                  id="registration-autoApproveCleanRegistrations"
+                  checked={Boolean(values.autoApproveCleanRegistrations)}
+                  onCheckedChange={(checked) => updateField("autoApproveCleanRegistrations", checked)}
+                  className="mt-0.5"
+                />
+                <div className="space-y-0.5">
+                  <Label
+                    htmlFor="registration-autoApproveCleanRegistrations"
+                    className="font-bold text-sm text-[#0F172A] cursor-pointer"
+                  >
+                    Hybrid Smart Auto-Send Payment Link (Normal Users)
+                  </Label>
+                  <p className="text-xs text-[#64748B] leading-relaxed">
+                    When enabled, clean pilgrim registrations (clear AI passport scan, &gt;6 months passport validity, open package seats, and zero duplicates) are auto-booked and sent a full-amount Paystack link immediately in WhatsApp/Telegram — while flagged with a <strong>Needs Passport Spot-Check</strong> badge in Admin. Blurry, expiring, or duplicate submissions still route to Admin Review first.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                  values.autoApproveCleanRegistrations
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-slate-100 text-slate-600 border-slate-200"
+                }`}
+              >
+                {values.autoApproveCleanRegistrations ? "Instant Clean Pay" : "Admin Review First"}
+              </span>
+            </div>
+
+            <div className="flex items-start justify-between gap-3 pt-3 border-t border-[#E2E8F0]">
+              <div className="flex items-start gap-3">
+                <Switch
+                  id="registration-agentInstantPaymentChoice"
+                  checked={
+                    values.agentInstantPaymentChoice === undefined
+                      ? true
+                      : Boolean(values.agentInstantPaymentChoice)
+                  }
+                  onCheckedChange={(checked) => updateField("agentInstantPaymentChoice", checked)}
+                  className="mt-0.5"
+                />
+                <div className="space-y-0.5">
+                  <Label
+                    htmlFor="registration-agentInstantPaymentChoice"
+                    className="font-bold text-sm text-[#0F172A] cursor-pointer"
+                  >
+                    Linked Travel Agent Instant Payment Choice (Paystack or My Wallet)
+                  </Label>
+                  <p className="text-xs text-[#64748B] leading-relaxed">
+                    Allows verified linked Travel Agents registering a pilgrim on a selected package to book immediately at Agency Net Price and choose right in WhatsApp/Telegram between a <strong>Full-Amount Paystack Link</strong> or paying directly from their <strong>Agent Wallet</strong> (with automatic Official Payment Receipt).
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                  values.agentInstantPaymentChoice !== false
+                    ? "bg-indigo-50 text-[#2D3199] border-indigo-200"
+                    : "bg-slate-100 text-slate-600 border-slate-200"
+                }`}
+              >
+                {values.agentInstantPaymentChoice !== false ? "Enabled" : "Review First"}
+              </span>
+            </div>
+          </div>
+        </div>
 
         <div className="space-y-2.5 pt-2 border-t border-[#F1F5F9]">
           <Label className="text-xs font-black uppercase tracking-wider text-[#64748B]">

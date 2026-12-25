@@ -3041,4 +3041,401 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(adminDetail.walletApproval?.approvalId).toBe(approvalId);
     expect(adminDetail.walletApproval?.canCurrentStaffCharge).toBe(true);
   });
+
+  it("Hybrid Smart Auto-Send toggle: auto-books clean Normal Users with instant Paystack link + Admin spot-check, while routing expiring or duplicate passports to manual review", async () => {
+    // Enable Paystack + Hybrid Smart Auto-Approve toggle
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value) VALUES
+        ($1, 'paystack_enabled', 'true'::jsonb),
+        ($2, 'paystack_secret_key', '"sk_test_hybrid_secret"'::jsonb),
+        ($3, 'paystack_public_key', '"pk_test_hybrid_public"'::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [randomUUID(), randomUUID(), randomUUID()],
+    );
+    const toggleRes = await api(
+      "/admin/registration-settings",
+      "PUT",
+      { autoApproveCleanRegistrations: true },
+      "clerk-admin",
+    );
+    expect(toggleRes.status, toggleRes.ok ? undefined : await toggleRes.text()).toBe(200);
+    const savedCfg = await toggleRes.json();
+    expect(savedCfg.autoApproveCleanRegistrations).toBe(true);
+    expect(savedCfg.agentInstantPaymentChoice).toBe(true);
+
+    const realFetch = globalThis.fetch;
+    let initCount = 0;
+    vi.stubGlobal("fetch", async (input: any, init?: any) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
+      if (url.startsWith("https://api.paystack.co/integration/payment_session_timeout")) {
+        return Response.json({ status: true, data: { payment_session_timeout: 3600 } });
+      }
+      if (url.startsWith("https://api.paystack.co/transaction/initialize")) {
+        initCount += 1;
+        const body = JSON.parse(String(init?.body || "{}"));
+        return Response.json({
+          status: true,
+          data: {
+            authorization_url: `https://checkout.paystack.com/hybrid-${initCount}`,
+            access_code: `hybrid_ac_${initCount}`,
+            reference: body.reference,
+          },
+        });
+      }
+      return realFetch(input, init);
+    });
+
+    try {
+      // 1. Clean pilgrim (>6 months validity, clear OCR, active package, no duplicate) -> auto-booked + instant Paystack link
+      const cleanWa = "2348081110001";
+      mocks.twilioSend.mockClear();
+      await waTurn(cleanWa, "Halima Bello");
+      await waTurn(cleanWa, "08081110001");
+      await waTurn(cleanWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Halima",
+          lastName: "Bello",
+          documentNumber: "A81000001",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1991-06-15",
+          sex: "F",
+          dateOfIssue: "2024-01-01",
+          dateOfExpiry: "2031-06-15",
+        },
+      });
+      await waTurn(cleanWa, "", "image", jpg);
+      await waTurn(cleanWa, "confirm");
+
+      // Wait briefly for post-commit Paystack link enqueue + drain outbound
+      await new Promise((r) => setTimeout(r, 150));
+      await drainQueue();
+
+      expect(initCount).toBe(1);
+      const cleanSubs = (
+        await dbModule.pool.query(
+          "SELECT * FROM ai_registration_submissions WHERE snapshot->>'passportNumber' = 'A81000001'",
+        )
+      ).rows;
+      expect(cleanSubs).toHaveLength(1);
+      expect(cleanSubs[0].status).toBe("approved");
+      expect(cleanSubs[0].reviewed_by_id).toBeNull();
+      expect(cleanSubs[0].booking_id).toBeTruthy();
+      expect(cleanSubs[0].snapshot.autoApproved).toBe(true);
+      expect(cleanSubs[0].snapshot.needsPassportSpotCheck).toBe(true);
+
+      const cleanReplies = mocks.twilioSend.mock.calls
+        .filter(([to]) => to === cleanWa)
+        .map(([, reply]) => String(reply?.text || ""))
+        .join("\n");
+      expect(cleanReplies).toContain("Registration Confirmed & Booking Created");
+      expect(cleanReplies).toContain("https://checkout.paystack.com/hybrid-1");
+
+      // Admin stats & spot-check filter & 1-click mark verified
+      const statsBefore = await api("/admin/ai-registrations/stats", "GET", undefined, "clerk-admin").then((r) =>
+        r.json(),
+      );
+      expect(statsBefore.needsSpotCheck).toBe(1);
+      const spotList = await api(
+        "/admin/ai-registrations?status=approved&spotCheck=pending",
+        "GET",
+        undefined,
+        "clerk-admin",
+      ).then((r) => r.json());
+      expect(spotList.submissions).toHaveLength(1);
+      expect(spotList.submissions[0].autoApproved).toBe(true);
+      expect(spotList.submissions[0].needsPassportSpotCheck).toBe(true);
+
+      const verifyRes = await api(
+        `/admin/ai-registrations/${cleanSubs[0].id}/spot-check`,
+        "POST",
+        {},
+        "clerk-admin",
+      );
+      expect(verifyRes.status).toBe(200);
+      const statsAfter = await api("/admin/ai-registrations/stats", "GET", undefined, "clerk-admin").then((r) =>
+        r.json(),
+      );
+      expect(statsAfter.needsSpotCheck).toBe(0);
+
+      // 2. Expiring passport (< 6 months from today) -> falls back to Admin Review Queue (no booking, no Paystack)
+      const expiringDate = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const expWa = "2348081110002";
+      await waTurn(expWa, "Sadiq Garba");
+      await waTurn(expWa, "08081110002");
+      await waTurn(expWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Sadiq",
+          lastName: "Garba",
+          documentNumber: "A81000002",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1985-03-10",
+          sex: "M",
+          dateOfIssue: "2021-01-01",
+          dateOfExpiry: expiringDate,
+        },
+      });
+      await waTurn(expWa, "", "image", jpg);
+      await waTurn(expWa, "confirm");
+
+      const expSubs = (
+        await dbModule.pool.query(
+          "SELECT * FROM ai_registration_submissions WHERE snapshot->>'passportNumber' = 'A81000002'",
+        )
+      ).rows;
+      expect(expSubs).toHaveLength(1);
+      expect(expSubs[0].status).toBe("pending_review");
+      expect(expSubs[0].booking_id).toBeNull();
+      expect(expSubs[0].snapshot.autoApproveFallbackReason).toMatch(/6 months/i);
+      expect(initCount).toBe(1);
+
+      // 3. Duplicate passport -> falls back to Admin Review Queue (no booking, no Paystack)
+      const dupWa = "2348081110003";
+      await waTurn(dupWa, "Halima Bello");
+      await waTurn(dupWa, "08081110003");
+      await waTurn(dupWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Halima",
+          lastName: "Bello",
+          documentNumber: "A81000001",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1991-06-15",
+          sex: "F",
+          dateOfIssue: "2024-01-01",
+          dateOfExpiry: "2031-06-15",
+        },
+      });
+      await waTurn(dupWa, "", "image", jpg);
+      await waTurn(dupWa, "confirm");
+
+      const dupSubs = (
+        await dbModule.pool.query(
+          "SELECT * FROM ai_registration_submissions WHERE session_id IN (SELECT id FROM ai_registration_sessions WHERE channel_user_id = $1)",
+          [dupWa],
+        )
+      ).rows;
+      expect(dupSubs).toHaveLength(1);
+      expect(dupSubs[0].status).toBe("pending_review");
+      expect(dupSubs[0].booking_id).toBeNull();
+      expect(dupSubs[0].snapshot.autoApproveFallbackReason).toMatch(/duplicate/i);
+      expect(initCount).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Linked Travel Agent instant payment choice: Pay from My Agent Wallet (atomic debit + receipt + idempotency) vs Full-Amount Paystack Link + admin toggle off", async () => {
+    await dbModule.pool.query(`INSERT INTO agent_wallets(id, agent_id, balance) VALUES ($1, $2, 500000)`, [
+      randomUUID(),
+      agentId,
+    ]);
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value) VALUES
+        ($1, 'paystack_enabled', 'true'::jsonb),
+        ($2, 'paystack_secret_key', '"sk_test_agent_choice_secret"'::jsonb),
+        ($3, 'paystack_public_key', '"pk_test_agent_choice_public"'::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [randomUUID(), randomUUID(), randomUUID()],
+    );
+
+    const agentWa = "2348055551234";
+    await linkDirectly("whatsapp", agentWa, agentProfileId);
+
+    const realFetch = globalThis.fetch;
+    let initCount = 0;
+    vi.stubGlobal("fetch", async (input: any, init?: any) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
+      if (url.startsWith("https://api.paystack.co/integration/payment_session_timeout")) {
+        return Response.json({ status: true, data: { payment_session_timeout: 3600 } });
+      }
+      if (url.startsWith("https://api.paystack.co/transaction/initialize")) {
+        initCount += 1;
+        const body = JSON.parse(String(init?.body || "{}"));
+        return Response.json({
+          status: true,
+          data: {
+            authorization_url: `https://checkout.paystack.com/agent-choice-${initCount}`,
+            access_code: `agent_ac_${initCount}`,
+            reference: body.reference,
+          },
+        });
+      }
+      return realFetch(input, init);
+    });
+
+    try {
+      // 1. Linked Agent registers Pilgrim 1 on Package 1 (5% commission -> ₦142,500 net)
+      await waTurn(agentWa, "Abubakar Danjuma");
+      await waTurn(agentWa, "08091112222");
+      await waTurn(agentWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Abubakar",
+          lastName: "Danjuma",
+          documentNumber: "A91000001",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1987-04-12",
+          sex: "M",
+          dateOfIssue: "2024-01-01",
+          dateOfExpiry: "2031-04-12",
+        },
+      });
+      await waTurn(agentWa, "", "image", jpg);
+      const confirmReplyObj = mocks.twilioSend.mock.calls.at(-1)?.[1];
+      expect(confirmReplyObj?.buttons?.map((b: any) => b.id)).toContain("agent_instant_book");
+      expect(confirmReplyObj?.buttons?.map((b: any) => b.label)).toContain("Confirm & Choose Payment");
+
+      // Reply "1" -> agent_instant_book -> 0 Paystack rows, 2-option payment prompt with live wallet balance
+      mocks.twilioSend.mockClear();
+      await waTurn(agentWa, "1");
+      const choiceReplyObj = mocks.twilioSend.mock.calls.at(-1)?.[1];
+      const choiceReply = String(choiceReplyObj?.text || "");
+      expect(choiceReply).toContain("Agency Booking Created!");
+      expect(choiceReply).toContain("₦142,500");
+      expect(choiceReply).toContain("₦500,000");
+      expect(choiceReplyObj?.buttons?.some((b: any) => String(b.label).includes("Pay from My Agent Wallet"))).toBe(true);
+      expect(initCount).toBe(0);
+
+      const [booking1] = (
+        await dbModule.pool.query("SELECT * FROM bookings WHERE passport_number = 'A91000001'")
+      ).rows;
+      expect(booking1.agent_id).toBe(agentId);
+      expect(Number(booking1.total_price)).toBe(142500);
+      expect(booking1.status).toBe("pending");
+
+      // Reply "2" -> agent_pay_wallet:<id> -> debits Agent wallet & sends Official Payment Receipt
+      mocks.twilioSend.mockClear();
+      await waTurn(agentWa, "2");
+      const payReplies = mocks.twilioSend.mock.calls
+        .filter(([to]) => to === agentWa)
+        .map(([, reply]) => String(reply?.text || ""))
+        .join("\n");
+      expect(payReplies).toContain("Agent Wallet Payment Successful");
+      expect(payReplies).toContain("Official Payment Receipt");
+      expect(payReplies).toContain("Remaining Wallet Balance: ₦357,500");
+
+      const [walletAfter1] = (
+        await dbModule.pool.query("SELECT balance FROM agent_wallets WHERE agent_id = $1", [agentId])
+      ).rows;
+      expect(Number(walletAfter1.balance)).toBe(357500);
+      const [paidBooking1] = (
+        await dbModule.pool.query("SELECT status, amount_paid FROM bookings WHERE id = $1", [booking1.id])
+      ).rows;
+      expect(paidBooking1.status).toBe("confirmed");
+      expect(Number(paidBooking1.amount_paid)).toBe(142500);
+
+      // Replaying /pay_my_wallet does NOT double-debit
+      await waTurn(agentWa, `/pay_my_wallet ${booking1.reference}`);
+      const [walletAfterReplay] = (
+        await dbModule.pool.query("SELECT balance FROM agent_wallets WHERE agent_id = $1", [agentId])
+      ).rows;
+      expect(Number(walletAfterReplay.balance)).toBe(357500);
+
+      // 2. Agent registers Pilgrim 2, chooses Paystack Link ("1"), and open Paystack blocks /pay_my_wallet
+      await waTurn(agentWa, "/new");
+      await waTurn(agentWa, "Fatima Idris");
+      await waTurn(agentWa, "08091113333");
+      await waTurn(agentWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Fatima",
+          lastName: "Idris",
+          documentNumber: "A91000002",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1993-08-22",
+          sex: "F",
+          dateOfIssue: "2024-01-01",
+          dateOfExpiry: "2031-08-22",
+        },
+      });
+      await waTurn(agentWa, "", "image", jpgAlt);
+      await waTurn(agentWa, "1"); // agent_instant_book
+
+      mocks.twilioSend.mockClear();
+      await waTurn(agentWa, "1"); // agent_pay_paystack:<id>
+      const linkReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+      expect(linkReply).toContain("Paystack Payment Link Ready");
+      expect(linkReply).toContain("₦142,500");
+      expect(linkReply).toContain("https://checkout.paystack.com/agent-choice-1");
+      expect(initCount).toBe(1);
+
+      const [booking2] = (
+        await dbModule.pool.query("SELECT * FROM bookings WHERE passport_number = 'A91000002'")
+      ).rows;
+      mocks.twilioSend.mockClear();
+      await waTurn(agentWa, `/pay_my_wallet ${booking2.reference}`);
+      const conflictReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+      expect(conflictReply).toMatch(/active Paystack checkout/i);
+      const [walletAfterConflict] = (
+        await dbModule.pool.query("SELECT balance FROM agent_wallets WHERE agent_id = $1", [agentId])
+      ).rows;
+      expect(Number(walletAfterConflict.balance)).toBe(357500);
+
+      // 3. Admin turns OFF agentInstantPaymentChoice -> linked Agent sees standard review-only confirmation
+      expect(
+        (
+          await api(
+            "/admin/registration-settings",
+            "PUT",
+            { agentInstantPaymentChoice: false },
+            "clerk-admin",
+          )
+        ).status,
+      ).toBe(200);
+      await waTurn(agentWa, "/new");
+      await waTurn(agentWa, "Yusuf Adamu");
+      await waTurn(agentWa, "08091114444");
+      await waTurn(agentWa, "1");
+      mocks.extract.mockResolvedValueOnce({
+        ok: true,
+        provider: "gemini",
+        fallbackTriggered: false,
+        data: {
+          isAcceptableQuality: true,
+          rejectionReason: "",
+          firstName: "Yusuf",
+          lastName: "Adamu",
+          documentNumber: "A91000003",
+          nationality: "NIGERIAN",
+          dateOfBirth: "1989-11-05",
+          sex: "M",
+          dateOfIssue: "2024-01-01",
+          dateOfExpiry: "2031-11-05",
+        },
+      });
+      await waTurn(agentWa, "", "image", Buffer.concat([Buffer.from(jpg, "base64"), Buffer.from([93])]).toString("base64"));
+      const reviewOnlyObj = mocks.twilioSend.mock.calls.at(-1)?.[1];
+      expect(reviewOnlyObj?.buttons?.map((b: any) => b.id)).not.toContain("agent_instant_book");
+      expect(reviewOnlyObj?.buttons?.map((b: any) => b.id)).toContain("confirm");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

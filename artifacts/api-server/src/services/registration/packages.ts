@@ -12,6 +12,6 @@ export async function availablePackages() {
   }
   const rows = await db.select({ id: packagesTable.id, name: packagesTable.name, price: packagesTable.price }).from(packagesTable)
     .where(and(eq(packagesTable.status, "active"), eq(packagesTable.isActive, true), sql`${packagesTable.currentBookings} < ${packagesTable.capacity}`))
-    .orderBy(packagesTable.departureDate).limit(100);
+    .orderBy(packagesTable.departureDate, packagesTable.name, packagesTable.id).limit(100);
   return allowlist === null ? rows : rows.filter((p) => allowlist.includes(p.id));
 }

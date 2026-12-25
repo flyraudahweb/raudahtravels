@@ -309,6 +309,8 @@ describe("RegistrationAgentSettings", () => {
     geminiModel: "gemini-2.5-flash",
     mistralModel: "mistral-small-latest",
     autoFallback: true,
+    autoApproveCleanRegistrations: false,
+    agentInstantPaymentChoice: true,
     sessionTtlHours: 48,
     rateLimitPerMin: 20,
     encryptionReady: true,
@@ -485,5 +487,44 @@ describe("RegistrationAgentSettings", () => {
     expect(details).not.toBeNull();
     expect(details!.open).toBe(true);
     expect(details!.textContent).toContain("Meta WhatsApp Cloud API Configuration (Fallback Active)");
+  });
+
+  it("renders and persists Hybrid Smart Auto-Send and Linked Agent Instant Payment toggles", async () => {
+    let savedBody: Record<string, unknown> | null = null;
+    fetchMock.mockImplementation(async (_url, opts) => {
+      if (opts?.method === "PUT") {
+        savedBody = JSON.parse(String(opts.body || "{}"));
+        return Response.json({ ...baseSettings, ...savedBody });
+      }
+      return Response.json(baseSettings);
+    });
+
+    await render(h(RegistrationAgentSettings));
+
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(document.body.textContent).toContain("Hybrid Smart Auto-Send Payment Link (Normal Users)");
+      expect(document.body.textContent).toContain("Linked Travel Agent Instant Payment Choice (Paystack or My Wallet)");
+    });
+
+    const autoApproveSwitch = document.getElementById("registration-autoApproveCleanRegistrations") as HTMLButtonElement | null;
+    const agentChoiceSwitch = document.getElementById("registration-agentInstantPaymentChoice") as HTMLButtonElement | null;
+    expect(autoApproveSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(agentChoiceSwitch?.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      autoApproveSwitch?.click();
+      agentChoiceSwitch?.click();
+    });
+    await clickButtonContaining("Save registration settings");
+
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(savedBody).not.toBeNull();
+    });
+    expect(savedBody).toMatchObject({
+      autoApproveCleanRegistrations: true,
+      agentInstantPaymentChoice: false,
+    });
   });
 });

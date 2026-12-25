@@ -1039,3 +1039,259 @@ export async function getBookingWalletApprovalSummaries(
 
   return result;
 }
+
+export async function getAgentWalletBalance(agentId: string): Promise<number | null> {
+  const wallet = await db.query.agentWalletsTable.findFirst({
+    where: eq(agentWalletsTable.agentId, agentId),
+    columns: { balance: true },
+  });
+  return wallet ? Number(wallet.balance) : null;
+}
+
+export interface AgentSelfWalletPaymentParams {
+  bookingId: string;
+  agentProfileId: string;
+  checkoutId?: string;
+}
+
+export interface AgentSelfWalletPaymentResult {
+  payment: typeof paymentsTable.$inferSelect;
+  booking: typeof bookingsTable.$inferSelect;
+  amount: number;
+  walletBalanceAfter: number | null;
+  replayed: boolean;
+  agentId: string;
+  agentName: string;
+}
+
+/**
+ * Allows a verified, linked Travel Agent to pay the full outstanding balance of
+ * one of their OWN agency bookings directly from their Agent Wallet (e.g. from
+ * WhatsApp/Telegram instant payment choice). Preserves all core security &
+ * concurrency invariants:
+ *   - Locks `bookings FOR UPDATE` FIRST (matches `walletApprovals.ts` / `payments.ts`)
+ *   - Live `FOR SHARE` check on active agent + active owner profile (`role === "agent"`)
+ *   - Verifies `booking.agentId === activeAgent.id`
+ *   - Blocks if an open unexpired Paystack checkout exists (`retireExpiredPackageCheckouts`)
+ *   - Revokes any stale open `wallet_approvals` and clears `walletRequested`
+ *   - Locks `agent_wallets FOR UPDATE`, checks balance, debits atomically, records
+ *     `wallet_transactions`, verified `payments`, `confirmPaidGroup`, and enqueues
+ *     an atomic Official Payment Receipt (with remaining wallet balance) in-TX.
+ */
+export async function payBookingFromOwnAgentWallet(
+  params: AgentSelfWalletPaymentParams,
+): Promise<AgentSelfWalletPaymentResult> {
+  return db.transaction(async (tx) => {
+    // 1. Lock booking FIRST to prevent AB-BA deadlocks with other payment flows
+    await tx.execute(sql`SELECT id FROM bookings WHERE id = ${params.bookingId} FOR UPDATE`);
+    const lockedBooking = await tx.query.bookingsTable.findFirst({
+      where: eq(bookingsTable.id, params.bookingId),
+    });
+    if (!lockedBooking) {
+      throw new WalletApprovalError("Booking not found.", 404);
+    }
+
+    // 2. Live FOR SHARE check on agent + owner profile
+    const [activeAgent] = await tx
+      .select({
+        id: agentsTable.id,
+        userId: agentsTable.userId,
+        businessName: agentsTable.businessName,
+        companyName: agentsTable.companyName,
+      })
+      .from(agentsTable)
+      .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
+      .where(
+        and(
+          eq(agentsTable.userId, params.agentProfileId),
+          eq(agentsTable.status, "active"),
+          eq(profilesTable.accountStatus, "active"),
+          eq(profilesTable.role, "agent"),
+        ),
+      )
+      .for("share");
+
+    if (!activeAgent) {
+      throw new WalletApprovalError("Your Travel Agent account is not active.", 403);
+    }
+    if (!lockedBooking.agentId || lockedBooking.agentId !== activeAgent.id) {
+      throw new WalletApprovalError("You can only pay from your wallet for your own agency bookings.", 403);
+    }
+
+    const agentDisplayName = activeAgent.businessName || activeAgent.companyName || "Travel Agent";
+    const balanceKobo = Math.max(0, packageBalanceKobo(lockedBooking));
+
+    // 3. Deterministic idempotency check if checkoutId is supplied
+    const deterministicKey = params.checkoutId?.trim()
+      ? `AGENT-WAL-${createHash("sha256")
+          .update(`self-wallet:${activeAgent.id}:${lockedBooking.id}:${params.checkoutId.trim()}`)
+          .digest("hex")
+          .slice(0, 22)
+          .toUpperCase()}`
+      : `AGENT-WAL-${createHash("sha256")
+          .update(`self-wallet:${activeAgent.id}:${lockedBooking.id}:${balanceKobo}`)
+          .digest("hex")
+          .slice(0, 22)
+          .toUpperCase()}`;
+
+    const existingPayment = await tx.query.paymentsTable.findFirst({
+      where: and(
+        eq(paymentsTable.bookingId, lockedBooking.id),
+        eq(paymentsTable.reference, deterministicKey),
+      ),
+    });
+    if (existingPayment) {
+      const currentWallet = await tx.query.agentWalletsTable.findFirst({
+        where: eq(agentWalletsTable.agentId, activeAgent.id),
+        columns: { balance: true },
+      });
+      return {
+        payment: existingPayment,
+        booking: lockedBooking,
+        amount: Number(existingPayment.amount),
+        walletBalanceAfter: currentWallet ? Number(currentWallet.balance) : null,
+        replayed: true,
+        agentId: activeAgent.id,
+        agentName: agentDisplayName,
+      };
+    }
+
+    if (!canPayPackage(lockedBooking)) {
+      throw new WalletApprovalError("This booking is cancelled or archived and cannot be paid.", 409);
+    }
+    if (balanceKobo <= 0) {
+      throw new WalletApprovalError("This booking is already paid in full.", 409);
+    }
+
+    const parsedAmount = Number((balanceKobo / 100).toFixed(2));
+
+    // 4. Reject if an active unexpired Paystack checkout is already open
+    const canProceedWithoutPaystackConflict = await retireExpiredPackageCheckouts(tx, [lockedBooking.id]);
+    if (!canProceedWithoutPaystackConflict) {
+      throw new WalletApprovalError(
+        "An active Paystack checkout is already open for this booking. Complete it or wait for it to expire before paying from your Agent Wallet.",
+        409,
+      );
+    }
+
+    // 5. Lock agent wallet and verify balance
+    const lockResult = await tx.execute(
+      sql`SELECT * FROM agent_wallets WHERE agent_id = ${activeAgent.id} FOR UPDATE`,
+    );
+    const walletRow =
+      (lockResult as any).rows?.[0] ?? (Array.isArray(lockResult) ? lockResult[0] : null);
+    if (!walletRow) {
+      throw new WalletApprovalError("Agent wallet not found. Please contact FlyRaudah support.", 400);
+    }
+    const currentBalance = Number((walletRow as any).balance);
+    if (!Number.isFinite(currentBalance) || currentBalance < parsedAmount) {
+      throw new WalletApprovalError(
+        `Insufficient Agent Wallet balance (Available: ₦${Math.max(0, currentBalance).toLocaleString("en-NG")}, Required: ₦${parsedAmount.toLocaleString("en-NG")}). Top up your wallet or use Paystack instead.`,
+        400,
+      );
+    }
+
+    // 6. Revoke any open staff wallet_approvals & clear walletRequested since agent is paying directly
+    if (requestedWallet(lockedBooking)) {
+      const existingCustomData =
+        lockedBooking.customData &&
+        typeof lockedBooking.customData === "object" &&
+        !Array.isArray(lockedBooking.customData)
+          ? (lockedBooking.customData as Record<string, unknown>)
+          : {};
+      await tx
+        .update(bookingsTable)
+        .set({
+          customData: { ...existingCustomData, walletRequested: false },
+          updatedAt: new Date(),
+        })
+        .where(eq(bookingsTable.id, lockedBooking.id));
+    }
+    await tx
+      .update(approvals)
+      .set({ revokedAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(approvals.bookingId, lockedBooking.id),
+          isNull(approvals.revokedAt),
+          isNull(approvals.spentAt),
+        ),
+      );
+
+    // 7. Debit agent wallet atomically
+    const [debitedWallet] = await tx
+      .update(agentWalletsTable)
+      .set({
+        balance: sql`balance - ${parsedAmount}`,
+        updatedAt: new Date(),
+      })
+      .where(eq(agentWalletsTable.agentId, activeAgent.id))
+      .returning({ balance: agentWalletsTable.balance });
+
+    const walletBalanceAfter = debitedWallet
+      ? Number(debitedWallet.balance)
+      : Math.max(0, Math.round((currentBalance - parsedAmount) * 100) / 100);
+
+    await tx.insert(walletTransactionsTable).values({
+      id: randomUUID(),
+      agentId: activeAgent.id,
+      amount: String(-parsedAmount),
+      type: "booking_payment",
+      reference: deterministicKey,
+      description: `Agent wallet payment for ${lockedBooking.fullName || "Client"} — Ref: ${lockedBooking.reference}`,
+    });
+
+    const [payment] = await tx
+      .insert(paymentsTable)
+      .values({
+        id: randomUUID(),
+        bookingId: lockedBooking.id,
+        userId: lockedBooking.userId,
+        amount: String(parsedAmount),
+        method: "wallet",
+        status: "verified",
+        reference: deterministicKey,
+        proofUrl: null,
+        notes: `Direct wallet payment by agent (${agentDisplayName}) via chat`,
+        verifiedBy: params.agentProfileId,
+        verifiedAt: new Date(),
+      })
+      .returning();
+
+    const [updatedBooking] = await tx
+      .update(bookingsTable)
+      .set({
+        amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${lockedBooking.id} AND status = 'verified' AND is_archived = false), 0)`,
+        status: sql`CASE WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${lockedBooking.id} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric AND ${bookingsTable.status} = 'pending' AND ${bookingsTable.isArchived} = false THEN 'confirmed' ELSE ${bookingsTable.status} END`,
+        updatedAt: new Date(),
+      })
+      .where(eq(bookingsTable.id, lockedBooking.id))
+      .returning();
+
+    const finalBooking = updatedBooking ?? lockedBooking;
+    if (updatedBooking) {
+      await confirmPaidGroup(tx, updatedBooking);
+    }
+
+    const agentLinks = await getLinkedChannelsForProfile(activeAgent.userId, tx);
+    await enqueueChannelPaymentReceipt(
+      {
+        booking: finalBooking,
+        payment,
+        walletBalanceAfter,
+        extraRecipients: agentLinks.map((l) => ({ ...l, roleTag: "agent" as const })),
+      },
+      tx,
+    );
+
+    return {
+      payment,
+      booking: finalBooking,
+      amount: parsedAmount,
+      walletBalanceAfter,
+      replayed: false,
+      agentId: activeAgent.id,
+      agentName: agentDisplayName,
+    };
+  });
+}

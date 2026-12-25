@@ -1,4 +1,5 @@
 import { registrationDb as db, runOutsideTransaction } from "./database";
+import { getRegistrationConfig } from "./config";
 import { availablePackages } from "./packages";
 import { extractionFields, reviewFieldsSchema } from "./validation";
 import { imageMime } from "../channels/media";
@@ -55,6 +56,8 @@ import {
   revokeWalletBooking,
   declineWalletBooking,
   chargeApprovedWalletBooking,
+  getAgentWalletBalance,
+  payBookingFromOwnAgentWallet,
 } from "../payments/walletApprovals";
 import { logger } from "../../lib/logger";
 import type { NormalizedInboundMessage, OutboundReply } from "../channels/ChannelAdapter";
@@ -99,6 +102,9 @@ const DIRECT_CMD_RE = /^\/?direct$/i;
 const SELECT_AGENT_CB_RE = /^select_agent:([A-Za-z0-9_-]+)$/i;
 
 const PAY_PAYSTACK_CB_RE = /^pay_paystack:([A-Za-z0-9_-]+)$/i;
+const AGENT_PAY_PAYSTACK_CB_RE = /^agent_pay_paystack:([A-Za-z0-9_-]+)$/i;
+const AGENT_PAY_WALLET_CB_RE = /^agent_pay_wallet:([A-Za-z0-9_-]+)$/i;
+const PAY_MY_WALLET_CMD_RE = /^\/?pay_my_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const PAY_LINK_CMD_RE = /^\/?pay_link(?:\s+([A-Za-z0-9_-]+))?$/i;
 const REQ_WALLET_CB_RE = /^req_wallet:([A-Za-z0-9_-]+)$/i;
 const REQ_WALLET_CMD_RE = /^\/?request_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
@@ -480,6 +486,8 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
       : []),
     ...(actor.actorRole === "agent"
       ? [
+          "• /pay_link <REF> — Generate a full-amount Paystack link for your agency booking",
+          "• /pay_my_wallet <REF> — Pay your agency booking instantly from your Agent Wallet",
           "• /approvals — View pending & active Agent Wallet approval requests",
           "• /approve_wallet <REF> [1h|6h|24h] — Approve a wallet debit request",
           "• /decline_wallet <REF> — Decline a wallet approval request",
@@ -628,6 +636,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   const isWalletOrPaymentCommand =
     (msg.type === "text" || msg.type === "button") &&
     (PAY_PAYSTACK_CB_RE.test(effectiveCmd) ||
+      AGENT_PAY_PAYSTACK_CB_RE.test(effectiveCmd) ||
+      AGENT_PAY_WALLET_CB_RE.test(effectiveCmd) ||
+      PAY_MY_WALLET_CMD_RE.test(effectiveCmd) ||
       PAY_LINK_CMD_RE.test(effectiveCmd) ||
       REQ_WALLET_CB_RE.test(effectiveCmd) ||
       REQ_WALLET_CMD_RE.test(effectiveCmd) ||
@@ -980,14 +991,26 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       };
     }
 
-    // 1h. Staff Paystack payment link action (pay_paystack:<bookingId> or /pay_link <REF>)
+    // 1h. Staff or Linked Agent Paystack payment link action (pay_paystack:<bookingId>, agent_pay_paystack:<bookingId>, or /pay_link <REF>)
     const payPaystackMatch = trimmedCmd.match(PAY_PAYSTACK_CB_RE);
+    const agentPayPaystackMatch = trimmedCmd.match(AGENT_PAY_PAYSTACK_CB_RE);
     const payLinkCmdMatch = trimmedCmd.match(PAY_LINK_CMD_RE);
-    if (payPaystackMatch || payLinkCmdMatch) {
+    if (payPaystackMatch || agentPayPaystackMatch || payLinkCmdMatch) {
       return handleStaffPaystackAction(
         session,
         actor,
-        payPaystackMatch?.[1] ?? payLinkCmdMatch?.[1],
+        payPaystackMatch?.[1] ?? agentPayPaystackMatch?.[1] ?? payLinkCmdMatch?.[1],
+      );
+    }
+
+    // 1h2. Linked Agent direct self-wallet payment (agent_pay_wallet:<bookingId> or /pay_my_wallet <REF>)
+    const agentPayWalletMatch = trimmedCmd.match(AGENT_PAY_WALLET_CB_RE);
+    const payMyWalletCmdMatch = trimmedCmd.match(PAY_MY_WALLET_CMD_RE);
+    if (agentPayWalletMatch || payMyWalletCmdMatch) {
+      return handleAgentSelfWalletPaymentAction(
+        session,
+        actor,
+        agentPayWalletMatch?.[1] ?? payMyWalletCmdMatch?.[1],
       );
     }
 
@@ -1675,12 +1698,30 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       return handleStaffInstantBook(current, actor, msg);
     }
 
+    // Linked Travel Agent Instant Booking + Payment Choice action at confirmation step
+    if (
+      current.currentStep === "awaiting_confirmation" &&
+      /^agent_instant_book$/i.test(trimmedCmd) &&
+      actor.actorRole === "agent" &&
+      actor.isLinked &&
+      actor.agentId &&
+      actor.profileId
+    ) {
+      return handleAgentInstantBook(current, actor, msg);
+    }
+
     current = await handleTextAnswer(current, trimmedCmd, actor, msg);
   }
 
   /* ── 5. Submission Finalization & Bulk Chaining ──────────────────────────── */
 
   if (isReadyForSubmission(current)) {
+    if (actor.actorRole === "user") {
+      const cfg = await getRegistrationConfig();
+      if (cfg.autoApproveCleanRegistrations) {
+        return handleNormalUserSmartAutoApprove(current, actor, msg);
+      }
+    }
     current = await finalizeSubmission(current);
     const data = (current.collectedData as Record<string, any>) || {};
     if (data.bulkId && data.bulkIndex < data.bulkSize) {
@@ -2007,11 +2048,13 @@ async function handleStaffPaystackAction(
   actor: ResolvedChannelActor,
   bookingRefOrId?: string,
 ): Promise<AgentTurnResult> {
-  if (actor.actorRole !== "staff" || !actor.profileId) {
+  const isStaff = actor.actorRole === "staff" && Boolean(actor.profileId);
+  const isLinkedAgent = actor.actorRole === "agent" && actor.isLinked && Boolean(actor.profileId) && Boolean(actor.agentId);
+  if (!isStaff && !isLinkedAgent) {
     return {
       session,
       deduped: false,
-      reply: { text: "Only linked Staff members can generate Paystack payment links via this command." },
+      reply: { text: "Only linked Staff or Travel Agents can generate Paystack payment links via this command." },
     };
   }
   const target = bookingRefOrId?.trim();
@@ -2031,18 +2074,23 @@ async function handleStaffPaystackAction(
       reply: { text: `Booking "${target}" was not found. Double-check the reference and try again.` },
     };
   }
-  let canSendPayLink =
-    actor.profileRole === "admin" ||
-    actor.profileRole === "super_admin" ||
-    booking.registeredByStaffId === actor.profileId;
-  if (!canSendPayLink && actor.profileRole === "staff") {
-    const grant = await db.query.staffPermissionsTable.findFirst({
-      where: and(
-        eq(staffPermissionsTable.userId, actor.profileId),
-        inArray(staffPermissionsTable.permission, ["payments", "ai_registrations"]),
-      ),
-    });
-    canSendPayLink = Boolean(grant);
+  let canSendPayLink = false;
+  if (isLinkedAgent) {
+    canSendPayLink = Boolean(booking.agentId && booking.agentId === actor.agentId);
+  } else {
+    canSendPayLink =
+      actor.profileRole === "admin" ||
+      actor.profileRole === "super_admin" ||
+      booking.registeredByStaffId === actor.profileId;
+    if (!canSendPayLink && actor.profileRole === "staff") {
+      const grant = await db.query.staffPermissionsTable.findFirst({
+        where: and(
+          eq(staffPermissionsTable.userId, actor.profileId!),
+          inArray(staffPermissionsTable.permission, ["payments", "ai_registrations"]),
+        ),
+      });
+      canSendPayLink = Boolean(grant);
+    }
   }
   if (!canSendPayLink) {
     return {
@@ -2134,11 +2182,17 @@ async function handleStaffPaystackAction(
       }
     }
 
-    await recordAudit(session.id, undefined, "payment_link_sent", `staff:${actor.profileId}`, {
-      bookingId: booking.id,
-      reference: checkout.reference,
-      amountNgn: checkout.amountNgn,
-    }).catch(() => {});
+    await recordAudit(
+      session.id,
+      undefined,
+      "payment_link_sent",
+      `${isLinkedAgent ? "agent" : "staff"}:${actor.profileId}`,
+      {
+        bookingId: booking.id,
+        reference: checkout.reference,
+        amountNgn: checkout.amountNgn,
+      },
+    ).catch(() => {});
 
     const refLabel = booking.reference || booking.id.slice(0, 8);
     const formattedAmt = formatNaira(checkout.amountNgn);
@@ -2181,11 +2235,136 @@ async function handleStaffPaystackAction(
         reply: { text: `⚠️ ${err.message}` },
       };
     }
-    logger.warn({ err, bookingId: booking.id }, "Staff Paystack link generation failed");
+    logger.warn({ err, bookingId: booking.id }, "Staff/Agent Paystack link generation failed");
     return {
       session,
       deduped: false,
       reply: { text: "⚠️ Could not generate a Paystack link right now. Please try again shortly." },
+    };
+  }
+}
+
+async function handleAgentSelfWalletPaymentAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "agent" || !actor.isLinked || !actor.profileId || !actor.agentId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only linked Travel Agents can pay directly from their Agent Wallet." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /pay_my_wallet RDH-XXXX." },
+    };
+  }
+
+  const booking = await findBookingByIdOrRef(target);
+  if (!booking) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: `Booking "${target}" was not found. Double-check the reference and try again.` },
+    };
+  }
+  if (!booking.agentId || booking.agentId !== actor.agentId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "You can only pay from your wallet for your own agency bookings." },
+    };
+  }
+
+  const isMidDraft = hasStartedDraft(session);
+  try {
+    const result = await runOutsideTransaction(() =>
+      payBookingFromOwnAgentWallet({
+        bookingId: booking.id,
+        agentProfileId: actor.profileId!,
+      }),
+    );
+
+    await recordAudit(session.id, undefined, "agent_self_wallet_paid", `agent:${actor.profileId}`, {
+      bookingId: booking.id,
+      paymentId: result.payment.id,
+      amount: result.amount,
+      replayed: result.replayed,
+    }).catch(() => {});
+
+    const refLabel = result.booking.reference || booking.id.slice(0, 8);
+    const buttons = !isMidDraft ? menuButtonsForRole(session.channel, actor, false) : undefined;
+    const saved = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+
+    const lines = result.replayed
+      ? [
+          `✅ Booking ${refLabel} was already paid in full from your Agent Wallet.`,
+          ...(result.walletBalanceAfter !== null
+            ? [`• Current Wallet Balance: ${formatNaira(result.walletBalanceAfter)}`]
+            : []),
+        ]
+      : [
+          "🎉 Agent Wallet Payment Successful!",
+          `• Booking Ref: ${refLabel}`,
+          `• Pilgrim: ${result.booking.fullName || "Pilgrim"}`,
+          `• Amount Debited: ${formatNaira(result.amount)}`,
+          ...(result.walletBalanceAfter !== null
+            ? [`• Remaining Wallet Balance: ${formatNaira(result.walletBalanceAfter)}`]
+            : []),
+          "• Status: Confirmed & Paid in Full",
+          "",
+          "Your Official Payment Receipt is being delivered to this chat.",
+        ];
+
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: lines.join("\n"),
+        buttons,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      const fallbackButtons = !isMidDraft
+        ? [
+            {
+              id: `agent_pay_paystack:${booking.id}`,
+              label:
+                session.channel === "whatsapp"
+                  ? "Pay via Paystack Link"
+                  : "💳 Pay via Paystack Link",
+            },
+            {
+              id: "/new",
+              label: session.channel === "whatsapp" ? "Register Another" : "➕ Register Another",
+            },
+          ]
+        : undefined;
+      const saved = !isMidDraft
+        ? await persistQuickChoices(session, quickChoicesFromButtons(fallbackButtons))
+        : session;
+      return {
+        session: saved,
+        deduped: false,
+        reply: {
+          text: `⚠️ ${err.message}`,
+          buttons: fallbackButtons,
+        },
+      };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Agent self-wallet payment failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not complete your Agent Wallet payment right now. Please try again." },
     };
   }
 }
@@ -3304,6 +3483,580 @@ async function handleStaffInstantBook(
   };
 }
 
+/* ── Linked Travel Agent Instant Booking + Payment Choice ─────────────────── */
+
+async function handleAgentInstantBook(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  msg: InboundMessage,
+): Promise<AgentTurnResult> {
+  const data = (session.collectedData as Record<string, unknown>) || {};
+
+  const fallbackToReview = async (reason: string): Promise<AgentTurnResult> => {
+    const confirmedSession = await mergeCollectedData(session.id, {
+      confirmed: true,
+      quickChoices: undefined,
+      lastFeedback: undefined,
+    });
+    const submitted = await finalizeSubmission(confirmedSession, reason);
+    const sData = (submitted.collectedData as Record<string, any>) || {};
+    if (sData.bulkId && sData.bulkIndex < sData.bulkSize) {
+      const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+      const nextSession = await mergeCollectedData(next.id, {
+        ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        bulkId: sData.bulkId,
+        bulkSize: sData.bulkSize,
+        bulkIndex: sData.bulkIndex + 1,
+        phone: sData.phone,
+        packageId: sData.packageId,
+      });
+      return {
+        session: nextSession,
+        deduped: false,
+        reply: {
+          text: `⚠️ Pilgrim ${sData.bulkIndex} could not be instant-booked (${reason}), so it was sent to FlyRaudah staff for review.\n\nPilgrim ${sData.bulkIndex + 1} of ${sData.bulkSize}: Send their passport photo or type their full name.`,
+        },
+      };
+    }
+    const buttons = menuButtonsForRole(msg.channel, actor, false);
+    const withChoices = await persistQuickChoices(submitted, quickChoicesFromButtons(buttons));
+    return {
+      session: withChoices,
+      deduped: false,
+      reply: {
+        text: `⚠️ Could not instant-book (${reason}).\n\nI've submitted this registration to FlyRaudah staff for quick review instead — linked to your agency for commission attribution.`,
+        buttons,
+      },
+    };
+  };
+
+  const cfg = await getRegistrationConfig();
+  if (!cfg.agentInstantPaymentChoice) {
+    return fallbackToReview("agent instant booking is currently turned off by admin");
+  }
+  if (!actor.agentId || !actor.profileId) {
+    return fallbackToReview("agent account is not linked");
+  }
+  if (data.packageId === "staff_assign") {
+    return fallbackToReview("package is set to 'Let staff choose'");
+  }
+
+  const cleanedForParse = Object.fromEntries(
+    Object.entries(data).filter(
+      ([k, v]) => k in reviewFieldsSchema.shape && v !== null && v !== undefined,
+    ),
+  );
+  const parsed = reviewFieldsSchema.safeParse(cleanedForParse);
+  if (!parsed.success) {
+    return fallbackToReview("some pilgrim details need staff verification");
+  }
+  const fields = parsed.data;
+  const missingReq: string[] = [];
+  if (!fields.packageId) missingReq.push("package");
+  if (!fields.fullName) missingReq.push("full name");
+  if (!fields.phone) missingReq.push("phone");
+  if (!fields.passportNumber) missingReq.push("passport number");
+  if (!fields.dateOfBirth) missingReq.push("date of birth");
+  if (!fields.passportExpiry) missingReq.push("passport expiry");
+  if (missingReq.length > 0) {
+    return fallbackToReview(`missing ${missingReq.join(", ")}`);
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  if (fields.passportExpiry! <= today) {
+    return fallbackToReview("passport expiry date has passed");
+  }
+  if (fields.dateOfBirth! > today) {
+    return fallbackToReview("date of birth is in the future");
+  }
+
+  const [agentRow] = await db
+    .select({
+      id: agentsTable.id,
+      userId: agentsTable.userId,
+      businessName: agentsTable.businessName,
+      companyName: agentsTable.companyName,
+      agentCode: agentsTable.agentCode,
+      status: agentsTable.status,
+      ownerAccountStatus: profilesTable.accountStatus,
+      ownerRole: profilesTable.role,
+    })
+    .from(agentsTable)
+    .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+    .where(and(eq(agentsTable.id, actor.agentId), eq(agentsTable.userId, actor.profileId)))
+    .limit(1);
+
+  if (
+    !agentRow ||
+    agentRow.status !== "active" ||
+    agentRow.ownerAccountStatus !== "active" ||
+    agentRow.ownerRole !== "agent"
+  ) {
+    return fallbackToReview("your travel agency account is not active");
+  }
+
+  await db.execute(sql`SELECT pg_advisory_xact_lock(746281009)`);
+  const duplicate = await detectDuplicate({
+    ...fields,
+    passportImageHash: session.passportImageHash,
+    excludeSessionId: session.id,
+  });
+  if (duplicate.status === "duplicate_confirmed") {
+    return fallbackToReview("a confirmed duplicate was detected and requires staff review");
+  }
+
+  const submissionId = randomUUID();
+  let booking: any;
+  try {
+    const created = await createBooking({
+      ...fields,
+      packageId: fields.packageId!,
+      agentId: agentRow.id,
+      batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
+      source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
+      aiSessionId: session.id,
+      duplicateStatus: duplicate.status,
+      duplicateMatches: duplicate.matches,
+      passportCopyUrl: session.passportImageR2Key
+        ? `/api/admin/ai-registrations/${submissionId}/passport-image`
+        : undefined,
+      profilePhotoUrl: fields.profilePhotoUrl || undefined,
+    });
+    booking = created.booking;
+  } catch (err) {
+    if (err instanceof RegistrationError) {
+      return fallbackToReview(err.message);
+    }
+    throw err;
+  }
+
+  await transitionStatus(session.id, "ready_for_review", `agent:${actor.profileId}`);
+
+  await db
+    .update(aiRegistrationSessionsTable)
+    .set({
+      duplicateStatus: duplicate.status,
+      duplicateMatches: duplicate.matches as any,
+      duplicateCheckedAt: new Date(),
+      bookingId: booking.id,
+      updatedAt: new Date(),
+    })
+    .where(eq(aiRegistrationSessionsTable.id, session.id));
+
+  await db.insert(aiRegistrationSubmissionsTable).values({
+    id: submissionId,
+    sessionId: session.id,
+    snapshot: {
+      ...cleanSnapshotData(data),
+      packageId: fields.packageId,
+      extractionResult: session.extractionResult,
+      agentInstantBooked: true,
+      needsPassportSpotCheck: true,
+    },
+    reviewData: fields,
+    passportImageR2Key: session.passportImageR2Key,
+    passportImageHash: session.passportImageHash,
+    extractionProvider: session.extractionProvider,
+    duplicateStatus: duplicate.status,
+    duplicateMatches: duplicate.matches as any,
+    status: "approved",
+    reviewedById: null,
+    reviewedAt: new Date(),
+    bookingId: booking.id,
+  });
+
+  const approvedSession = await transitionStatus(session.id, "approved", `agent:${actor.profileId}`);
+
+  await db.insert(aiRegistrationAuditTable).values({
+    id: randomUUID(),
+    sessionId: session.id,
+    submissionId,
+    event: "agent_instant_booking_created",
+    actor: `agent:${actor.profileId}`,
+    metadata: {
+      bookingId: booking.id,
+      reference: booking.reference,
+      agentId: agentRow.id,
+      duplicateStatus: duplicate.status,
+    },
+  });
+  await db.insert(userActivityTable).values({
+    id: randomUUID(),
+    userId: actor.profileId,
+    eventType: "agent_ai_booking_created",
+    bookingId: booking.id,
+  });
+
+  const pkg = (await availablePackages()).find((p) => p.id === fields.packageId);
+  const netAmountNgn = Math.max(
+    0,
+    Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
+  );
+  const formattedNet = formatNaira(netAmountNgn);
+  const agencyDisplay = agentLabel(agentDisplayName(agentRow), agentRow.agentCode);
+  const walletBalance = await runOutsideTransaction(() => getAgentWalletBalance(agentRow.id)).catch(
+    () => null,
+  );
+  const bulkData = data as Record<string, any>;
+
+  if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
+    const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+    const nextSession = await mergeCollectedData(next.id, {
+      ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+      bulkId: bulkData.bulkId,
+      bulkSize: bulkData.bulkSize,
+      bulkIndex: bulkData.bulkIndex + 1,
+      phone: bulkData.phone,
+      packageId: bulkData.packageId,
+    });
+    return {
+      session: nextSession,
+      deduped: false,
+      reply: {
+        text: [
+          `⚡ Pilgrim ${bulkData.bulkIndex} Booked!`,
+          `• Pilgrim: ${booking.fullName || fields.fullName}`,
+          `• Booking Ref: ${booking.reference}`,
+          `• Agency: ${agencyDisplay}`,
+          ...(pkg ? [`• Package: ${pkg.name}`] : []),
+          `• Net Amount Due: ${formattedNet}`,
+          "",
+          `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
+        ].join("\n"),
+      },
+    };
+  }
+
+  let batchSummaryLines: string[] = [];
+  if (typeof bulkData.bulkId === "string" && bulkData.bulkId) {
+    const batchBookings = await db
+      .select({
+        reference: bookingsTable.reference,
+        fullName: bookingsTable.fullName,
+        totalPrice: bookingsTable.totalPrice,
+        amountPaid: bookingsTable.amountPaid,
+      })
+      .from(bookingsTable)
+      .where(eq(bookingsTable.batchId, bulkData.bulkId))
+      .orderBy(asc(bookingsTable.createdAt));
+
+    if (batchBookings.length > 1) {
+      batchSummaryLines = [
+        "",
+        `All ${batchBookings.length} Booked Pilgrims in Group:`,
+        ...batchBookings.map((b, idx) => {
+          const bal = Math.max(0, Number(b.totalPrice || 0) - Number(b.amountPaid || 0));
+          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatNaira(bal)})`;
+        }),
+        "Pay any ref anytime with /pay_link <REF> or /pay_my_wallet <REF>.",
+      ];
+    }
+  }
+
+  const walletSuffix = walletBalance !== null ? ` (Bal: ${formatNaira(walletBalance)})` : "";
+  const paymentButtons: Array<{ id: string; label: string }> = [
+    {
+      id: `agent_pay_paystack:${booking.id}`,
+      label:
+        session.channel === "whatsapp"
+          ? `Pay via Paystack Link (${formattedNet})`
+          : `💳 Pay via Paystack Link (${formattedNet})`,
+    },
+    {
+      id: `agent_pay_wallet:${booking.id}`,
+      label:
+        session.channel === "whatsapp"
+          ? `Pay from My Agent Wallet${walletSuffix}`
+          : `🏦 Pay from My Agent Wallet${walletSuffix}`,
+    },
+    {
+      id: "/new",
+      label: session.channel === "whatsapp" ? "Register Another" : "➕ Register Another",
+    },
+  ];
+
+  const approvedWithPaymentChoices = await persistQuickChoices(
+    approvedSession,
+    quickChoicesFromButtons(paymentButtons),
+  );
+
+  return {
+    session: approvedWithPaymentChoices,
+    deduped: false,
+    reply: {
+      text: [
+        "⚡ Agency Booking Created!",
+        `• Booking Ref: ${booking.reference}`,
+        `• Pilgrim: ${booking.fullName || fields.fullName}`,
+        ...(pkg ? [`• Package: ${pkg.name}`] : []),
+        `• Agency: ${agencyDisplay}`,
+        `• Agency Net Amount: ${formattedNet}`,
+        ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatNaira(walletBalance)}`] : []),
+        ...batchSummaryLines,
+        "",
+        "How would you like to pay right now?",
+      ].join("\n"),
+      buttons: paymentButtons,
+    },
+  };
+}
+
+/* ── Hybrid Smart Auto-Approve for Clean Normal-User Registrations ─────────── */
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+async function handleNormalUserSmartAutoApprove(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  msg: InboundMessage,
+): Promise<AgentTurnResult> {
+  const data = (session.collectedData as Record<string, unknown>) || {};
+
+  const fallbackToManualReview = async (reason: string): Promise<AgentTurnResult> => {
+    await recordAudit(session.id, undefined, "auto_approve_fallback", "system:auto_approve", {
+      reason,
+    }).catch(() => {});
+    const submitted = await finalizeSubmission(session, reason);
+    const sData = (submitted.collectedData as Record<string, any>) || {};
+    if (sData.bulkId && sData.bulkIndex < sData.bulkSize) {
+      const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+      const nextSession = await mergeCollectedData(next.id, {
+        ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        bulkId: sData.bulkId,
+        bulkSize: sData.bulkSize,
+        bulkIndex: sData.bulkIndex + 1,
+        phone: sData.phone,
+        packageId: sData.packageId,
+      });
+      return {
+        session: nextSession,
+        deduped: false,
+        reply: {
+          text: `Pilgrim ${sData.bulkIndex} submitted for quick staff review. Pilgrim ${sData.bulkIndex + 1} of ${sData.bulkSize}: what's their full name? Send a separate passport photo for this pilgrim.`,
+        },
+      };
+    }
+    const built = await buildReplyWithChoices(submitted, actor);
+    const saved = await persistQuickChoices(submitted, built.quickChoices, built.hadFeedback);
+    return { session: saved, deduped: false, reply: built.reply };
+  };
+
+  // Guardrail 1: Must have selected a real package (not staff_assign)
+  if (!data.packageId || data.packageId === "staff_assign") {
+    return fallbackToManualReview("package set to 'Let staff choose'");
+  }
+
+  // Guardrail 2: Must have an uploaded passport photo with clean, acceptable AI OCR extraction
+  const extraction = (session.extractionResult as Record<string, unknown> | null) || null;
+  if (
+    data.manualReview === true ||
+    !session.passportImageR2Key ||
+    !extraction ||
+    extraction.isAcceptableQuality !== true ||
+    typeof extraction.documentNumber !== "string" ||
+    !extraction.documentNumber.trim()
+  ) {
+    return fallbackToManualReview("passport scan requires manual staff verification");
+  }
+
+  // Guardrail 3: Strict schema & required fields check
+  const cleanedForParse = Object.fromEntries(
+    Object.entries(data).filter(
+      ([k, v]) => k in reviewFieldsSchema.shape && v !== null && v !== undefined,
+    ),
+  );
+  const parsed = reviewFieldsSchema.safeParse(cleanedForParse);
+  if (!parsed.success) {
+    return fallbackToManualReview("pilgrim fields require manual verification");
+  }
+  const fields = parsed.data;
+  if (
+    !fields.packageId ||
+    !fields.fullName ||
+    !fields.phone ||
+    !fields.passportNumber ||
+    !fields.dateOfBirth ||
+    !fields.passportExpiry
+  ) {
+    return fallbackToManualReview("missing required pilgrim or passport fields");
+  }
+
+  // Guardrail 4: Date of birth valid & passport valid > 6 months (180 days) from today (and future departure)
+  const today = new Date().toISOString().slice(0, 10);
+  if (fields.dateOfBirth > today) {
+    return fallbackToManualReview("date of birth is in the future");
+  }
+  const minExpiryFromToday = addDaysIso(today, 180);
+  if (fields.passportExpiry <= minExpiryFromToday) {
+    return fallbackToManualReview("passport expires within 6 months");
+  }
+
+  // Guardrail 5: Package must be active, priced > 0, and have open seats
+  const pkgRow = await db.query.packagesTable.findFirst({
+    where: eq(packagesTable.id, fields.packageId),
+  });
+  if (!pkgRow || !pkgRow.isActive) {
+    return fallbackToManualReview("selected package is no longer active");
+  }
+  if (Number(pkgRow.price || 0) <= 0) {
+    return fallbackToManualReview("package price requires staff confirmation");
+  }
+  if (pkgRow.maxCapacity != null && Number(pkgRow.currentBookings ?? 0) >= Number(pkgRow.maxCapacity)) {
+    return fallbackToManualReview("selected package is currently full");
+  }
+  if (pkgRow.departureDate) {
+    const depIso = String(pkgRow.departureDate).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(depIso) && depIso > today) {
+      const minExpiryFromDep = addDaysIso(depIso, 180);
+      if (fields.passportExpiry <= minExpiryFromDep) {
+        return fallbackToManualReview("passport expires within 6 months of departure date");
+      }
+    }
+  }
+
+  // Guardrail 6: Strict zero-duplicate requirement (BOTH confirmed AND possible duplicates go to staff review)
+  await db.execute(sql`SELECT pg_advisory_xact_lock(746281009)`);
+  const duplicate = await detectDuplicate({
+    ...fields,
+    passportImageHash: session.passportImageHash,
+    excludeSessionId: session.id,
+  });
+  if (duplicate.status !== "no_duplicate_detected") {
+    return fallbackToManualReview(
+      duplicate.status === "duplicate_confirmed"
+        ? "confirmed duplicate detected"
+        : "possible duplicate detected",
+    );
+  }
+
+  // All guardrails passed! Create pending booking and immediately auto-send full-amount Paystack link
+  const submissionId = randomUUID();
+  let booking: any;
+  try {
+    const created = await createBooking({
+      ...fields,
+      packageId: fields.packageId,
+      userId: actor.isLinked && actor.profileId ? actor.profileId : undefined,
+      batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
+      source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
+      aiSessionId: session.id,
+      duplicateStatus: duplicate.status,
+      duplicateMatches: duplicate.matches,
+      passportCopyUrl: `/api/admin/ai-registrations/${submissionId}/passport-image`,
+      profilePhotoUrl: fields.profilePhotoUrl || undefined,
+    });
+    booking = created.booking;
+  } catch (err) {
+    if (err instanceof RegistrationError) {
+      return fallbackToManualReview(err.message);
+    }
+    throw err;
+  }
+
+  await transitionStatus(session.id, "ready_for_review", "system:auto_approve");
+
+  await db
+    .update(aiRegistrationSessionsTable)
+    .set({
+      duplicateStatus: duplicate.status,
+      duplicateMatches: duplicate.matches as any,
+      duplicateCheckedAt: new Date(),
+      bookingId: booking.id,
+      updatedAt: new Date(),
+    })
+    .where(eq(aiRegistrationSessionsTable.id, session.id));
+
+  await db.insert(aiRegistrationSubmissionsTable).values({
+    id: submissionId,
+    sessionId: session.id,
+    snapshot: {
+      ...cleanSnapshotData(data),
+      packageId: fields.packageId,
+      extractionResult: session.extractionResult,
+      autoApproved: true,
+      needsPassportSpotCheck: true,
+    },
+    reviewData: fields,
+    passportImageR2Key: session.passportImageR2Key,
+    passportImageHash: session.passportImageHash,
+    extractionProvider: session.extractionProvider,
+    duplicateStatus: duplicate.status,
+    duplicateMatches: duplicate.matches as any,
+    status: "approved",
+    reviewedById: null,
+    reviewedAt: new Date(),
+    bookingId: booking.id,
+  });
+
+  const approvedSession = await transitionStatus(session.id, "approved", "system:auto_approve");
+
+  await db.insert(aiRegistrationAuditTable).values({
+    id: randomUUID(),
+    sessionId: session.id,
+    submissionId,
+    event: "auto_approved_clean_registration",
+    actor: "system:auto_approve",
+    metadata: {
+      bookingId: booking.id,
+      reference: booking.reference,
+      packageId: pkgRow.id,
+      needsPassportSpotCheck: true,
+    },
+  });
+
+  schedulePostCommitPaystackLink(booking, approvedSession, pkgRow.name);
+
+  const bulkData = data as Record<string, any>;
+  if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
+    const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+    const nextSession = await mergeCollectedData(next.id, {
+      ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+      bulkId: bulkData.bulkId,
+      bulkSize: bulkData.bulkSize,
+      bulkIndex: bulkData.bulkIndex + 1,
+      phone: bulkData.phone,
+      packageId: bulkData.packageId,
+    });
+    return {
+      session: nextSession,
+      deduped: false,
+      reply: {
+        text: [
+          `✅ Pilgrim ${bulkData.bulkIndex} Confirmed & Booked!`,
+          `• Pilgrim: ${booking.fullName || fields.fullName}`,
+          `• Booking Ref: ${booking.reference}`,
+          `• Package: ${pkgRow.name} (${formatNaira(pkgRow.price)})`,
+          "• Your full-amount Paystack payment link is on its way right here.",
+          "",
+          `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
+        ].join("\n"),
+      },
+    };
+  }
+
+  const buttons = menuButtonsForRole(msg.channel, actor, false);
+  const approvedWithMenu = await persistQuickChoices(approvedSession, quickChoicesFromButtons(buttons));
+  return {
+    session: approvedWithMenu,
+    deduped: false,
+    reply: {
+      text: [
+        "✅ Registration Confirmed & Booking Created!",
+        `• Pilgrim: ${booking.fullName || fields.fullName}`,
+        `• Booking Ref: ${booking.reference}`,
+        `• Package: ${pkgRow.name} (${formatNaira(pkgRow.price)})`,
+        "",
+        "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
 /* ── Reply Builder (with numbered quick-choices metadata) ─────────────────── */
 
 async function buildReplyWithChoices(
@@ -3544,6 +4297,16 @@ async function buildReplyWithChoices(
           : "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', or /back.",
       ];
 
+      const cfg = await getRegistrationConfig();
+      const canAgentInstantBook = Boolean(
+        actor.actorRole === "agent" &&
+          actor.isLinked &&
+          actor.agentId &&
+          cfg.agentInstantPaymentChoice &&
+          data.packageId &&
+          data.packageId !== "staff_assign",
+      );
+
       const buttons = actor.canDirectBook
         ? session.channel === "whatsapp"
           ? [
@@ -3556,16 +4319,28 @@ async function buildReplyWithChoices(
               { id: "confirm", label: "📝 Submit for Review" },
               { id: "/cancel", label: "Cancel & start over" },
             ]
-        : [
-            {
-              id: "confirm",
-              label: session.channel === "whatsapp" ? "Yes, submit" : "Yes, submit registration",
-            },
-            {
-              id: "/cancel",
-              label: session.channel === "whatsapp" ? "Cancel" : "Cancel & start over",
-            },
-          ];
+        : canAgentInstantBook
+          ? session.channel === "whatsapp"
+            ? [
+                { id: "agent_instant_book", label: "Confirm & Choose Payment" },
+                { id: "confirm", label: "Submit for Review" },
+                { id: "/cancel", label: "Cancel" },
+              ]
+            : [
+                { id: "agent_instant_book", label: "⚡ Confirm & Choose Payment" },
+                { id: "confirm", label: "📝 Submit for Review" },
+                { id: "/cancel", label: "Cancel & start over" },
+              ]
+          : [
+              {
+                id: "confirm",
+                label: session.channel === "whatsapp" ? "Yes, submit" : "Yes, submit registration",
+              },
+              {
+                id: "/cancel",
+                label: session.channel === "whatsapp" ? "Cancel" : "Cancel & start over",
+              },
+            ];
 
       return {
         reply: { text: summaryLines.join("\n"), buttons },
@@ -3865,7 +4640,10 @@ function isReadyForSubmission(session: AiRegistrationSession): boolean {
   return missing.length === 0 && Boolean(data.passportExtracted || data.manualReview) && Boolean(data.confirmed);
 }
 
-async function finalizeSubmission(session: AiRegistrationSession): Promise<AiRegistrationSession> {
+async function finalizeSubmission(
+  session: AiRegistrationSession,
+  autoApproveFallbackReason?: string,
+): Promise<AiRegistrationSession> {
   await transitionStatus(session.id, "ready_for_review");
   const data = (session.collectedData as Record<string, unknown>) || {};
 
@@ -3898,6 +4676,7 @@ async function finalizeSubmission(session: AiRegistrationSession): Promise<AiReg
       ...cleanData,
       packageId: cleanData.packageId === "staff_assign" ? null : cleanData.packageId,
       extractionResult: session.extractionResult,
+      ...(autoApproveFallbackReason ? { autoApproveFallbackReason } : {}),
     },
     passportImageR2Key: session.passportImageR2Key,
     passportImageHash: session.passportImageHash,
