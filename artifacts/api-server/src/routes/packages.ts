@@ -1,9 +1,10 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { packagesTable, profilesTable } from "@workspace/db";
+import { packagesTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
+import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 
 const router = Router();
 
@@ -12,13 +13,32 @@ const router = Router();
 async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
-  const profile = await db.query.profilesTable.findFirst({
-    where: eq(profilesTable.clerkUserId, clerkUserId),
-  });
-  if (!profile || !["admin", "super_admin", "staff"].includes(profile.role)) {
-    return res.status(403).json({ error: "Admin access required" });
+  const profile = await activeBookingProfile(clerkUserId);
+  if (!profile || !(await hasStaffGrant(profile, "packages"))) {
+    return res.status(403).json({ error: "Packages admin access required" });
   }
   return next();
+}
+
+function validateNonNegativeNumber(
+  value: unknown,
+  field: string,
+  options: { integer?: boolean; required?: boolean } = {},
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  if (value === undefined || value === null || value === "") {
+    if (options.required) {
+      return { ok: false, error: `${field} must be a finite non-negative number` };
+    }
+    return { ok: true, value: undefined };
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || (options.integer && !Number.isInteger(num))) {
+    return {
+      ok: false,
+      error: `${field} must be a finite non-negative ${options.integer ? "integer" : "number"}`,
+    };
+  }
+  return { ok: true, value: num };
 }
 
 function toPackageResponse(p: any) {
@@ -92,12 +112,12 @@ router.get("/packages", async (req, res) => {
     });
 
     // For public listings, hide packages whose countdown expired AND action is to disable/hide.
-    // Packages with countdownAction "show_closed_badge" stay visible with a "Registration Closed" indicator.
+    // Packages with countdownAction "show_closed_badge" or "both" stay visible with a "Registration Closed" indicator.
     if (available === "true") {
       mapped = mapped.filter(p => {
         if (!p.isRegistrationClosed) return true;
         // Keep visible when admin chose to show a closed badge instead of hiding
-        return p.countdownAction === "show_closed_badge";
+        return p.countdownAction === "show_closed_badge" || p.countdownAction === "both";
       });
     }
 
@@ -199,16 +219,32 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
     departureCities, airlines, agentDiscount, isFeatured, featured, status,
     countdownEnabled, countdownExpiry, countdownAction, pricingOverrides,
   } = req.body;
-  const cap = capacity ?? maxCapacity ?? 0;
+
+  const priceVal = validateNonNegativeNumber(price, "price", { required: true });
+  if (!priceVal.ok) return res.status(400).json({ error: priceVal.error });
+  const depositAmountVal = validateNonNegativeNumber(depositAmount, "depositAmount");
+  if (!depositAmountVal.ok) return res.status(400).json({ error: depositAmountVal.error });
+  const minimumDepositVal = validateNonNegativeNumber(minimumDeposit, "minimumDeposit");
+  if (!minimumDepositVal.ok) return res.status(400).json({ error: minimumDepositVal.error });
+  const agentDiscountVal = validateNonNegativeNumber(agentDiscount, "agentDiscount");
+  if (!agentDiscountVal.ok) return res.status(400).json({ error: agentDiscountVal.error });
+  const capacityVal = validateNonNegativeNumber(capacity, "capacity", { integer: true });
+  if (!capacityVal.ok) return res.status(400).json({ error: capacityVal.error });
+  const maxCapacityVal = validateNonNegativeNumber(maxCapacity, "maxCapacity", { integer: true });
+  if (!maxCapacityVal.ok) return res.status(400).json({ error: maxCapacityVal.error });
+  const durationDaysVal = validateNonNegativeNumber(durationDays, "durationDays", { integer: true });
+  if (!durationDaysVal.ok) return res.status(400).json({ error: durationDaysVal.error });
+
+  const cap = capacityVal.value ?? maxCapacityVal.value ?? 0;
   const [pkg] = await db.insert(packagesTable).values({
     id: randomUUID(), name, type, category: category ?? "standard", season, year,
-    description, price: String(price), depositAmount: String(depositAmount ?? 0),
-    depositAllowed: depositAllowed ?? false, minimumDeposit: minimumDeposit ? String(minimumDeposit) : null,
-    duration, durationDays: durationDays ?? 0, departureDate, returnDate,
+    description, price: String(priceVal.value), depositAmount: String(depositAmountVal.value ?? 0),
+    depositAllowed: depositAllowed ?? false, minimumDeposit: minimumDepositVal.value !== undefined ? String(minimumDepositVal.value) : null,
+    duration, durationDays: durationDaysVal.value ?? 0, departureDate, returnDate,
     capacity: cap, maxCapacity: cap,
     departureCities: departureCities ?? [], airlines: airlines ?? [],
     inclusions: inclusions ?? [], imageUrl, isActive: isActive ?? true,
-    starRating: starRating ?? 3, agentDiscount: String(agentDiscount ?? 0),
+    starRating: starRating ?? 3, agentDiscount: String(agentDiscountVal.value ?? 0),
     isFeatured: isFeatured ?? false, featured: featured ?? false,
     status: status ?? "active",
     countdownEnabled: countdownEnabled ?? false,
@@ -227,6 +263,36 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
     departureCities, airlines, agentDiscount, isFeatured, featured, status,
     countdownEnabled, countdownExpiry, countdownAction, pricingOverrides,
   } = req.body;
+
+  if (price !== undefined) {
+    const v = validateNonNegativeNumber(price, "price", { required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (depositAmount !== undefined) {
+    const v = validateNonNegativeNumber(depositAmount, "depositAmount", { required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (minimumDeposit !== undefined && minimumDeposit !== null && minimumDeposit !== "") {
+    const v = validateNonNegativeNumber(minimumDeposit, "minimumDeposit");
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (agentDiscount !== undefined) {
+    const v = validateNonNegativeNumber(agentDiscount, "agentDiscount", { required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (capacity !== undefined) {
+    const v = validateNonNegativeNumber(capacity, "capacity", { integer: true, required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (maxCapacity !== undefined) {
+    const v = validateNonNegativeNumber(maxCapacity, "maxCapacity", { integer: true, required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+  if (durationDays !== undefined) {
+    const v = validateNonNegativeNumber(durationDays, "durationDays", { integer: true, required: true });
+    if (!v.ok) return res.status(400).json({ error: v.error });
+  }
+
   const updates: any = { updatedAt: new Date() };
   if (name !== undefined) updates.name = name;
   if (type !== undefined) updates.type = type;
@@ -234,23 +300,23 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
   if (season !== undefined) updates.season = season;
   if (year !== undefined) updates.year = year;
   if (description !== undefined) updates.description = description;
-  if (price !== undefined) updates.price = String(price);
-  if (depositAmount !== undefined) updates.depositAmount = String(depositAmount);
+  if (price !== undefined) updates.price = String(Number(price));
+  if (depositAmount !== undefined) updates.depositAmount = String(Number(depositAmount));
   if (depositAllowed !== undefined) updates.depositAllowed = depositAllowed;
-  if (minimumDeposit !== undefined) updates.minimumDeposit = minimumDeposit ? String(minimumDeposit) : null;
+  if (minimumDeposit !== undefined) updates.minimumDeposit = (minimumDeposit !== null && minimumDeposit !== "") ? String(Number(minimumDeposit)) : null;
   if (duration !== undefined) updates.duration = duration;
-  if (durationDays !== undefined) updates.durationDays = durationDays;
+  if (durationDays !== undefined) updates.durationDays = Number(durationDays);
   if (departureDate !== undefined) updates.departureDate = departureDate;
   if (returnDate !== undefined) updates.returnDate = returnDate;
-  if (capacity !== undefined) { updates.capacity = capacity; updates.maxCapacity = capacity; }
-  if (maxCapacity !== undefined) { updates.maxCapacity = maxCapacity; updates.capacity = maxCapacity; }
+  if (capacity !== undefined) { updates.capacity = Number(capacity); updates.maxCapacity = Number(capacity); }
+  if (maxCapacity !== undefined) { updates.maxCapacity = Number(maxCapacity); updates.capacity = Number(maxCapacity); }
   if (inclusions !== undefined) updates.inclusions = inclusions;
   if (imageUrl !== undefined) updates.imageUrl = imageUrl;
   if (isActive !== undefined) updates.isActive = isActive;
   if (starRating !== undefined) updates.starRating = starRating;
   if (departureCities !== undefined) updates.departureCities = departureCities;
   if (airlines !== undefined) updates.airlines = airlines;
-  if (agentDiscount !== undefined) updates.agentDiscount = String(agentDiscount);
+  if (agentDiscount !== undefined) updates.agentDiscount = String(Number(agentDiscount));
   if (isFeatured !== undefined) { updates.isFeatured = isFeatured; updates.featured = isFeatured; }
   if (featured !== undefined) { updates.featured = featured; updates.isFeatured = featured; }
   if (status !== undefined) updates.status = status;

@@ -362,7 +362,7 @@ export default function AdminActivity() {
           <Filter className="w-3.5 h-3.5" /> Date Filter {(dateFrom || dateTo) && "•"}
         </button>
         {(dateFrom || dateTo) && (
-          <button onClick={() => { setDateFrom(""); setDateTo(""); }}
+          <button onClick={() => { setDateFrom(""); setDateTo(""); setPage(1); }}
             className="px-3 h-9 rounded-xl bg-[#FFF1F0] border border-red-200 text-red-600 text-xs font-bold hover:bg-red-50">
             Clear dates
           </button>
@@ -374,12 +374,12 @@ export default function AdminActivity() {
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-[#94A3B8]" />
             <span className="text-xs font-bold text-[#64748B] whitespace-nowrap">From</span>
-            <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
+            <input type="date" value={dateFrom} onChange={e => { setDateFrom(e.target.value); setPage(1); }}
               className="border border-[#DCE3F0] rounded-xl px-3 py-1.5 text-xs font-medium outline-none focus:border-[#2D3199] transition-all" />
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-[#64748B] whitespace-nowrap">To</span>
-            <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
+            <input type="date" value={dateTo} onChange={e => { setDateTo(e.target.value); setPage(1); }}
               className="border border-[#DCE3F0] rounded-xl px-3 py-1.5 text-xs font-medium outline-none focus:border-[#2D3199] transition-all" />
           </div>
         </div>
@@ -415,7 +415,9 @@ export default function AdminActivity() {
       {/* Pagination controls */}
       <div className="flex flex-col sm:flex-row justify-between items-center gap-3 px-2 py-2">
         <p className="text-center text-xs text-[#94A3B8]">
-          Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, data?.total ?? 0)} of {data?.total ?? 0} events · Auto-refreshes
+          {(data?.total ?? 0) === 0
+            ? "Showing 0 events · Auto-refreshes"
+            : `Showing ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, data?.total ?? 0)} of ${data?.total ?? 0} events · Auto-refreshes`}
         </p>
         <div className="flex gap-2">
           <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="px-3 py-1.5 rounded-lg border text-xs font-bold text-[#64748B] bg-white hover:bg-[#F8FAFF] disabled:opacity-40 transition-colors">← Prev</button>

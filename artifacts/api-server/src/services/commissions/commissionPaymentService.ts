@@ -21,6 +21,7 @@ import {
   packagesTable,
   profilesTable,
   siteSettingsTable,
+  staffPermissionsTable,
   type CommissionRecordStatus,
 } from "@workspace/db";
 
@@ -72,6 +73,27 @@ export class CommissionServiceError extends Error {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Store = typeof db | Tx;
+
+const MAX_MONETARY_AMOUNT = 999_999_999_999.99;
+
+function assertValidMoney(
+  value: number,
+  label: string,
+  opts: { positive?: boolean } = {},
+): void {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    (opts.positive ? value <= 0 : value < 0) ||
+    value > MAX_MONETARY_AMOUNT ||
+    Math.abs(value * 100 - Math.round(value * 100)) >= 1e-6
+  ) {
+    throw new CommissionServiceError(
+      400,
+      `${label} must be a finite ${opts.positive ? "positive" : "non-negative"} amount up to ${MAX_MONETARY_AMOUNT.toLocaleString()} with at most 2 decimal places`,
+    );
+  }
+}
 
 export function toKobo(value: number | string | null | undefined): number {
   const n = Number(value ?? 0);
@@ -173,6 +195,9 @@ export async function updateCommissionSettings(
   patch: Partial<CommissionPaymentSettings>,
   actor: CommissionActor,
 ): Promise<CommissionPaymentSettings> {
+  if (patch.approvalThresholdAmount !== undefined) {
+    assertValidMoney(patch.approvalThresholdAmount, "Approval threshold");
+  }
   const current = await getCommissionSettings();
   const next = normalizeSettings({ ...current, ...patch });
   await db.transaction(async (tx) => {
@@ -483,6 +508,8 @@ export async function registerOfflineCommission(
 ) {
   const bookingReference = input.bookingReference.trim();
   const customerName = input.customerName.trim();
+  assertValidMoney(input.bookingAmount, "Booking amount");
+  assertValidMoney(input.commissionAmount, "Commission amount", { positive: true });
   const bookingKobo = toKobo(input.bookingAmount);
   const commissionKobo = toKobo(input.commissionAmount);
 
@@ -675,9 +702,37 @@ export interface RecordCommissionPaymentInput {
   idempotencyKey?: string;
 }
 
-// Call after locking the ledger rows, both at submission and at approval.
+// Lock parent bookings in deterministic order BEFORE locking commission_records
+// so our lock order (bookings -> commission_records -> commissions) matches package upgrades.
+async function lockOnlineBookingSources(tx: Tx, ids: string[]) {
+  if (!ids.length) return;
+  await tx.execute(sql`
+    SELECT b.id FROM bookings b
+    WHERE b.id IN (
+      SELECT r.booking_id FROM commission_records r
+      WHERE r.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+        AND r.booking_type = 'online'
+        AND r.booking_id IS NOT NULL
+    )
+    ORDER BY b.id
+    FOR SHARE
+  `);
+}
+
+// Call after locking bookings (FOR SHARE) and ledger rows (FOR UPDATE), both at submission and at approval.
 async function checkOnlineSources(tx: Tx, ids: string[]) {
   if (!ids.length) return;
+  await tx.execute(sql`
+    SELECT c.id FROM commissions c
+    WHERE c.id IN (
+      SELECT r.source_commission_id FROM commission_records r
+      WHERE r.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+        AND r.booking_type = 'online'
+        AND r.source_commission_id IS NOT NULL
+    )
+    ORDER BY c.id
+    FOR SHARE
+  `);
   const invalid = await tx.execute(sql`
     SELECT r.id FROM commission_records r
     LEFT JOIN commissions c ON c.id = r.source_commission_id
@@ -686,7 +741,7 @@ async function checkOnlineSources(tx: Tx, ids: string[]) {
     LEFT JOIN packages p ON p.id = b.package_id
     WHERE r.id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})
       AND r.booking_type = 'online'
-      AND (b.id IS NULL OR b.status = 'cancelled' OR c.id IS NULL
+      AND (b.id IS NULL OR b.status = 'cancelled' OR b.is_archived = true OR c.id IS NULL
         OR c.agent_id <> r.agent_id OR c.booking_id <> r.booking_id
         OR c.amount <> r.commission_amount OR c.status <> 'pending'
         OR (a.commission_type = 'percentage' AND a.commission_rate > 100)
@@ -726,6 +781,7 @@ export async function recordCommissionPayment(
       );
     }
     seenIds.add(a.commissionRecordId);
+    assertValidMoney(a.amount, "Allocation amount", { positive: true });
     const amountKobo = toKobo(a.amount);
     if (amountKobo <= 0) {
       throw new CommissionServiceError(
@@ -749,6 +805,12 @@ export async function recordCommissionPayment(
   }
 
   const txRef = input.transactionReference?.trim() || null;
+  if (txRef && /^WALLET-/i.test(txRef)) {
+    throw new CommissionServiceError(
+      400,
+      "Transaction reference cannot start with WALLET-",
+    );
+  }
   const idempotencyKey = input.idempotencyKey?.trim() || null;
   const evidenceUrl = input.evidenceUrl?.trim() || null;
   const submittedDetails = {
@@ -905,10 +967,11 @@ export async function recordCommissionPayment(
         throw new CommissionServiceError(404, "Agent not found");
       }
 
-      // 4. Lock all targeted commission records in deterministic ID order to prevent deadlocks & races
+      // 4. Lock parent bookings (FOR SHARE) then targeted commission records (FOR UPDATE) in deterministic ID order
       const sortedIds = [...normalizedAllocations]
         .map((a) => a.commissionRecordId)
         .sort();
+      await lockOnlineBookingSources(tx, sortedIds);
       await tx.execute(sql`
         SELECT id FROM commission_records
         WHERE id IN (${sql.join(sortedIds.map((id) => sql`${id}`), sql`, `)})
@@ -977,8 +1040,14 @@ export async function recordCommissionPayment(
 
       // 6. Determine workflow status (pending_verification vs completed)
       const thresholdKobo = toKobo(settings.approvalThresholdAmount);
+      const anyRecordMeetsThreshold = normalizedAllocations.some(
+        (alloc) =>
+          toKobo(recordMap.get(alloc.commissionRecordId)!.commissionAmount) >=
+          thresholdKobo,
+      );
       const requiresApproval =
-        settings.approvalWorkflowEnabled && totalKobo >= thresholdKobo;
+        settings.approvalWorkflowEnabled &&
+        (totalKobo >= thresholdKobo || anyRecordMeetsThreshold);
       const paymentStatus = requiresApproval ? "pending_verification" : "completed";
 
       // Resolve optional authorizer when immediate completion is used
@@ -1008,6 +1077,20 @@ export async function recordCommissionPayment(
               400,
               "Selected authorizing staff member is invalid or inactive",
             );
+          }
+          if (authProfile.role === "staff") {
+            const approveGrant = await tx.query.staffPermissionsTable.findFirst({
+              where: and(
+                eq(staffPermissionsTable.userId, authProfile.id),
+                eq(staffPermissionsTable.permission, "commission_approve"),
+              ),
+            });
+            if (!approveGrant) {
+              throw new CommissionServiceError(
+                400,
+                "Selected authorizing staff member does not have commission approval permission",
+              );
+            }
           }
           authorizedById = authProfile.id;
           authorizedByName = authProfile.fullName;
@@ -1158,6 +1241,7 @@ export async function approveCommissionPayment(
 
     const recordIds = allocations.map((a) => a.commissionRecordId).sort();
     if (recordIds.length > 0) {
+      await lockOnlineBookingSources(tx, recordIds);
       await tx.execute(sql`
         SELECT id FROM commission_records
         WHERE id IN (${sql.join(recordIds.map((id) => sql`${id}`), sql`, `)})
@@ -1256,6 +1340,7 @@ export async function cancelOrReverseCommissionPayment(
 
     const recordIds = allocations.map((a) => a.commissionRecordId).sort();
     if (recordIds.length > 0) {
+      await lockOnlineBookingSources(tx, recordIds);
       await tx.execute(sql`
         SELECT id FROM commission_records
         WHERE id IN (${sql.join(recordIds.map((id) => sql`${id}`), sql`, `)})

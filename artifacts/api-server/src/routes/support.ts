@@ -5,12 +5,11 @@ import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc, or, ilike } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { createNotification } from "../utils/notify.js";
+import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 
 const router = Router();
 
-async function getProfileByClerkId(clerkUserId: string) {
-  return db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, clerkUserId) });
-}
+const getProfileByClerkId = activeBookingProfile;
 
 // SECURITY FIX #15: Sanitize ilike search input to prevent wildcard injection
 function sanitizeLikeInput(input: string): string {
@@ -32,7 +31,7 @@ router.get("/support/tickets", async (req, res) => {
     offset = "0",
   } = req.query as Record<string, string>;
 
-  const isAdmin = ["admin", "super_admin", "staff"].includes(profile.role);
+  const isAdmin = await hasStaffGrant(profile, "support_tickets");
 
   const conditions: ReturnType<typeof eq>[] = [];
   if (!isAdmin) conditions.push(eq(supportTicketsTable.userId, profile.id));
@@ -138,7 +137,7 @@ router.get("/support/tickets/:id", async (req, res) => {
   });
   if (!ticket) return res.status(404).json({ error: "Ticket not found" });
 
-  const isAdmin = ["admin", "super_admin", "staff"].includes(profile.role);
+  const isAdmin = await hasStaffGrant(profile, "support_tickets");
   if (!isAdmin && ticket.userId !== profile.id) return res.status(403).json({ error: "Forbidden" });
 
   const [messages, userProfile] = await Promise.all([
@@ -167,7 +166,7 @@ router.put("/support/tickets/:id", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const isAdmin = ["admin", "super_admin", "staff"].includes(profile.role);
+  const isAdmin = await hasStaffGrant(profile, "support_tickets");
   const { status, priority, assignedTo } = req.body;
 
   // Non-admin users: can only close their own tickets
@@ -226,7 +225,7 @@ router.post("/support/tickets/:id/messages", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const isAdmin = ["admin", "super_admin", "staff"].includes(profile.role);
+  const isAdmin = await hasStaffGrant(profile, "support_tickets");
 
   // Verify the sender owns the ticket or is admin
   const ticket = await db.query.supportTicketsTable.findFirst({

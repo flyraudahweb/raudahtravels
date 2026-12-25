@@ -8,13 +8,39 @@ import {
 } from "@workspace/db";
 import { randomUUID } from "crypto";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, inArray } from "drizzle-orm";
+import { z } from "zod";
+
+import { activeBookingProfile as getProfileByClerkId, hasStaffGrant } from "../lib/bookingAccess";
+
+const amendmentFieldValueSchema = z.union([
+  z.string().trim().min(1).max(2000),
+  z.object({
+    old: z.string().max(2000).optional(),
+    new: z.string().trim().min(1).max(2000),
+  }).strict(),
+]);
+
+const amendmentRequestSchema = z.object({
+  bookingId: z.string().trim().min(1).max(128),
+  requestedChanges: z.object({
+    phone: amendmentFieldValueSchema.optional(),
+    address: amendmentFieldValueSchema.optional(),
+    emergencyContactName: amendmentFieldValueSchema.optional(),
+    emergencyContactPhone: amendmentFieldValueSchema.optional(),
+    emergencyContactRelationship: amendmentFieldValueSchema.optional(),
+    specialRequests: amendmentFieldValueSchema.optional(),
+    departureCity: amendmentFieldValueSchema.optional(),
+  }).strict().refine((changes) => Object.keys(changes).length > 0, {
+    message: "At least one editable field change is required",
+  }),
+});
 
 const router = Router();
-
-async function getProfileByClerkId(clerkUserId: string) {
-  return db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, clerkUserId) });
-}
+router.use(["/dashboard", "/my-visa"], (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 
 router.get("/dashboard/summary", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
@@ -37,7 +63,18 @@ router.get("/dashboard/summary", async (req, res) => {
   });
 
   const totalAmountPaid = myBookings.reduce((s, b) => s + Number(b.amountPaid), 0);
-  const totalAmountDue = myBookings.reduce((s, b) => s + (Number(b.totalPrice) - Number(b.amountPaid)), 0);
+  const totalAmountDue = myBookings
+    .filter((b) => b.status !== "cancelled")
+    .reduce((s, b) => s + Math.max(0, Number(b.totalPrice) - Number(b.amountPaid)), 0);
+
+  const upcomingRows = myBookings.filter((b) => b.status === "confirmed").slice(0, 3);
+  const upcomingPkgIds = [...new Set(upcomingRows.map((b) => b.packageId).filter(Boolean))];
+  const upcomingPkgs = upcomingPkgIds.length
+    ? await db.query.packagesTable.findMany({
+        where: inArray(packagesTable.id, upcomingPkgIds),
+      })
+    : [];
+  const upcomingPkgMap = new Map(upcomingPkgs.map((p) => [p.id, p]));
 
   return res.json({
     totalBookings: myBookings.length,
@@ -45,9 +82,16 @@ router.get("/dashboard/summary", async (req, res) => {
     pendingBookings: myBookings.filter((b) => b.status === "pending").length,
     totalAmountPaid,
     totalAmountDue,
-    upcomingDepartures: myBookings.filter((b) => b.status === "confirmed").slice(0, 3).map((b) => ({
-      ...b, totalPrice: Number(b.totalPrice), amountPaid: Number(b.amountPaid), package: null, user: null,
-    })),
+    upcomingDepartures: upcomingRows.map((b) => {
+      const pkg = b.packageId ? upcomingPkgMap.get(b.packageId) : undefined;
+      return {
+        ...b,
+        totalPrice: Number(b.totalPrice),
+        amountPaid: Number(b.amountPaid),
+        package: pkg ? { id: pkg.id, name: pkg.name, departureDate: pkg.departureDate } : null,
+        user: null,
+      };
+    }),
     recentPayments: myPayments.map((p) => ({ ...p, amount: Number(p.amount), booking: null })),
     unreadNotifications: myNotifications.length,
   });
@@ -58,7 +102,7 @@ router.get("/dashboard/admin-overview", async (req, res) => {
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
   const callerProfile = await getProfileByClerkId(clerkUserId);
   if (!callerProfile) return res.status(404).json({ error: "Profile not found" });
-  if (!["admin", "super_admin", "staff"].includes(callerProfile.role)) {
+  if (!await hasStaffGrant(callerProfile, "overview")) {
     return res.status(403).json({ error: "Admin access required" });
   }
 
@@ -138,8 +182,9 @@ router.get("/dashboard/agent-overview", async (req, res) => {
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
   const agent = await db.query.agentsTable.findFirst({
-    where: eq(agentsTable.userId, profile.id),
+    where: and(eq(agentsTable.userId, profile.id), eq(agentsTable.status, "active")),
   });
+  if (profile.role !== "agent" || !agent) return res.status(403).json({ error: "Active agency access required." });
 
   const [myBookings, agentCommissions, walletRecord] = await Promise.all([
     db.query.bookingsTable.findMany({
@@ -183,13 +228,13 @@ router.get("/dashboard/activity", async (req, res) => {
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
   const callerProfile = await getProfileByClerkId(clerkUserId);
   if (!callerProfile) return res.status(404).json({ error: "Profile not found" });
-  if (!["admin", "super_admin", "staff"].includes(callerProfile.role)) {
+  if (!await hasStaffGrant(callerProfile, "activity_log")) {
     return res.status(403).json({ error: "Admin access required" });
   }
 
   const { limit = "20" } = req.query as Record<string, string>;
-  const recentBookings = await db.query.bookingsTable.findMany({ where: eq(bookingsTable.isArchived, false), limit: 5, orderBy: bookingsTable.createdAt });
-  const recentPayments = await db.query.paymentsTable.findMany({ where: eq(paymentsTable.isArchived, false), limit: 5, orderBy: paymentsTable.createdAt });
+  const recentBookings = await db.query.bookingsTable.findMany({ where: eq(bookingsTable.isArchived, false), limit: 5, orderBy: desc(bookingsTable.createdAt) });
+  const recentPayments = await db.query.paymentsTable.findMany({ where: eq(paymentsTable.isArchived, false), limit: 5, orderBy: desc(paymentsTable.createdAt) });
 
   const activities = [
     ...recentBookings.map((b) => ({
@@ -276,15 +321,21 @@ router.post("/dashboard/amendments", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const { bookingId, requestedChanges } = req.body;
-  if (!bookingId || !requestedChanges) {
-    return res.status(400).json({ error: "bookingId and requestedChanges are required" });
+  const parsed = amendmentRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid amendment request", details: parsed.error.issues });
   }
+  const { bookingId, requestedChanges } = parsed.data;
 
   const booking = await db.query.bookingsTable.findFirst({
-    where: and(eq(bookingsTable.id, bookingId), eq(bookingsTable.userId, profile.id)),
+    where: and(
+      eq(bookingsTable.id, bookingId),
+      eq(bookingsTable.userId, profile.id),
+      eq(bookingsTable.isArchived, false),
+      inArray(bookingsTable.status, ["pending", "confirmed"]),
+    ),
   });
-  if (!booking) return res.status(404).json({ error: "Booking not found" });
+  if (!booking) return res.status(404).json({ error: "Eligible booking not found" });
 
   const pending = await db.query.bookingAmendmentRequestsTable.findFirst({
     where: and(

@@ -5,6 +5,10 @@ import { Badge } from "@/components/ui/badge";
 import { Mail, Phone, MessageCircle, Trash2, Eye, Clock, CheckCircle2, Inbox, Search } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 type Msg = {
   id: string; name: string; email: string | null; phone: string | null;
@@ -39,24 +43,44 @@ export default function AdminEnquiries() {
   });
 
   const markStatus = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) =>
-      fetch(`/api/admin/enquiries/${id}/status`, {
+    mutationFn: async ({ id, status }: { id: string; status: string }) => {
+      const r = await fetch(`/api/admin/enquiries/${id}/status`, {
         method: "PUT", credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
-      }).then(r => r.json()),
-    onSuccess: () => {
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || d.message || "Failed to update enquiry");
+      return d;
+    },
+    onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: ["admin-enquiries"] });
-      toast({ title: "Updated" });
+      setSelected(prev => {
+        if (!prev || prev.id !== vars.id) return prev;
+        if (vars.status === "archived") return null;
+        return { ...prev, status: vars.status };
+      });
+      toast({ title: vars.status === "archived" ? "Enquiry archived" : "Updated" });
+    },
+    onError: (err: Error) => {
+      toast({ title: err.message || "Failed to update enquiry", variant: "destructive" });
     },
   });
 
   const del = useMutation({
-    mutationFn: (id: string) => fetch(`/api/admin/enquiries/${id}`, { method: "DELETE", credentials: "include" }).then(r => r.json()),
+    mutationFn: async (id: string) => {
+      const r = await fetch(`/api/admin/enquiries/${id}`, { method: "DELETE", credentials: "include" });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || d.message || "Failed to delete enquiry");
+      return d;
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin-enquiries"] });
       setSelected(null);
       toast({ title: "Deleted" });
+    },
+    onError: (err: Error) => {
+      toast({ title: err.message || "Failed to delete enquiry", variant: "destructive" });
     },
   });
 
@@ -215,10 +239,28 @@ export default function AdminEnquiries() {
                     <CheckCircle2 className="w-3.5 h-3.5" /> Archive
                   </Button>
                 )}
-                <Button size="sm" variant="outline" onClick={() => del.mutate(selected.id)}
-                  className="rounded-xl gap-1.5 text-xs border-red-200 text-red-500 hover:bg-red-50 ml-auto" disabled={del.isPending}>
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                </Button>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button size="sm" variant="outline"
+                      className="rounded-xl gap-1.5 text-xs border-red-200 text-red-500 hover:bg-red-50 ml-auto" disabled={del.isPending}>
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent className="rounded-2xl">
+                    <AlertDialogHeader>
+                      <AlertDialogTitle className="font-black text-[#0F172A]">Delete enquiry?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This will permanently delete the enquiry from <strong>{selected.name}</strong>. This action cannot be undone.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel className="rounded-xl">Cancel</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => del.mutate(selected.id)} className="bg-red-600 hover:bg-red-700 text-white rounded-xl">
+                        Delete
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             </div>
           )}

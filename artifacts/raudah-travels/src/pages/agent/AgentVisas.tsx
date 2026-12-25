@@ -33,19 +33,23 @@ export default function AgentVisas() {
   const [page, setPage] = React.useState(1);
   const pageSize = 20;
 
-  const { data, isLoading } = useQuery<{ visas: AgentVisaRecord[] }>({
+  const { data, isLoading, isError, refetch } = useQuery<{ visas: AgentVisaRecord[]; total?: number }>({
     queryKey: ["agent-visas", page],
-    queryFn: () => {
+    queryFn: async () => {
       const offset = (page - 1) * pageSize;
-      return fetch(`/api/agent/visas?limit=${pageSize}&offset=${offset}`, { credentials: "include" }).then(r => r.json());
+      const r = await fetch(`/api/agent/visas?limit=${pageSize}&offset=${offset}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load visa records");
+      return r.json();
     },
   });
 
-  const visas = data?.visas ?? [];
-  const total = visas.length;
-  const totalPages = Math.ceil(total / pageSize);
+  const rawVisas = data?.visas ?? [];
+  const hasServerTotal = typeof data?.total === "number";
+  const total = hasServerTotal ? data!.total! : rawVisas.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const visas = hasServerTotal ? rawVisas : rawVisas.slice((page - 1) * pageSize, page * pageSize);
   const counts = STAT_CARDS.reduce((acc, s) => {
-    acc[s.key] = visas.filter(v => v.status === s.key).length;
+    acc[s.key] = rawVisas.filter(v => v.status === s.key).length;
     return acc;
   }, {} as Record<string, number>);
 
@@ -84,6 +88,16 @@ export default function AgentVisas() {
             <p className="text-sm text-[#94A3B8] font-semibold">Loading visa records…</p>
           </div>
         </div>
+      ) : isError ? (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="font-bold text-amber-950 text-sm">Could not load visa applications</p>
+            <p className="text-xs text-amber-800 mt-0.5">Please check your connection and try again.</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void refetch()} className="rounded-xl border-amber-300 bg-white text-amber-900 hover:bg-amber-100 font-bold">
+            Retry
+          </Button>
+        </div>
       ) : visas.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#CBD5E1] flex flex-col items-center justify-center py-20 text-center">
           <div className="w-16 h-16 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center mb-4">
@@ -96,7 +110,7 @@ export default function AgentVisas() {
         <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
           <div className="px-6 py-4 border-b border-[#F1F5F9]">
             <h2 className="font-black text-[#1C1F66] text-sm">All Visa Applications</h2>
-            <p className="text-xs text-[#94A3B8] mt-0.5">{visas.length} total application{visas.length !== 1 ? "s" : ""}</p>
+            <p className="text-xs text-[#94A3B8] mt-0.5">{total} total application{total !== 1 ? "s" : ""}</p>
           </div>
           {/* Cards on mobile, table on desktop */}
           <div className="hidden md:block overflow-x-auto">
@@ -114,7 +128,7 @@ export default function AgentVisas() {
                   const Icon = meta.icon;
                   return (
                     <tr key={visa.id} className="border-b border-[#F1F5F9] hover:bg-[#FAFBFF] transition-colors">
-                      <td className="px-4 py-4 text-xs text-[#CBD5E1] font-black tabular-nums">{i + 1}</td>
+                      <td className="px-4 py-4 text-xs text-[#CBD5E1] font-black tabular-nums">{(page - 1) * pageSize + i + 1}</td>
                       <td className="px-4 py-4">
                         <div className="flex items-center gap-2.5">
                           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#2D3199] to-[#4C56B8] flex items-center justify-center shrink-0">

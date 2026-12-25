@@ -332,7 +332,7 @@ export default function AdminIdTags() {
   const [selectedMap, setSelectedMap]   = useState<Map<string, Pilgrim>>(new Map());
 
   const [pdfState, setPdfState] = useState<{
-    active: boolean; current: number; total: number; batch: Pilgrim[];
+    active: boolean; current: number; total: number; batch: Array<{ pilgrim: Pilgrim; type: "landscape" | "portrait" }>;
   }>({ active: false, current: 0, total: 0, batch: [] });
 
   const pdfAreaRef  = useRef<HTMLDivElement>(null);
@@ -394,6 +394,7 @@ export default function AdminIdTags() {
     toast({ title: "Fetching all matching pilgrims…" });
     try {
       const r = await fetch(`/api/admin/pilgrims?${buildParams({ exportAll: true })}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to fetch matching pilgrims");
       const d = await r.json() as { pilgrims: Pilgrim[] };
       setSelectedMap(m => { const n = new Map(m); d.pilgrims.forEach(p => n.set(p.id, p)); return n; });
       toast({ title: `Selected all ${d.pilgrims.length} matching pilgrims` });
@@ -529,7 +530,12 @@ export default function AdminIdTags() {
       if (cardType === "portrait"  || cardType === "both") allCards.push({ pilgrim: p, type: "portrait" });
     }
 
-    pdfDocRef.current   = new jsPDF({ orientation: "landscape", unit: "px", format: [CARD_W_L, CARD_H_L] });
+    const firstIsPortrait = allCards[0]?.type === "portrait";
+    pdfDocRef.current = new jsPDF({
+      orientation: firstIsPortrait ? "portrait" : "landscape",
+      unit: "px",
+      format: firstIsPortrait ? [CARD_W_P, CARD_H_P] : [CARD_W_L, CARD_H_L],
+    });
     pdfQueueRef.current = selectedList;
     pdfPageRef.current  = 0;
     setPdfState({ active: true, current: 0, total: allCards.length, batch: [] });
@@ -541,7 +547,7 @@ export default function AdminIdTags() {
     try {
       for (let bi = 0; bi < allCards.length; bi += PDF_BATCH) {
         const batch = allCards.slice(bi, bi + PDF_BATCH);
-        setPdfState(s => ({ ...s, current: bi, batch: batch.map(b => b.pilgrim) }));
+        setPdfState(s => ({ ...s, current: bi, batch }));
         await new Promise(r => setTimeout(r, 400));
 
         const cards = pdfAreaRef.current?.querySelectorAll("[data-pdf-card]");
@@ -816,10 +822,9 @@ export default function AdminIdTags() {
       {pdfState.active && (
         <div ref={pdfAreaRef} aria-hidden="true"
           style={{ position: "fixed", top: -19999, left: -19999, zIndex: -1, pointerEvents: "none", display: "flex", flexDirection: "column", gap: 16 }}>
-          {pdfState.batch.map(p => (
-            <div key={p.id}>
-              {(cardType === "landscape" || cardType === "both") && <LandscapeCard pilgrim={p} />}
-              {(cardType === "portrait"  || cardType === "both") && <PortraitCard  pilgrim={p} />}
+          {pdfState.batch.map(item => (
+            <div key={`${item.pilgrim.id}-${item.type}`}>
+              {item.type === "landscape" ? <LandscapeCard pilgrim={item.pilgrim} /> : <PortraitCard pilgrim={item.pilgrim} />}
             </div>
           ))}
         </div>

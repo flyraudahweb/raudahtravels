@@ -175,13 +175,39 @@ function handleCommissionError(res: Response, err: unknown) {
 
 // ── Validation schemas ──────────────────────────────────────────────────────
 
+const MAX_COMMISSION_AMOUNT = 999_999_999_999.99;
+const hasAtMostTwoDecimals = (n: number) =>
+  Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
+
+const nonNegativeMoney = (msg: string) =>
+  z.coerce
+    .number()
+    .finite("Amount must be a finite number")
+    .min(0, msg)
+    .max(
+      MAX_COMMISSION_AMOUNT,
+      `Amount cannot exceed ${MAX_COMMISSION_AMOUNT.toLocaleString()}`,
+    )
+    .refine(hasAtMostTwoDecimals, "Amount must have at most 2 decimal places");
+
+const positiveMoney = (msg: string) =>
+  z.coerce
+    .number()
+    .finite("Amount must be a finite number")
+    .positive(msg)
+    .max(
+      MAX_COMMISSION_AMOUNT,
+      `Amount cannot exceed ${MAX_COMMISSION_AMOUNT.toLocaleString()}`,
+    )
+    .refine(hasAtMostTwoDecimals, "Amount must have at most 2 decimal places");
+
 const offlineCommissionSchema = z.object({
   agentId: z.string().min(1, "Agent is required"),
   bookingReference: z.string().trim().min(1, "Booking reference is required").max(120),
   customerName: z.string().trim().min(1, "Customer name is required").max(180),
   packageOrService: z.string().trim().max(180).optional(),
-  bookingAmount: z.coerce.number().min(0, "Booking amount must be non-negative"),
-  commissionAmount: z.coerce.number().positive("Commission amount must be greater than 0"),
+  bookingAmount: nonNegativeMoney("Booking amount must be non-negative"),
+  commissionAmount: positiveMoney("Commission amount must be greater than 0"),
   earnedAt: z.string().optional(),
   notes: z.string().max(2000).optional(),
 });
@@ -192,14 +218,22 @@ const recordPaymentSchema = z.object({
     .array(
       z.object({
         commissionRecordId: z.string().min(1),
-        amount: z.coerce.number().positive("Allocation amount must be positive"),
+        amount: positiveMoney("Allocation amount must be positive"),
       }),
     )
     .min(1, "Select at least one commission record"),
   paymentMethod: z.string().trim().min(1, "Payment method is required").max(60),
   paymentMethodLabel: z.string().trim().max(100).optional(),
   paymentDate: z.string().optional(),
-  transactionReference: z.string().trim().max(160).optional(),
+  transactionReference: z
+    .string()
+    .trim()
+    .max(160)
+    .refine(
+      (v) => !/^WALLET-/i.test(v),
+      "Transaction reference cannot start with WALLET-",
+    )
+    .optional(),
   description: z.string().trim().max(2000).optional(),
   evidenceUrl: z.string().trim().max(500).optional(),
   bankName: z.string().trim().max(120).optional(),
@@ -231,7 +265,7 @@ const reconcileSchema = z.object({
 const settingsSchema = z.object({
   approvalWorkflowEnabled: z.boolean().optional(),
   requireDualApproval: z.boolean().optional(),
-  approvalThresholdAmount: z.coerce.number().min(0).optional(),
+  approvalThresholdAmount: nonNegativeMoney("Approval threshold must be non-negative").optional(),
   allowAgentPortalStatements: z.boolean().optional(),
   customPaymentMethods: z
     .array(

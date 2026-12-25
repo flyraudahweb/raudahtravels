@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CheckCircle2, XCircle, Clock, Pencil, ChevronDown, ChevronUp } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, Pencil, ChevronDown, ChevronUp, ChevronLeft, ChevronRight } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 
@@ -12,7 +12,7 @@ interface Amendment {
   id: string;
   bookingId: string;
   status: string;
-  requestedChanges?: Record<string, { old: any; new: any }>;
+  requestedChanges?: Record<string, { old?: any; new?: any } | any>;
   adminNotes?: string;
   reviewedAt?: string;
   createdAt: string;
@@ -20,18 +20,61 @@ interface Amendment {
   user?: { id: string; fullName: string; email: string };
 }
 
+const PAGE_SIZE = 30;
+
 const FIELD_LABELS: Record<string, string> = {
+  fullName: "Full Name",
+  full_name: "Full Name",
   phone: "Phone Number",
+  email: "Email Address",
   address: "Home Address",
+  dateOfBirth: "Date of Birth",
+  date_of_birth: "Date of Birth",
+  gender: "Gender",
+  nationality: "Nationality",
+  passportNumber: "Passport Number",
+  passport_number: "Passport Number",
+  passportExpiry: "Passport Expiry",
+  passport_expiry: "Passport Expiry",
+  emergencyContactName: "Emergency Contact Name",
   emergency_contact_name: "Emergency Contact Name",
+  emergencyContactPhone: "Emergency Contact Phone",
   emergency_contact_phone: "Emergency Contact Phone",
+  emergencyContactRelationship: "Emergency Contact Relationship",
   emergency_contact_relationship: "Emergency Contact Relationship",
+  specialRequests: "Special Requests",
   special_requests: "Special Requests",
+  departureCity: "Departure City",
   departure_city: "Departure City",
+  roomPreference: "Room Preference",
   room_preference: "Room Preference",
+  mahramName: "Mahram Name",
+  mahram_name: "Mahram Name",
+  mahramRelationship: "Mahram Relationship",
+  mahram_relationship: "Mahram Relationship",
+  packageId: "Package",
   package_id: "Package",
+  packageDateId: "Travel Date",
   package_date_id: "Travel Date",
 };
+
+function getFieldLabel(field: string): string {
+  if (FIELD_LABELS[field]) return FIELD_LABELS[field];
+  return field
+    .replace(/_/g, " ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function getChangeDisplay(vals: any): { oldVal: string; newVal: string } {
+  if (vals && typeof vals === "object" && ("old" in vals || "new" in vals)) {
+    const oldVal = vals.old != null && vals.old !== "" ? String(vals.old) : "—";
+    const newVal = vals.new != null && vals.new !== "" ? String(vals.new) : "—";
+    return { oldVal, newVal };
+  }
+  const newVal = vals != null && vals !== "" ? String(vals) : "—";
+  return { oldVal: "—", newVal };
+}
 
 const STATUS_CONFIG: Record<string, { label: string; icon: any; cls: string }> = {
   pending:  { label: "Pending",  icon: Clock,         cls: "bg-amber-50 text-amber-700 border-amber-200" },
@@ -39,8 +82,11 @@ const STATUS_CONFIG: Record<string, { label: string; icon: any; cls: string }> =
   rejected: { label: "Rejected", icon: XCircle,       cls: "bg-red-50 text-red-700 border-red-200" },
 };
 
-async function fetchAmendments(status?: string): Promise<{ amendments: Amendment[]; total: number }> {
-  const params = new URLSearchParams({ limit: "30" });
+async function fetchAmendments(status?: string, page = 1): Promise<{ amendments: Amendment[]; total: number }> {
+  const params = new URLSearchParams({
+    limit: String(PAGE_SIZE),
+    offset: String((page - 1) * PAGE_SIZE),
+  });
   if (status && status !== "all") params.set("status", status);
   const r = await fetch(`/api/admin/amendments?${params}`, { credentials: "include" });
   if (!r.ok) throw new Error("Failed");
@@ -61,15 +107,18 @@ export default function AdminAmendments() {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<Amendment | null>(null);
   const [notes, setNotes] = useState("");
 
   const { data, isLoading } = useQuery({
-    queryKey: ["admin-amendments", statusFilter],
-    queryFn: () => fetchAmendments(statusFilter),
+    queryKey: ["admin-amendments", statusFilter, page],
+    queryFn: () => fetchAmendments(statusFilter, page),
   });
   const amendments = data?.amendments || [];
+  const total = data?.total || 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const update = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => updateAmendment(id, data),
@@ -95,7 +144,7 @@ export default function AdminAmendments() {
       </div>
 
       <div className="flex gap-3">
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={v => { setStatusFilter(v); setPage(1); }}>
           <SelectTrigger className="w-48 rounded-xl border-[#DCE3F0]">
             <SelectValue placeholder="Filter by status" />
           </SelectTrigger>
@@ -107,7 +156,7 @@ export default function AdminAmendments() {
           </SelectContent>
         </Select>
         <div className="flex-1" />
-        <span className="text-sm text-[#64748B] self-center">{data?.total || 0} total</span>
+        <span className="text-sm text-[#64748B] self-center">{total} total</span>
       </div>
 
       {isLoading ? (
@@ -156,13 +205,16 @@ export default function AdminAmendments() {
                     ) : (
                       <div className="space-y-2">
                         <p className="text-xs font-bold text-[#64748B] uppercase tracking-wider mb-2">Requested Changes</p>
-                        {Object.entries(changes).map(([field, vals]: [string, any]) => (
-                          <div key={field} className="grid grid-cols-3 gap-3 text-sm">
-                            <span className="text-[#64748B] font-semibold">{FIELD_LABELS[field] || field}</span>
-                            <span className="text-red-500 line-through truncate">{String(vals?.old || "—")}</span>
-                            <span className="text-emerald-600 font-semibold truncate">{String(vals?.new || "—")}</span>
-                          </div>
-                        ))}
+                        {Object.entries(changes).map(([field, vals]: [string, any]) => {
+                          const { oldVal, newVal } = getChangeDisplay(vals);
+                          return (
+                            <div key={field} className="grid grid-cols-3 gap-3 text-sm">
+                              <span className="text-[#64748B] font-semibold">{getFieldLabel(field)}</span>
+                              <span className="text-red-500 line-through truncate" title={oldVal}>{oldVal}</span>
+                              <span className="text-emerald-600 font-semibold truncate" title={newVal}>{newVal}</span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     {a.adminNotes && (
@@ -179,6 +231,23 @@ export default function AdminAmendments() {
         </div>
       )}
 
+      {total > PAGE_SIZE && (
+        <div className="flex items-center justify-between bg-white rounded-2xl border border-[#DCE3F0] px-5 py-3.5">
+          <p className="text-xs text-[#64748B] font-medium">
+            Showing <span className="font-bold text-[#0F172A]">{(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)}</span> of <span className="font-bold text-[#0F172A]">{total}</span>
+          </p>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))} className="rounded-xl h-8 px-2.5 border-[#DCE3F0]">
+              <ChevronLeft className="w-4 h-4" />
+            </Button>
+            <span className="text-xs font-bold text-[#334155]">Page {page} / {totalPages}</span>
+            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(p => Math.min(totalPages, p + 1))} className="rounded-xl h-8 px-2.5 border-[#DCE3F0]">
+              <ChevronRight className="w-4 h-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Dialog open={!!reviewing} onOpenChange={() => setReviewing(null)}>
         <DialogContent className="sm:max-w-md rounded-2xl">
           <DialogHeader>
@@ -188,13 +257,16 @@ export default function AdminAmendments() {
             <div className="space-y-4 mt-2">
               <div className="bg-[#F8FAFF] rounded-xl p-4 space-y-2">
                 <p className="text-xs font-bold text-[#64748B] uppercase tracking-wider mb-2">Requested Changes</p>
-                {Object.entries(reviewing.requestedChanges || {}).map(([field, vals]: [string, any]) => (
-                  <div key={field} className="grid grid-cols-3 gap-2 text-sm">
-                    <span className="text-[#64748B] font-semibold text-xs">{FIELD_LABELS[field] || field}</span>
-                    <span className="text-red-500 line-through truncate text-xs">{String(vals?.old || "—")}</span>
-                    <span className="text-emerald-600 font-semibold truncate text-xs">{String(vals?.new || "—")}</span>
-                  </div>
-                ))}
+                {Object.entries(reviewing.requestedChanges || {}).map(([field, vals]: [string, any]) => {
+                  const { oldVal, newVal } = getChangeDisplay(vals);
+                  return (
+                    <div key={field} className="grid grid-cols-3 gap-2 text-sm">
+                      <span className="text-[#64748B] font-semibold text-xs">{getFieldLabel(field)}</span>
+                      <span className="text-red-500 line-through truncate text-xs" title={oldVal}>{oldVal}</span>
+                      <span className="text-emerald-600 font-semibold truncate text-xs" title={newVal}>{newVal}</span>
+                    </div>
+                  );
+                })}
               </div>
               <div>
                 <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">Notes (optional)</label>

@@ -294,6 +294,7 @@ export default function UserDashboard({ profile }: { profile: UserProfile }) {
             <Route path="/dashboard/support" component={DashboardSupport} />
             <Route path="/dashboard/amendments" component={DashboardAmendments} />
             <Route path="/dashboard/bookings/:id/pay" component={DashboardPayExisting} />
+            <Route path="/dashboard/bookings/:id" component={DashboardBookings} />
             <Route path="/dashboard/book/:id" component={BookingWizard} />
             <Route><Redirect to="/dashboard" replace /></Route>
           </Switch>

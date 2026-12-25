@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { deskDraft } from "@/lib/deskDraft";
 import { Redirect, Switch, Route, useRoute, useLocation } from "wouter";
 import { Link } from "wouter";
 import { useUser, useClerk } from "@clerk/react";
@@ -114,7 +116,7 @@ const ALL_NAV_GROUPS: (NavGroupDef & { permKey?: string })[] = [
       { href: "/admin/staff",        label: "Staff",          icon: UserCog,       permKey: "staff_management" },
       { href: "/admin/activity",     label: "Activity Log",   icon: History,       permKey: "activity_log" },
       { href: "/admin/booking-form", label: "Booking Form",   icon: FormInput,     permKey: "booking_form" },
-      { href: "/admin/backup",       label: "Backup",         icon: HardDrive,     permKey: "settings" },
+      { href: "/admin/backup",       label: "Backup",         icon: HardDrive,     permKey: "settings", superAdminOnly: true },
       { href: "/admin/settings",     label: "Settings",       icon: Settings,      permKey: "settings" },
     ] as any[],
   },
@@ -269,6 +271,7 @@ function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open
 /* ── Main layout ──────────────────────────────────────────────────────────── */
 
 export default function AdminConsole({ profile }: { profile: UserProfile }) {
+  useEffect(() => () => deskDraft.clear(), [profile.id]);
   const { user } = useUser();
   const { signOut } = useClerk();
   const [location, setLocation] = useLocation();
@@ -283,9 +286,13 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
   const showDocuments = profile?.role === "super_admin" || !!documentAccess.data?.departments.length;
 
   const NAV_GROUPS: NavGroupDef[] = useMemo(() => {
-    const groups = ALL_NAV_GROUPS.map(group => showDocuments && group.label === "Operations"
-      ? { ...group, items: [...group.items, { href: "/admin/document-library", label: "Document Library", icon: BookOpen }] }
-      : group);
+    const groups = ALL_NAV_GROUPS.map(group => {
+      let items = (group.items as any[]).filter(item => !item.superAdminOnly || profile?.role === "super_admin");
+      if (showDocuments && group.label === "Operations") {
+        items = [...items, { href: "/admin/document-library", label: "Document Library", icon: BookOpen }];
+      }
+      return { ...group, items };
+    });
     if (showEhajj) groups.push({ label: "Pilgrim integrations", items: [{ href: "/admin/ehajj", label: "EHajj", icon: BookOpen }] });
     const followups = { href: "/admin/ota-follow-ups", label: "Checkout Follow-up", icon: Inbox, permKey: "ota_followups" };
     const reservations = { href: "/admin/ota-reservations", label: "Reservations Desk", icon: BookOpen, permKey: "ota_reservations" };
@@ -503,11 +510,13 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/settings"     component={AdminSettings} />
               <Route path="/admin/ai"           component={AdminAiAssistant} />
               <Route path="/admin/book-pilgrim">
-                <AdminBookPilgrim staffId={profile.id} canTakePayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
+                <AdminBookPilgrim key={profile.id} staffId={profile.id} canApproveCommission={!isStaffOnly || !!myPerms?.permissions?.includes("commission_approve")} canTakePayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
               </Route>
               <Route path="/admin/passports"    component={AdminPassports} />
               <Route path="/admin/users"        component={AdminUsers} />
-              <Route path="/admin/backup"       component={AdminBackup} />
+              <Route path="/admin/backup">
+                {profile?.role === "super_admin" ? <AdminBackup /> : <Redirect to="/admin" replace />}
+              </Route>
               <Route><Redirect to="/admin" replace /></Route>
             </Switch>}
           </div>

@@ -2202,7 +2202,7 @@ router.post(
     const { mode } = z
       .object({ mode: z.enum(["test", "live"]) })
       .parse(req.body);
-    const config = { ...(await getOtaConfig()), mode };
+    const config = { ...(await getOtaConfig()), mode, bilalMode: mode };
     await bilalAirports(config, "Lagos");
     res.json({ connected: true });
   }),
@@ -2383,6 +2383,7 @@ router.get("/ota/admin/reservations/:id", endpoint(async (req, res) => {
         check_in_date: result?.check_in_date || details?.check_in_date, check_out_date: result?.check_out_date || details?.check_out_date,
         check_in_instructions: result?.check_in_instructions,
         conditions: details?.conditions, cancellation_summary: details?.cancellation_summary,
+        fare_terms: details?.fare_terms,
         rates: details?.accommodation?.rooms?.flatMap((room: any) => (room.rates ?? []).map((rate: any) => ({
           cancellation_summary: rate.cancellation_summary, cancellation_timeline: rate.cancellation_timeline, conditions: rate.conditions,
         }))),
@@ -2669,17 +2670,58 @@ router.post(
       where: eq(bookings.id, String(req.params.id)),
     });
     if (!row || !row.paidAt) throw new OtaError("Paid booking not found", 404);
-    if (
-      row.supplier === "bilalsadasub" ||
-      row.supplier === "nuitee" ||
-      row.supplier === "travelport"
-    ) {
+    if (row.supplier === "bilalsadasub" || row.supplier === "nuitee") {
       const updated = await refreshBooking(row);
       if (updated.revision === row.revision)
         throw new OtaError(
           "No matching supplier update was found. Review the booking by its transaction reference.",
           409,
         );
+      res.json({ success: true });
+      return;
+    }
+    if (row.supplier === "travelport") {
+      if (row.status === "refunded")
+        throw new OtaError("This booking has already been fully refunded", 409);
+      const rawProviderId =
+        typeof req.body?.providerId === "string"
+          ? req.body.providerId.trim()
+          : "";
+      const validatedProviderId = rawProviderId
+        ? z
+            .string()
+            .regex(
+              /^[A-Za-z0-9-]{4,32}$/,
+              "Invalid Travelport reservation locator",
+            )
+            .parse(rawProviderId)
+            .toUpperCase()
+        : undefined;
+      if (
+        row.providerBookingId &&
+        validatedProviderId &&
+        validatedProviderId !== row.providerBookingId
+      )
+        throw new OtaError(
+          "Checkout is already linked to another supplier reservation",
+          409,
+        );
+      if (!row.providerBookingId && !validatedProviderId)
+        throw new OtaError(
+          "Enter the verified Travelport reservation locator to reconcile this booking.",
+          400,
+        );
+      const updated = await refreshBooking(row, {
+        providerBookingId: validatedProviderId,
+      });
+      if (updated.revision === row.revision)
+        throw new OtaError(
+          "No matching supplier update was found. Review the booking by its transaction reference.",
+          409,
+        );
+      await audit(row.id, userId, "booking_reconciled", {
+        providerId: updated.providerBookingId,
+      });
       res.json({ success: true });
       return;
     }

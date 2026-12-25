@@ -304,12 +304,14 @@ export default function AgentBookings() {
     }
   };
 
-  const { data, isLoading } = useQuery<{ clients: AgentClient[]; total: number }>({
+  const { data, isLoading, isError, refetch } = useQuery<{ clients: AgentClient[]; total: number }>({
     queryKey: ["agent-clients-bookings", statusFilter, page],
-    queryFn: () => {
+    queryFn: async () => {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
       if (statusFilter !== "all") params.set("status", statusFilter);
-      return fetch(`/api/agent/clients?${params}`, { credentials: "include" }).then(r => r.json());
+      const r = await fetch(`/api/agent/clients?${params}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load client bookings");
+      return r.json();
     },
     staleTime: 15000,
   });
@@ -337,7 +339,7 @@ export default function AgentBookings() {
         {FILTERS.map((f) => (
           <button
             key={f}
-            onClick={() => setStatusFilter(f)}
+            onClick={() => { setStatusFilter(f); setPage(1); }}
             className={`px-4 py-1.5 rounded-full text-xs font-black capitalize transition-all ${
               statusFilter === f
                 ? "bg-[#2D3199] text-white shadow-md"
@@ -351,6 +353,16 @@ export default function AgentBookings() {
 
       {isLoading ? (
         <div className="space-y-3">{[1,2,3].map(i => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
+      ) : isError ? (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="font-bold text-amber-950 text-sm">Could not load client bookings</p>
+            <p className="text-xs text-amber-800 mt-0.5">Please check your connection and try again.</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void refetch()} className="rounded-xl border-amber-300 bg-white text-amber-900 hover:bg-amber-100 font-bold">
+            Retry
+          </Button>
+        </div>
       ) : bookings.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#CBD5E1] flex flex-col items-center justify-center py-20 text-center">
           <div className="w-16 h-16 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center mb-4">

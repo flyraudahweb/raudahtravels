@@ -225,7 +225,11 @@ export default function AgentClients() {
 
   const { data: appConfig } = useQuery<{ paystackPublicKey: string; paystackEnabled: boolean }>({
     queryKey: ["app-config"],
-    queryFn: () => fetch("/api/config").then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/config", { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load config");
+      return r.json();
+    },
     staleTime: 30000,
   });
   const paystackEnabled = appConfig?.paystackEnabled === true;
@@ -233,7 +237,11 @@ export default function AgentClients() {
   // Fetch room surcharges and child/infant pricing from admin settings
   const { data: pubSettings } = useQuery<Record<string, any>>({
     queryKey: ["public-settings"],
-    queryFn: () => fetch("/api/public/settings").then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/public/settings", { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load public settings");
+      return r.json();
+    },
     staleTime: 60_000,
   });
   const defaultChildPricing = childPricing(pubSettings?.child_infant_pricing);
@@ -257,10 +265,15 @@ export default function AgentClients() {
     },
   });
 
-  const { data: discountData } = useQuery<{ discounts: Array<{ packageId: string; discountValue: number; discountType: string }>; commissionRate: number; commissionType: string }>({
+  const { data: discountData, isLoading: discountLoading, isError: discountError, refetch: retryDiscounts } = useQuery<{ discounts: Array<{ packageId: string; discountValue: number; discountType: string }>; commissionRate: number; commissionType: string }>({
     queryKey: ["agent-package-discounts"],
-    queryFn: () => fetch("/api/agents/package-discounts", { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/agents/package-discounts", { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load agent discounts");
+      return r.json();
+    },
   });
+  const discountReady = !discountLoading && !discountError && discountData !== undefined;
 
   const packages = pkgData?.packages || [];
   const discounts = discountData?.discounts || [];
@@ -420,8 +433,9 @@ export default function AgentClients() {
   // BUG FIX #12: Double-submit guard ref
   const submittingRef = useRef(false);
 
-  const paymentReady = isOnline && !!selectedPkg && (form.paymentMethod === "wallet" ? walletBalance >= singleTotalPrice : paystackEnabled);
-  const batchPaymentReady = isOnline && !!selectedPkg && (paystackEnabled || batchPilgrims.every((_, i) => batchPayments[i] === "wallet"));
+  const paymentReady = isOnline && !!selectedPkg && (form.paymentMethod === "wallet" ? (discountReady && walletBalance >= singleTotalPrice) : paystackEnabled);
+  const hasBatchWallet = batchPilgrims.some((_, i) => (batchPayments[i] ?? "paystack") === "wallet");
+  const batchPaymentReady = isOnline && !!selectedPkg && (!hasBatchWallet || discountReady) && (paystackEnabled || batchPilgrims.every((_, i) => batchPayments[i] === "wallet"));
   const handleSubmit = () => {
     if (!paymentReady) return;
     // BUG FIX #12: Prevent double-submit on rapid clicks
@@ -556,14 +570,14 @@ export default function AgentClients() {
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />
           <Input
-            value={search} onChange={e => setSearch(e.target.value)}
+            value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
             placeholder="Search by name, passport no., phone or ref…"
             className="pl-10 rounded-xl border-[#E2E8F0] h-11"
           />
         </div>
         <div className="flex gap-2 flex-wrap">
           {["all", "pending", "confirmed", "cancelled", "completed"].map(s => (
-            <button key={s} onClick={() => setStatusFilter(s)}
+            <button key={s} onClick={() => { setStatusFilter(s); setPage(1); }}
               className={`px-4 py-2 rounded-full text-xs font-black capitalize transition-all ${
                 statusFilter === s ? "bg-[#2D3199] text-white shadow" : "bg-white border border-[#E2E8F0] text-[#64748B] hover:border-[#2D3199]/40"
               }`}>
@@ -1256,6 +1270,15 @@ export default function AgentClients() {
                         <div className="w-full bg-[#E2E8F0] rounded-full h-2 mt-2"><div className="bg-[#2D3199] h-2 rounded-full transition-all" style={{ width: `${(batchProgress / batchPilgrims.length) * 100}%` }} /></div>
                       </div>
                     )}
+                    {hasBatchWallet && discountError && (
+                      <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-center justify-between gap-2">
+                        <span>Could not verify agent pricing for wallet checkout.</span>
+                        <Button type="button" variant="outline" size="sm" onClick={() => void retryDiscounts()} className="h-7 text-xs font-bold">Retry</Button>
+                      </div>
+                    )}
+                    {hasBatchWallet && discountLoading && (
+                      <p className="text-xs text-[#64748B]">Loading agent pricing before wallet checkout…</p>
+                    )}
                     <Button type="button" disabled={isBatchSubmitting || !batchPaymentReady} onClick={async () => {
                       if (submittingRef.current || isBatchSubmitting || !batchPaymentReady) return;
                       const invalidFlight = batchPilgrims.findIndex(p => !schedule.valid(p.packageDateId));
@@ -1727,26 +1750,35 @@ export default function AgentClients() {
                     <div className="grid grid-cols-2 gap-3">
                       {(["paystack", "wallet"] as const).map(method => (
                         <button key={method} type="button" aria-pressed={form.paymentMethod === method}
-                          disabled={method === "wallet" ? walletBalance < singleTotalPrice : !paystackEnabled}
+                          disabled={method === "wallet" ? (!discountReady || walletBalance < singleTotalPrice) : !paystackEnabled}
                           onClick={() => setForm(f => ({ ...f, paymentMethod: method }))}
                           className="rounded-xl border-2 p-3 text-sm font-bold text-slate-700 aria-pressed:border-[#2D3199] aria-pressed:bg-[#EEF0FF] aria-pressed:text-[#2D3199] disabled:opacity-60">
                           {method === "wallet" ? "Wallet" : "Pay Online"}
                           <span className="mt-1 block text-xs font-normal">{method === "wallet"
-                            ? `₦${walletBalance.toLocaleString()} available`
+                            ? (discountLoading ? "Loading pricing…" : discountError ? "Pricing unavailable" : `₦${walletBalance.toLocaleString()} available`)
                             : paystackEnabled ? "Paystack" : "Unavailable"}</span>
                         </button>
                       ))}
                     </div>
                   </div>
+                  {discountError && (
+                    <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 flex items-center justify-between gap-2">
+                      <span>Could not verify agent pricing for wallet checkout.</span>
+                      <Button type="button" variant="outline" size="sm" onClick={() => void retryDiscounts()} className="h-8 text-xs font-bold">Retry</Button>
+                    </div>
+                  )}
                   {form.paymentMethod === "paystack" && (
                     <p className="text-sm text-slate-600">{paystackEnabled
                       ? "Paystack opens after registration. You can resume payment from Agent Bookings."
                       : "Online payment is unavailable. Select Wallet or try again later."}</p>
                   )}
-                  {form.paymentMethod === "wallet" && walletBalance < singleTotalPrice && (
+                  {form.paymentMethod === "wallet" && discountLoading && (
+                    <p className="text-sm text-slate-600">Loading agent pricing before wallet checkout…</p>
+                  )}
+                  {form.paymentMethod === "wallet" && discountReady && walletBalance < singleTotalPrice && (
                     <p role="alert" className="text-sm text-red-700">Insufficient wallet balance. Select Pay Online or top up your wallet.</p>
                   )}
-                  {form.paymentMethod === "wallet" && walletBalance >= singleTotalPrice && (
+                  {form.paymentMethod === "wallet" && discountReady && walletBalance >= singleTotalPrice && (
                     <div className="bg-[#EEF0FF] border border-[#2D3199]/20 rounded-xl p-4 text-sm">
                       <p className="font-bold text-[#2D3199] mb-1">🏦 Wallet Payment</p>
                       <p className="text-[#64748B]">₦{singleTotalPrice.toLocaleString()} will be automatically deducted from your wallet balance to confirm this booking.</p>

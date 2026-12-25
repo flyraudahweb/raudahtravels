@@ -12,7 +12,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { MessageSquare, Send, ChevronLeft, Plus, ChevronRight, CheckCircle2, Clock, FileQuestion } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { useUser } from "@clerk/react";
 import type { SupportTicketDetail, SupportMessage } from "@workspace/api-client-react";
 
 const CATEGORIES = [
@@ -35,7 +34,6 @@ const STATUS_CONFIG: Record<string, { label: string; cls: string }> = {
 };
 
 function TicketThread({ ticketId, onBack }: { ticketId: string; onBack: () => void }) {
-  const { user } = useUser();
   const { toast } = useToast();
   const qc = useQueryClient();
   const { data: ticket, isLoading, error, refetch } = useGetSupportTicket(ticketId, { query: { enabled: !!ticketId, queryKey: getGetSupportTicketQueryKey(ticketId) } });
@@ -88,11 +86,13 @@ function TicketThread({ ticketId, onBack }: { ticketId: string; onBack: () => vo
                   <p className="text-[#94A3B8] text-sm">No messages yet. Describe your issue below.</p>
                 </div>
               ) : messages.map(msg => {
-                const isMe = msg.senderId === user?.id;
+                const isMe = !(msg as any).isAdmin;
                 return (
                   <div key={msg.id} className={`flex ${isMe ? "justify-end" : "justify-start"}`}>
                     <div className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm ${isMe ? "bg-[#2D3199] text-white rounded-br-md" : "bg-[#F0F2FF] text-[#0F172A] rounded-bl-md"}`}>
-                      {!isMe && <p className="text-[10px] font-bold text-[#94A3B8] mb-1">Support Team</p>}
+                      <p className={`text-[10px] font-bold mb-1 ${isMe ? "text-white/70" : "text-[#94A3B8]"}`}>
+                        {isMe ? "You" : "Support Team"}
+                      </p>
                       <p>{msg.message}</p>
                       <p className={`text-xs mt-1.5 ${isMe ? "text-white/50" : "text-[#94A3B8]"}`}>
                         {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}

@@ -768,8 +768,12 @@ export default function TravelSearchPage({
                         {result.accommodation?.name}
                       </h3>
                       <p className="text-sm text-slate-500">
-                        {result.accommodation?.location?.address?.line_one} ·{" "}
-                        {result.accommodation?.location?.address?.city_name}
+                        {[
+                          result.accommodation?.location?.address?.line_one,
+                          result.accommodation?.location?.address?.city_name,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </p>
                       <p className="text-xs text-slate-500">
                         {result.check_in_date} → {result.check_out_date} ·{" "}

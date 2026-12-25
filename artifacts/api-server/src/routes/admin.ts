@@ -396,6 +396,13 @@ router.put("/admin/users/:id/role", requireAccountAdmin as any, async (req, res)
       .where(eq(profilesTable.id, targetId))
       .returning();
 
+    // Suspend active agency record when demoting an agent away from the agent role
+    if (target.role === "agent" && role !== "agent") {
+      await db.update(agentsTable)
+        .set({ status: "suspended", updatedAt: new Date() })
+        .where(and(eq(agentsTable.userId, targetId), eq(agentsTable.status, "active")));
+    }
+
     // Sync role to Clerk public_metadata
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
     if (clerkSecretKey && !target.clerkUserId.startsWith("walkin-")) {
@@ -2213,38 +2220,44 @@ router.get("/admin/activity", async (req, res) => {
     conditions.push(lte(userActivityTable.createdAt, end));
   }
 
-  const activities = await db.select({
-    activity: userActivityTable,
-    actor: {
-      id: profilesTable.id,
-      fullName: profilesTable.fullName,
-      email: profilesTable.email,
-      avatarUrl: profilesTable.avatarUrl,
-      role: profilesTable.role,
-      phone: profilesTable.phone,
-    },
-  })
-    .from(userActivityTable)
-    .leftJoin(profilesTable, eq(userActivityTable.userId, profilesTable.id))
-    .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(desc(userActivityTable.createdAt))
-    .limit(parseInt(limit))
-    .offset(parseInt(offset));
-
-  // Client-side search filter
-  let results = activities.map(r => ({ ...r.activity, user: r.actor }));
-  if (search) {
-    const s = search.toLowerCase();
-    results = results.filter(a =>
-      a.user?.fullName?.toLowerCase().includes(s) ||
-      a.user?.email?.toLowerCase().includes(s) ||
-      a.eventType.includes(s) ||
-      JSON.stringify(a.metadata || {}).toLowerCase().includes(s)
-    );
+  if (search && search.trim()) {
+    const escaped = search.trim().replace(/[%_\\]/g, "\\$&");
+    const pattern = `%${escaped}%`;
+    conditions.push(or(
+      ilike(profilesTable.fullName, pattern),
+      ilike(profilesTable.email, pattern),
+      ilike(userActivityTable.eventType, pattern),
+      sql`COALESCE(${userActivityTable.metadata}::text, '') ILIKE ${pattern}`,
+    ));
   }
 
-  const [{ count }] = await db.select({ count: sql<number>`count(*)` }).from(userActivityTable)
-    .where(conditions.length ? and(...conditions) : undefined);
+  const whereClause = conditions.length ? and(...conditions) : undefined;
+
+  const [activities, [{ count }]] = await Promise.all([
+    db.select({
+      activity: userActivityTable,
+      actor: {
+        id: profilesTable.id,
+        fullName: profilesTable.fullName,
+        email: profilesTable.email,
+        avatarUrl: profilesTable.avatarUrl,
+        role: profilesTable.role,
+        phone: profilesTable.phone,
+      },
+    })
+      .from(userActivityTable)
+      .leftJoin(profilesTable, eq(userActivityTable.userId, profilesTable.id))
+      .where(whereClause)
+      .orderBy(desc(userActivityTable.createdAt))
+      .limit(parseInt(limit))
+      .offset(parseInt(offset)),
+    db.select({ count: sql<number>`count(*)` })
+      .from(userActivityTable)
+      .leftJoin(profilesTable, eq(userActivityTable.userId, profilesTable.id))
+      .where(whereClause),
+  ]);
+
+  const results = activities.map(r => ({ ...r.activity, user: r.actor }));
 
   return res.json({
     activities: results,
@@ -2399,12 +2412,17 @@ router.get("/admin/amendments", async (req, res) => {
 });
 
 router.put("/admin/amendments/:id", async (req, res) => {
-  const { status, adminNotes, reviewedBy } = req.body;
+  const { status, adminNotes } = req.body;
+  if (!["pending", "approved", "rejected"].includes(status)) {
+    return res.status(400).json({ error: "Invalid amendment status" });
+  }
 
   const amendment = await db.query.bookingAmendmentRequestsTable.findFirst({
     where: eq(bookingAmendmentRequestsTable.id, req.params.id),
   });
   if (!amendment) return res.status(404).json({ error: "Amendment not found" });
+
+  const reviewedBy = (req as any).adminProfile?.id ?? null;
 
   const [updated] = await db.update(bookingAmendmentRequestsTable)
     .set({ status, adminNotes, reviewedBy, reviewedAt: new Date() })
@@ -2415,9 +2433,11 @@ router.put("/admin/amendments/:id", async (req, res) => {
     const changes = amendment.requestedChanges as Record<string, any>;
     const allowed = ["phone", "address", "emergencyContactName", "emergencyContactPhone",
       "emergencyContactRelationship", "specialRequests", "departureCity"];
-    const safeChanges: Record<string, any> = {};
+    const safeChanges: Record<string, string> = {};
     for (const [k, v] of Object.entries(changes)) {
-      if (allowed.includes(k)) safeChanges[k] = v;
+      if (!allowed.includes(k)) continue;
+      const nextVal = v && typeof v === "object" && "new" in v ? (v as any).new : v;
+      if (typeof nextVal === "string") safeChanges[k] = nextVal;
     }
     if (Object.keys(safeChanges).length > 0) {
       await db.update(bookingsTable)
@@ -2535,11 +2555,22 @@ router.get("/admin/visa", async (req, res) => {
   });
 });
 
+import { canChangeVisa, paidForVisa, visaApprovalSources } from "../services/visaPolicy";
+
 router.post("/admin/visa", async (req, res) => {
   const { bookingId, pilgrimName, passportNumber, providerId, notes } = req.body;
-  const [visa] = await db.insert(visaApplicationsTable).values({
-    id: randomUUID(), bookingId, pilgrimName, passportNumber, providerId, notes, status: "pending",
-  }).returning();
+  if (typeof bookingId !== "string") return res.status(400).json({ error: "Booking required." });
+  const visa = await db.transaction(async tx => {
+    const [booking] = await tx.select().from(bookingsTable).where(eq(bookingsTable.id, bookingId)).for("update");
+    if (!booking || booking.isArchived || !["pending", "confirmed"].includes(booking.status)) return;
+    if (await tx.query.visaApplicationsTable.findFirst({ where: eq(visaApplicationsTable.bookingId, bookingId) })) return;
+    const [created] = await tx.insert(visaApplicationsTable).values({
+      id: randomUUID(), bookingId, pilgrimName, passportNumber, providerId, notes,
+      status: paidForVisa(booking) ? "pending" : "awaiting_payment",
+    }).returning();
+    return created;
+  });
+  if (!visa) return res.status(409).json({ error: "Booking unavailable or visa application already exists." });
   return res.status(201).json(visa);
 });
 
@@ -2549,27 +2580,40 @@ router.post("/admin/visa/bulk-approve", async (req, res) => {
       ids.some(id => typeof id !== "string" || !id.trim()))
     return res.status(400).json({ error: "Select valid visa applications." });
   const uniqueIds = [...new Set<string>(ids)];
-  const approved = await db.update(visaApplicationsTable)
-    .set({ status: "approved", processedAt: new Date(), updatedAt: new Date(),
-      processedBy: (req as any).adminProfile.id })
-    .where(and(
-      inArray(visaApplicationsTable.id, uniqueIds),
-      inArray(visaApplicationsTable.status, ["pending", "submitted", "processing"]),
-      inArray(visaApplicationsTable.bookingId, db.select({ id: bookingsTable.id })
-        .from(bookingsTable).where(and(eq(bookingsTable.isArchived, false),
-          inArray(bookingsTable.status, ["pending", "confirmed"])))),
-    )).returning({ id: visaApplicationsTable.id });
+  const actor = (req as any).adminProfile;
+  const approved = await db.transaction(async tx => {
+    const candidates = await tx.select({
+      id: bookingsTable.id, status: bookingsTable.status, isArchived: bookingsTable.isArchived,
+      totalPrice: bookingsTable.totalPrice, amountPaid: bookingsTable.amountPaid,
+    }).from(bookingsTable).where(inArray(bookingsTable.id,
+      tx.select({ id: visaApplicationsTable.bookingId }).from(visaApplicationsTable)
+        .where(inArray(visaApplicationsTable.id, uniqueIds))))
+      .orderBy(bookingsTable.id).for("update");
+    const eligible = candidates.filter(paidForVisa).map(row => row.id);
+    if (!eligible.length) return [];
+    const rows = await tx.update(visaApplicationsTable)
+      .set({ status: "approved", processedAt: new Date(), updatedAt: new Date(), processedBy: actor.id })
+      .where(and(inArray(visaApplicationsTable.id, uniqueIds),
+        inArray(visaApplicationsTable.status, visaApprovalSources),
+        inArray(visaApplicationsTable.bookingId, eligible)))
+      .returning({ id: visaApplicationsTable.id, bookingId: visaApplicationsTable.bookingId });
+    if (rows.length) await tx.insert(userActivityTable).values(rows.map(row => ({
+      id: randomUUID(), userId: actor.id, bookingId: row.bookingId, eventType: "visa_status_changed",
+      metadata: { newStatus: "approved", visaId: row.id, bulk: true },
+    })));
+    return rows;
+  });
   return res.json({ success: true, count: approved.length, skipped: uniqueIds.length - approved.length });
 });
 
 router.put("/admin/visa/:id", async (req, res) => {
-  const { status, visaNumber, visaExpiry, rejectionReason, notes, processedBy, visaDocumentUrl, ticketDocumentUrl } = req.body;
+  const { status, visaNumber, visaExpiry, rejectionReason, notes, visaDocumentUrl, ticketDocumentUrl } = req.body;
   const version = req.body.updatedAt;
   if (typeof version !== "string" || !Number.isFinite(Date.parse(version)))
     return res.status(400).json({ error: "Refresh the application before saving." });
   const previous = await db.query.visaApplicationsTable.findFirst({
     where: eq(visaApplicationsTable.id, req.params.id),
-    columns: { visaDocumentUrl: true, ticketDocumentUrl: true, status: true },
+    columns: { bookingId: true, visaDocumentUrl: true, ticketDocumentUrl: true, status: true },
   });
   if (!previous) return res.status(404).json({ error: "Not found" });
   const actor = (req as any).adminProfile;
@@ -2587,16 +2631,28 @@ router.put("/admin/visa/:id", async (req, res) => {
   if (notes             !== undefined) u.notes             = nullable(notes);
   if (visaDocumentUrl   !== undefined) u.visaDocumentUrl   = nullable(visaDocumentUrl);
   if (ticketDocumentUrl !== undefined) u.ticketDocumentUrl = nullable(ticketDocumentUrl);
-  if (processedBy !== undefined) { u.processedBy = processedBy; u.processedAt = new Date(); }
-  if (status === "submitted") u.submittedAt = new Date();
-  if (status === "approved" && !u.processedAt) u.processedAt = new Date();
-
-  // DB defaults may include microseconds. The dashboard receives millisecond precision.
-  u.updatedAt = new Date(Math.max(Date.now(), Date.parse(version) + 1));
-  const [visa] = await db.update(visaApplicationsTable).set(u)
-    .where(and(eq(visaApplicationsTable.id, req.params.id),
-      sql`date_trunc('milliseconds', ${visaApplicationsTable.updatedAt}) = ${new Date(version).toISOString().slice(0, -1)}::timestamp`
-    )).returning();
+  if (status !== undefined && typeof status !== "string") return res.status(400).json({ error: "Invalid visa status." });
+  if (status && status !== previous.status) {
+    u.processedBy = actor.id;
+    u.processedAt = new Date();
+    if (status === "submitted") u.submittedAt = new Date();
+  }
+  const visa = await db.transaction(async tx => {
+    const [booking] = await tx.select().from(bookingsTable).where(eq(bookingsTable.id, previous.bookingId)).for("update");
+    if (!booking || !canChangeVisa(booking, previous.status, status ?? previous.status)) return null;
+    u.updatedAt = sql`greatest(clock_timestamp() at time zone 'UTC', ${visaApplicationsTable.updatedAt} + interval '1 millisecond')`;
+    const [saved] = await tx.update(visaApplicationsTable).set(u)
+      .where(and(eq(visaApplicationsTable.id, req.params.id), eq(visaApplicationsTable.status, previous.status),
+        sql`date_trunc('milliseconds', ${visaApplicationsTable.updatedAt}) = ${new Date(version).toISOString().slice(0, -1)}::timestamp`
+      )).returning();
+    if (saved) await tx.insert(userActivityTable).values({
+      id: randomUUID(), userId: actor.id, bookingId: booking.id,
+      eventType: saved.status === previous.status ? "visa_updated" : "visa_status_changed",
+      metadata: { actorName: actor.fullName, actorRole: actor.role, newStatus: saved.status, visaId: saved.id },
+    });
+    return saved;
+  });
+  if (visa === null) return res.status(409).json({ error: "Check payment, booking eligibility and the current visa status before changing this application." });
   if (!visa) return res.status(409).json({ error: "Another staff member changed this application. Reopen it to review their changes before saving." });
 
   // Notify the pilgrim when visa status changes to a terminal/notable state
@@ -2615,9 +2671,6 @@ router.put("/admin/visa/:id", async (req, res) => {
       }
     } catch (_) { /* non-blocking */ }
   }
-
-  // Activity log
-  try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); if (_c && u.status) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "visa_status_changed", metadata: { actorName: _c.fullName, actorRole: _c.role, newStatus: u.status, visaId: req.params.id } }); } } catch (_) { /* non-blocking */ }
 
   return res.json(visa);
 });
@@ -2766,6 +2819,8 @@ router.post("/admin/book-pilgrim", async (req, res) => {
   if (registrationId !== undefined && (typeof registrationId !== "string" ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(registrationId)))
     return res.status(400).json({ error: "Invalid registration reference." });
+  if (customCommission != null && !await hasStaffGrant(actor, "commission_approve"))
+    return res.status(403).json({ error: "Commission approval permission required." });
   if (requestWalletApproval === true && (!agentId || markVerified || Number(amountPaid ?? 0) !== 0 ||
       !await hasStaffGrant(actor, "payments")))
     return res.status(403).json({ error: "Choose an agent and request approval for an unpaid registration with payment access." });
@@ -2801,7 +2856,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
       meningitisVaccineDate, fathersName, mothersName,
       mahramName, mahramRelationship, mahramPassport,
       pilgrimType, parentBookingId, batchId,
-      customCommission, registrationId, requestWalletApproval: requestWalletApproval === true,
+      customCommission, commissionReason: req.body.commissionReason, registrationId, requestWalletApproval: requestWalletApproval === true,
       registeredByStaffId: actor.id,
     });
     booking = result.booking;

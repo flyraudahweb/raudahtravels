@@ -23,7 +23,7 @@ type FollowupCase = {
   outcome: "reached" | "no_answer" | "resolved" | null; note: string | null;
 };
 const outcomes = { reached: "Customer reached", no_answer: "No answer", resolved: "Resolved" };
-const suppliers = { nuitee: "Nuitee", duffel: "Duffel", bilalsadasub: "Bilalsadasub" };
+const suppliers = { nuitee: "Nuitee", duffel: "Duffel", bilalsadasub: "Bilalsadasub", travelport: "Travelport" };
 
 export default function AdminOtaFollowups() {
   const { user } = useUser();

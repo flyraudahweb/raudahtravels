@@ -1,7 +1,8 @@
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
+import { ownsPrivateDocument } from "../lib/privateDocuments";
 import { Router } from "express";
 import { db } from "@workspace/db";
-import { bookingsTable, documentsTable, profilesTable } from "@workspace/db";
+import { agentsTable, bookingsTable, documentsTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
 import { eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -11,6 +12,21 @@ import { ehajjDocumentPath, openEhajjDocument } from "../services/ehajjDocuments
 const router = Router();
 
 const getProfileByClerkId = activeBookingProfile;
+
+const CUSTOMER_UPLOADABLE_DOCUMENT_TYPES = [
+  "passport",
+  "vaccine_certificate",
+  "payment_receipt",
+] as const;
+
+const SAFE_PRIVATE_FILE_URL_REGEX = /^\/api\/files\/(documents|passports|receipts)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,179}$/;
+
+const createDocumentSchema = z.object({
+  bookingId: z.string().trim().min(1).max(128).optional(),
+  type: z.enum(CUSTOMER_UPLOADABLE_DOCUMENT_TYPES),
+  url: z.string().trim().min(1).max(2048).regex(SAFE_PRIVATE_FILE_URL_REGEX, "Invalid document URL"),
+  fileName: z.string().trim().min(1).max(255).optional(),
+});
 
 router.get("/documents", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
@@ -36,9 +52,35 @@ router.post("/documents", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const { bookingId, type, url, fileName } = req.body;
+  const parsed = createDocumentSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid document submission", details: parsed.error.issues });
+  }
+  const { bookingId, type, url, fileName } = parsed.data;
+
+  const folderMatch = SAFE_PRIVATE_FILE_URL_REGEX.exec(url);
+  if (!folderMatch || !(await ownsPrivateDocument(url, folderMatch[1], profile.id))) {
+    return res.status(400).json({ error: "Upload the document using your own private file upload." });
+  }
+
+  if (bookingId) {
+    const booking = await db.query.bookingsTable.findFirst({
+      where: eq(bookingsTable.id, bookingId),
+    });
+    if (!booking) return res.status(404).json({ error: "Booking not found" });
+
+    let allowed = booking.userId === profile.id || (await hasStaffGrant(profile, "passports", "bookings"));
+    if (!allowed && booking.agentId && profile.role === "agent") {
+      const agent = await db.query.agentsTable.findFirst({
+        where: and(eq(agentsTable.id, booking.agentId), eq(agentsTable.userId, profile.id), eq(agentsTable.status, "active")),
+      });
+      allowed = !!agent;
+    }
+    if (!allowed) return res.status(403).json({ error: "Forbidden" });
+  }
+
   const [doc] = await db.insert(documentsTable).values({
-    id: randomUUID(), userId: profile.id, bookingId, type, url, status: "pending", fileName,
+    id: randomUUID(), userId: profile.id, bookingId: bookingId ?? null, type, url, status: "pending", fileName,
   }).returning();
 
   return res.status(201).json(doc);

@@ -1,10 +1,21 @@
 import LoadError from "./LoadError";
 import { useState, useMemo } from "react";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
-import { Link } from "wouter";
-import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight, BedDouble, Car, TrainFront, Sparkles } from "lucide-react";
+import { Link, useRoute, useLocation } from "wouter";
+import { BookOpen, CalendarDays, Users, Plus, CreditCard, Search, CheckCircle2, Clock, XCircle, Award, ChevronRight, BedDouble, Car, TrainFront, Sparkles, Plane, ShieldCheck, Pencil, FileText } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { parseBookingSpecialRequests, type SpecialRequestAddonSnapshot } from "@/lib/specialRequests";
+
+function formatDepartureDate(booking: any): string {
+  const raw = booking?.packageDate?.outbound || booking?.package?.departureDate;
+  if (!raw) return "TBC";
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  }
+  return String(raw);
+}
 
 function getSpecialAddonVisual(addon: SpecialRequestAddonSnapshot) {
   const cat = addon.category || (addon.id === "two_person_room" ? "accommodation" : ["vip_transport", "speed_train"].includes(addon.id) ? "transport" : "other");
@@ -55,10 +66,23 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function DashboardBookings() {
   const { data, isLoading, isError, isPaused, refetch } = useListBookings({}, { query: { queryKey: getListBookingsQueryKey({}) } });
+  const [isDetailRoute, detailParams] = useRoute("/dashboard/bookings/:id");
+  const [, navigate] = useLocation();
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
 
   const allBookings = Array.isArray(data?.bookings) ? data.bookings : [];
+  const activeDetailId = selectedBookingId ?? (isDetailRoute ? detailParams?.id ?? null : null);
+  const selectedBooking = useMemo(
+    () => allBookings.find(b => b.id === activeDetailId) ?? null,
+    [allBookings, activeDetailId]
+  );
+
+  const closeDetail = () => {
+    setSelectedBookingId(null);
+    if (isDetailRoute) navigate("/dashboard/bookings");
+  };
 
   const bookings = useMemo(() => {
     let list = allBookings;
@@ -188,9 +212,7 @@ export default function DashboardBookings() {
                       <div className="flex flex-wrap gap-4 text-xs text-[#64748B]">
                         <div className="flex items-center gap-1.5">
                           <CalendarDays className="w-3.5 h-3.5" />
-                          {booking.package?.departureDate
-                            ? new Date(booking.package.departureDate).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
-                            : "TBC"}
+                          {formatDepartureDate(booking)}
                         </div>
                         <div className="flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5" />
@@ -292,11 +314,13 @@ export default function DashboardBookings() {
                 )}
                 {(booking.status === "confirmed" || booking.status === "completed") && (
                   <div className="px-5 pb-4 flex justify-end">
-                    <Link href={`/dashboard/bookings/${booking.id}`}>
-                      <button className="flex items-center gap-1 text-[#2D3199] text-xs font-bold hover:underline">
-                        View Details <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBookingId(booking.id)}
+                      className="flex items-center gap-1 text-[#2D3199] text-xs font-bold hover:underline"
+                    >
+                      View Details <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
               </div>
@@ -304,6 +328,178 @@ export default function DashboardBookings() {
           })}
         </div>
       )}
+
+      {/* Booking Details Dialog */}
+      <Dialog open={!!activeDetailId} onOpenChange={(open) => { if (!open) closeDetail(); }}>
+        <DialogContent className="sm:max-w-lg rounded-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="font-black text-[#0F172A] flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-[#2D3199]" /> Booking Details
+            </DialogTitle>
+          </DialogHeader>
+          {isLoading ? (
+            <div className="space-y-3 py-4">
+              <Skeleton className="h-16 w-full rounded-xl" />
+              <Skeleton className="h-24 w-full rounded-xl" />
+            </div>
+          ) : !selectedBooking ? (
+            <div className="py-8 text-center space-y-2">
+              <p className="font-bold text-[#0F172A]">Booking not found</p>
+              <p className="text-xs text-[#64748B]">This booking could not be located in your account.</p>
+            </div>
+          ) : (() => {
+            const b: any = selectedBooking;
+            const balance = Math.max(0, b.totalPrice - b.amountPaid);
+            const pct = b.totalPrice > 0 ? Math.min(100, Math.round((b.amountPaid / b.totalPrice) * 100)) : 0;
+            const addons = parseBookingSpecialRequests(b.specialRequestAddons);
+            const addonsTotal = addons.length > 0 ? getBookingSpecialRequestTotal(b, addons) : 0;
+            const pilgrimCount = Math.max(1, b.pilgrimCount || 1);
+            return (
+              <div className="space-y-4 mt-2">
+                <div className="bg-[#F8FAFF] border border-[#DCE3F0] rounded-xl p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="font-black text-[#0F172A] text-base">{b.package?.name || "Pilgrimage Package"}</h3>
+                      {b.reference && <p className="text-xs font-mono text-[#64748B] mt-0.5">Ref: {b.reference}</p>}
+                    </div>
+                    <StatusBadge status={b.status} />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 mt-4 text-xs">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Departure</p>
+                      <p className="font-semibold text-[#0F172A] mt-0.5">{formatDepartureDate(b)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Pilgrims</p>
+                      <p className="font-semibold text-[#0F172A] mt-0.5">{pilgrimCount} pilgrim{pilgrimCount !== 1 ? "s" : ""}</p>
+                    </div>
+                    {b.fullName && (
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Lead Pilgrim</p>
+                        <p className="font-semibold text-[#0F172A] mt-0.5">{b.fullName}</p>
+                      </div>
+                    )}
+                    {b.passportNumber && (
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Passport No.</p>
+                        <p className="font-mono font-semibold text-[#0F172A] mt-0.5">{b.passportNumber}</p>
+                      </div>
+                    )}
+                    {b.departureCity && (
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Departure City</p>
+                        <p className="font-semibold text-[#0F172A] mt-0.5">{b.departureCity}</p>
+                      </div>
+                    )}
+                    {b.roomPreference && (
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Room Preference</p>
+                        <p className="font-semibold text-[#0F172A] capitalize mt-0.5">{b.roomPreference}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {b.packageDate && (
+                  <div className="rounded-xl border border-[#DCE3F0] p-4 space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] flex items-center gap-1.5">
+                      <Plane className="w-3.5 h-3.5 text-[#2D3199]" /> Flight Schedule
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {b.packageDate.outbound && (
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8] font-semibold">Outbound</p>
+                          <p className="font-bold text-[#0F172A]">{b.packageDate.outbound}</p>
+                          {b.packageDate.outboundRoute && <p className="text-[#64748B]">{b.packageDate.outboundRoute}</p>}
+                        </div>
+                      )}
+                      {b.packageDate.returnDate && (
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8] font-semibold">Return</p>
+                          <p className="font-bold text-[#0F172A]">{b.packageDate.returnDate}</p>
+                          {b.packageDate.returnRoute && <p className="text-[#64748B]">{b.packageDate.returnRoute}</p>}
+                        </div>
+                      )}
+                    </div>
+                    {b.packageDate.airline && (
+                      <p className="text-xs text-[#64748B]">Airline: <span className="font-semibold text-[#0F172A]">{b.packageDate.airline}</span></p>
+                    )}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-[#DCE3F0] p-4 space-y-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Payment Summary</p>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#64748B]">Total Price</span>
+                    <span className="font-black text-[#0F172A]">₦{b.totalPrice.toLocaleString()}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#64748B]">Amount Paid</span>
+                    <span className="font-bold text-emerald-600">₦{b.amountPaid.toLocaleString()}</span>
+                  </div>
+                  {balance > 0 && (
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[#64748B]">Balance Due</span>
+                      <span className="font-bold text-[#FF3B00]">₦{balance.toLocaleString()}</span>
+                    </div>
+                  )}
+                  <div className="h-1.5 bg-[#F1F5F9] rounded-full overflow-hidden">
+                    <div className="h-full bg-gradient-to-r from-[#2D3199] to-[#4C56B8] rounded-full" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+
+                {addons.length > 0 && (
+                  <div className="rounded-xl bg-[#F8FAFF] border border-[#DCE3F0] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Special Request Add-ons</span>
+                      <span className="text-xs font-black text-[#2D3199]">+₦{addonsTotal.toLocaleString()}</span>
+                    </div>
+                    {addons.map((addon, idx) => (
+                      <div key={`${addon.id}-${idx}`} className="flex justify-between text-xs">
+                        <span className="text-[#334155] font-semibold">{addon.name}</span>
+                        <span className="font-bold text-[#0F172A]">+₦{(addon.price * pilgrimCount).toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(b.notes || b.specialRequests) && (
+                  <div className="rounded-xl border border-[#DCE3F0] p-3.5 text-xs">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">Notes / Requests</p>
+                    <p className="text-[#475569]">{b.specialRequests || b.notes}</p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {balance > 0 && (b.status === "pending" || b.status === "confirmed") && (
+                    <Link href={`/dashboard/bookings/${b.id}/pay`} onClick={closeDetail} className="flex-1">
+                      <button type="button" className="w-full flex items-center justify-center gap-1.5 bg-[#FF3B00] hover:bg-[#D63200] text-white py-2.5 px-3 rounded-xl font-bold text-xs transition-colors">
+                        <CreditCard className="w-3.5 h-3.5" /> Pay Balance
+                      </button>
+                    </Link>
+                  )}
+                  <Link href="/dashboard/visa" onClick={closeDetail}>
+                    <button type="button" className="flex items-center gap-1.5 bg-[#EEF0FF] hover:bg-[#DCE2FF] text-[#2D3199] py-2.5 px-3 rounded-xl font-bold text-xs transition-colors">
+                      <ShieldCheck className="w-3.5 h-3.5" /> Visa &amp; Tickets
+                    </button>
+                  </Link>
+                  <Link href="/dashboard/amendments" onClick={closeDetail}>
+                    <button type="button" className="flex items-center gap-1.5 border border-[#DCE3F0] hover:border-[#2D3199]/40 text-[#475569] py-2.5 px-3 rounded-xl font-bold text-xs transition-colors">
+                      <Pencil className="w-3.5 h-3.5" /> Request Change
+                    </button>
+                  </Link>
+                  {b.ticketDocumentUrl && (
+                    <a href={b.ticketDocumentUrl} target="_blank" rel="noreferrer"
+                      className="flex items-center gap-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 py-2.5 px-3 rounded-xl font-bold text-xs transition-colors">
+                      <FileText className="w-3.5 h-3.5" /> Flight Ticket
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

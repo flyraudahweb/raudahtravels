@@ -119,6 +119,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
       category: pkg.category,
       price: Number(pkg.price),
       imageUrl: pkg.imageUrl,
+      departureDate: pkg.departureDate,
     } : null,
     packageDate: packageDate ? {
       id: packageDate.id,
@@ -539,20 +540,34 @@ router.put("/bookings/:id/archive", async (req, res) => {
 
   const { archiveReason } = req.body;
 
-  const booking = await db.transaction(async (tx) => {
-    const [current] = await tx.update(bookingsTable)
-      .set({ isArchived: true, archiveReason: archiveReason || null, updatedAt: new Date() })
-      .where(eq(bookingsTable.id, req.params.id)).returning();
-    if (!current) return;
-    await tx.update(paymentsTable)
-      .set({ isArchived: true, archivedWithBooking: true, archiveReason: archiveReason || "Archived with booking" })
-      .where(and(eq(paymentsTable.bookingId, current.id), eq(paymentsTable.isArchived, false)));
-    return current;
-  });
+  try {
+    const booking = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(bookingsTable)
+        .where(eq(bookingsTable.id, req.params.id)).for("update");
+      if (!existing) return;
+      if (existing.parentBookingId) {
+        throw new PackageBookingError("Archive the main booking to archive linked travellers", 400);
+      }
+      const dependants = await tx.select().from(bookingsTable)
+        .where(packageDependants(existing)).for("update");
+      const allIds = [existing.id, ...dependants.map((d) => d.id)];
+      const now = new Date();
+      await tx.update(bookingsTable)
+        .set({ isArchived: true, archiveReason: archiveReason || null, updatedAt: now })
+        .where(inArray(bookingsTable.id, allIds));
+      await tx.update(paymentsTable)
+        .set({ isArchived: true, archivedWithBooking: true, archiveReason: archiveReason || "Archived with booking" })
+        .where(and(inArray(paymentsTable.bookingId, allIds), eq(paymentsTable.isArchived, false)));
+      return { ...existing, isArchived: true, archiveReason: archiveReason || null, updatedAt: now };
+    });
 
-  if (!booking) return res.status(404).json({ error: "Booking not found" });
+    if (!booking) return res.status(404).json({ error: "Booking not found" });
 
-  return res.json(toBookingResponse(booking));
+    return res.json(toBookingResponse(booking));
+  } catch (error) {
+    if (error instanceof PackageBookingError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
 });
 
 router.put("/bookings/:id/restore", async (req, res) => {
@@ -563,29 +578,48 @@ router.put("/bookings/:id/restore", async (req, res) => {
   const isAdmin = (await hasStaffGrant(actorProfile, "bookings"));
   if (!isAdmin) return res.status(403).json({ error: "Admin access required" });
 
-  const booking = await db.transaction(async (tx) => {
-    // Package settlement serializes on this booking row, including late payments on archived bookings.
-    const [current] = await tx.update(bookingsTable)
-      .set({ isArchived: false, archiveReason: null, updatedAt: new Date() })
-      .where(eq(bookingsTable.id, req.params.id)).returning();
-    if (!current) return;
-    await tx.update(paymentsTable)
-      .set({ isArchived: false, archivedWithBooking: false, archiveReason: null })
-      .where(and(eq(paymentsTable.bookingId, current.id), eq(paymentsTable.archivedWithBooking, true)));
-    const paid = sql`COALESCE((SELECT SUM(amount) FROM payments WHERE booking_id = ${current.id} AND status = 'verified' AND is_archived = false), 0)`;
-    const [updated] = await tx.update(bookingsTable).set({
-      amountPaid: paid,
-      status: sql`CASE WHEN ${bookingsTable.status} = 'pending' AND ${paid} >= ${bookingsTable.totalPrice}
-        THEN 'confirmed' ELSE ${bookingsTable.status} END`,
-    }).where(eq(bookingsTable.id, current.id)).returning();
-    if (updated && current.status === "pending" && updated.status === "confirmed")
-      await confirmPaidGroup(tx, updated);
-    return updated;
-  });
+  try {
+    const booking = await db.transaction(async (tx) => {
+      // Package settlement serializes on this booking row, including late payments on archived bookings.
+      const [existing] = await tx.select().from(bookingsTable)
+        .where(eq(bookingsTable.id, req.params.id)).for("update");
+      if (!existing) return;
+      if (existing.parentBookingId) {
+        throw new PackageBookingError("Restore the main booking to restore linked travellers", 400);
+      }
+      const dependants = await tx.select().from(bookingsTable)
+        .where(packageDependants(existing)).for("update");
+      const allIds = [existing.id, ...dependants.map((d) => d.id)];
+      const now = new Date();
+      await tx.update(bookingsTable)
+        .set({ isArchived: false, archiveReason: null, updatedAt: now })
+        .where(inArray(bookingsTable.id, allIds));
+      await tx.update(paymentsTable)
+        .set({ isArchived: false, archivedWithBooking: false, archiveReason: null })
+        .where(and(inArray(paymentsTable.bookingId, allIds), eq(paymentsTable.archivedWithBooking, true)));
+      const paid = sql`COALESCE((SELECT SUM(amount) FROM payments WHERE booking_id = ${existing.id} AND status = 'verified' AND is_archived = false), 0)`;
+      const canAutoConfirm = !existing.parentBookingId && Number(existing.totalPrice) > 0;
+      const [updated] = await tx.update(bookingsTable).set({
+        amountPaid: paid,
+        ...(canAutoConfirm
+          ? {
+              status: sql`CASE WHEN ${bookingsTable.status} = 'pending' AND ${paid} >= ${bookingsTable.totalPrice}
+                THEN 'confirmed' ELSE ${bookingsTable.status} END`,
+            }
+          : {}),
+      }).where(eq(bookingsTable.id, existing.id)).returning();
+      if (updated && canAutoConfirm && existing.status === "pending" && updated.status === "confirmed")
+        await confirmPaidGroup(tx, updated);
+      return updated;
+    });
 
-  if (!booking) return res.status(404).json({ error: "Booking not found" });
+    if (!booking) return res.status(404).json({ error: "Booking not found" });
 
-  return res.json(toBookingResponse(booking));
+    return res.json(toBookingResponse(booking));
+  } catch (error) {
+    if (error instanceof PackageBookingError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
 });
 
 export default router;

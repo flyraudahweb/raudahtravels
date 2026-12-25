@@ -29,6 +29,36 @@ const router = Router();
 
 const getProfileByClerkId = activeBookingProfile;
 
+function parsePagination(
+  rawLimit: string | undefined,
+  rawOffset: string | undefined,
+  defaultLimit: number,
+) {
+  const parsedLimit = Number.parseInt(rawLimit ?? "", 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 200)
+    : Math.min(defaultLimit, 200);
+  const parsedOffset = Number.parseInt(rawOffset ?? "", 10);
+  const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+  return { limit, offset };
+}
+
+const updateAgentProfileSchema = z
+  .object({
+    businessName: z.string().trim().min(1, "businessName cannot be empty").max(200).optional(),
+    contactPerson: z.string().trim().min(1, "contactPerson cannot be empty").max(200).optional(),
+    email: z.string().trim().email("Invalid email address").max(255).optional(),
+    phone: z.string().trim().min(1, "phone cannot be empty").max(50).optional(),
+  })
+  .refine(
+    (data) =>
+      data.businessName !== undefined ||
+      data.contactPerson !== undefined ||
+      data.email !== undefined ||
+      data.phone !== undefined,
+    { message: "At least one profile field is required" },
+  );
+
 function toAgentResponse(a: typeof agentsTable.$inferSelect) {
   return {
     id: a.id,
@@ -149,16 +179,23 @@ router.get("/agents/profile", async (req, res) => {
 });
 
 router.put("/agents/profile", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
+  const activeAgent = await ensureActiveAgent(req, res);
+  if (!activeAgent) return;
 
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
+  const parsed = updateAgentProfileSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid profile payload" });
+  }
 
-  const { businessName, contactPerson, email, phone } = req.body;
+  const updates: Record<string, unknown> = { updatedAt: new Date() };
+  if (parsed.data.businessName !== undefined) updates.businessName = parsed.data.businessName;
+  if (parsed.data.contactPerson !== undefined) updates.contactPerson = parsed.data.contactPerson;
+  if (parsed.data.email !== undefined) updates.email = parsed.data.email;
+  if (parsed.data.phone !== undefined) updates.phone = parsed.data.phone;
+
   const [agent] = await db.update(agentsTable)
-    .set({ businessName, contactPerson, email, phone, updatedAt: new Date() })
-    .where(eq(agentsTable.userId, profile.id))
+    .set(updates)
+    .where(eq(agentsTable.id, activeAgent.id))
     .returning();
   if (!agent) return res.status(404).json({ error: "Agent profile not found" });
   return res.json(toAgentResponse(agent));
@@ -187,12 +224,8 @@ router.get("/agents/wallet", async (req, res) => {
 // ── Agent package discounts (what admin has set for this agent) ───────────────
 
 router.get("/agents/package-discounts", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
+  const agent = await ensureActiveAgent(req, res);
+  if (!agent) return;
 
   const discounts = await db.query.agentPackageDiscountsTable.findMany({
     where: eq(agentPackageDiscountsTable.agentId, agent.id),
@@ -215,14 +248,15 @@ router.get("/agents", async (req, res) => {
   const isAdmin = (await hasStaffGrant(callerProfile, "agents"));
   if (!isAdmin) return res.status(403).json({ error: "Admin access required" });
 
-  const { status, limit = "500", offset = "0" } = req.query as Record<string, string>;
+  const { status, limit, offset } = req.query as Record<string, string>;
+  const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
   const conditions = [];
   if (status) conditions.push(eq(agentsTable.status, status as any));
 
   const agents = await db.query.agentsTable.findMany({
     where: conditions.length ? and(...conditions) : undefined,
-    limit: parseInt(limit),
-    offset: parseInt(offset),
+    limit: safeLimit,
+    offset: safeOffset,
   });
 
   const wallets = await db.query.agentWalletsTable.findMany();
@@ -254,6 +288,16 @@ router.post("/agents/apply", async (req, res) => {
 
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
+  if (profile.role !== "user") {
+    return res.status(403).json({ error: "Only customer accounts can apply to become an agent" });
+  }
+
+  const existingAgent = await db.query.agentsTable.findFirst({
+    where: eq(agentsTable.userId, profile.id),
+  });
+  if (existingAgent) {
+    return res.status(409).json({ error: "An agent application or account already exists for this user" });
+  }
 
   const { businessName, contactPerson, email, phone } = req.body;
   const [agent] = await db.insert(agentsTable).values({
@@ -299,49 +343,44 @@ router.put("/agents/:id/approve", async (req, res) => {
 // ── Commissions ───────────────────────────────────────────────────────────────
 
 router.get("/agents/commissions", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
+  const agent = await ensureActiveAgent(req, res);
+  if (!agent) return;
 
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
-
-  const agent = await db.query.agentsTable.findFirst({
-    where: eq(agentsTable.userId, profile.id),
-  });
-  if (!agent) return res.status(404).json({ error: "Agent profile not found" });
-
-  const { status, limit = "20" } = req.query as Record<string, string>;
+  const { status, limit } = req.query as Record<string, string>;
+  const { limit: safeLimit } = parsePagination(limit, undefined, 20);
   const conditions = [eq(commissionsTable.agentId, agent.id)];
   if (status) conditions.push(eq(commissionsTable.status, status as any));
 
-  const commissions = await db.query.commissionsTable.findMany({
-    where: and(...conditions),
-    limit: parseInt(limit),
-  });
-
-  const totalEarned = commissions.reduce((sum, c) => sum + Number(c.amount), 0);
-  const pendingAmount = commissions
-    .filter((c) => c.status === "pending")
-    .reduce((sum, c) => sum + Number(c.amount), 0);
+  const [commissions, [totals]] = await Promise.all([
+    db.query.commissionsTable.findMany({
+      where: and(...conditions),
+      orderBy: [desc(commissionsTable.createdAt)],
+      limit: safeLimit,
+    }),
+    db
+      .select({
+        totalEarned: sql<string>`COALESCE(SUM(${commissionsTable.amount}::numeric), 0)`,
+        pendingAmount: sql<string>`COALESCE(SUM(CASE WHEN ${commissionsTable.status} = 'pending' THEN ${commissionsTable.amount}::numeric ELSE 0 END), 0)`,
+      })
+      .from(commissionsTable)
+      .where(eq(commissionsTable.agentId, agent.id)),
+  ]);
 
   return res.json({
     commissions: commissions.map((c) => ({ ...c, amount: Number(c.amount), booking: null })),
-    totalEarned,
-    pendingAmount,
+    totalEarned: Number(totals?.totalEarned ?? 0),
+    pendingAmount: Number(totals?.pendingAmount ?? 0),
   });
 });
 
 // ── Agent — Client list (all bookings by this agent) ─────────────────────────
 
 router.get("/agent/clients", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
+  const agent = await ensureActiveAgent(req, res);
+  if (!agent) return;
 
-  const { search = "", packageId = "", status = "", limit = "200", offset = "0" } = req.query as Record<string, string>;
+  const { search = "", packageId = "", status = "", limit, offset } = req.query as Record<string, string>;
+  const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
   const conditions: ReturnType<typeof eq>[] = [eq(bookingsTable.agentId, agent.id)];
   if (status && status !== "all") conditions.push(eq(bookingsTable.status, status as any));
   if (packageId && packageId !== "all") conditions.push(eq(bookingsTable.packageId, packageId));
@@ -368,8 +407,8 @@ router.get("/agent/clients", async (req, res) => {
   const bookings = await db.select().from(bookingsTable)
     .where(where)
     .orderBy(desc(bookingsTable.createdAt))
-    .limit(parseInt(limit))
-    .offset(parseInt(offset));
+    .limit(safeLimit)
+    .offset(safeOffset);
 
   const bookingIds = bookings.map(b => b.id);
   const packageIds = [...new Set(bookings.map(b => b.packageId).filter(Boolean))] as string[];
@@ -516,10 +555,38 @@ router.post("/agent/register-client", async (req, res) => {
   const walkinUuid = randomUUID();
   const resolvedFullName = [civility, firstName, lastName].filter(Boolean).join(" ");
 
+  const NON_WALLET_PAYMENT_METHODS = ["bank_transfer", "cash", "ussd", "online", "paystack"];
+  if (
+    paymentMethod !== undefined &&
+    paymentMethod !== null &&
+    paymentMethod !== "" &&
+    paymentMethod !== "wallet" &&
+    (typeof paymentMethod !== "string" || !NON_WALLET_PAYMENT_METHODS.includes(paymentMethod))
+  ) {
+    return res.status(400).json({
+      error: `Invalid payment method. Must be wallet or one of: ${NON_WALLET_PAYMENT_METHODS.join(", ")}`,
+    });
+  }
+  if (
+    paymentMethod !== "wallet" &&
+    typeof paymentReference === "string" &&
+    /^WALLET-/i.test(paymentReference.trim())
+  ) {
+    return res.status(400).json({ error: "That reference is reserved for wallet payments" });
+  }
+
   // SECURITY: Validate amountPaid early (actual clamping happens inside transaction after discount is resolved)
-  const rawPaid = amountPaid != null ? Number(amountPaid) : 0;
-  if (!Number.isFinite(rawPaid) || rawPaid < 0) {
-    return res.status(400).json({ error: "amountPaid must be a non-negative number" });
+  const hasAmountPaid = amountPaid != null && String(amountPaid).trim() !== "";
+  const rawPaid = hasAmountPaid ? Number(amountPaid) : 0;
+  if (
+    !Number.isFinite(rawPaid) ||
+    rawPaid < 0 ||
+    rawPaid > 999_999_999_999.99 ||
+    (hasAmountPaid && !/^\d+(\.\d{1,2})?$/.test(String(amountPaid).trim()))
+  ) {
+    return res.status(400).json({
+      error: "amountPaid must be a finite non-negative amount up to 999,999,999,999.99 with at most 2 decimal places",
+    });
   }
 
   const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v) as string | undefined;
@@ -977,30 +1044,41 @@ router.post("/agent/register-client", async (req, res) => {
 // ── Agent — Client Visas ──────────────────────────────────────────────────────
 
 router.get("/agent/visas", async (req, res) => {
-  const { userId: clerkUserId } = getAuth(req);
-  if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
-  const profile = await getProfileByClerkId(clerkUserId);
-  if (!profile) return res.status(404).json({ error: "Profile not found" });
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
+  const agent = await ensureActiveAgent(req, res);
+  if (!agent) return;
 
-  const rows = await db
-    .select({
-      visa: visaApplicationsTable,
-      bookingRef: bookingsTable.reference,
-      fullName: bookingsTable.fullName,
-      packageName: packagesTable.name,
-    })
-    .from(visaApplicationsTable)
-    .innerJoin(bookingsTable, and(
-      eq(visaApplicationsTable.bookingId, bookingsTable.id),
-      eq(bookingsTable.agentId, agent.id),
-    ))
-    .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
-    .orderBy(desc(visaApplicationsTable.createdAt));
+  const { limit, offset } = req.query as Record<string, string>;
+  const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
+
+  const [rows, [totalRow]] = await Promise.all([
+    db
+      .select({
+        visa: visaApplicationsTable,
+        bookingRef: bookingsTable.reference,
+        fullName: bookingsTable.fullName,
+        packageName: packagesTable.name,
+      })
+      .from(visaApplicationsTable)
+      .innerJoin(bookingsTable, and(
+        eq(visaApplicationsTable.bookingId, bookingsTable.id),
+        eq(bookingsTable.agentId, agent.id),
+      ))
+      .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
+      .orderBy(desc(visaApplicationsTable.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(visaApplicationsTable)
+      .innerJoin(bookingsTable, and(
+        eq(visaApplicationsTable.bookingId, bookingsTable.id),
+        eq(bookingsTable.agentId, agent.id),
+      )),
+  ]);
 
   return res.json({
     visas: rows.map(r => ({ ...r.visa, bookingRef: r.bookingRef, fullName: r.fullName, packageName: r.packageName })),
+    total: Number(totalRow?.count ?? 0),
   });
 });
 

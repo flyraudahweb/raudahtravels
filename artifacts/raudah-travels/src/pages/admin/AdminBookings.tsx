@@ -236,8 +236,8 @@ export default function AdminBookings() {
         }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({ message: "Failed to record payment" }));
-        throw new Error(err.message || "Failed to record payment");
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || err.message || "Failed to record payment");
       }
       toast({ title: "Payment recorded successfully" });
       qc.invalidateQueries({ queryKey: getListBookingsQueryKey({ limit: 500 }) });

@@ -1208,12 +1208,15 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                 {childEntries.length > 0 && (
                   <>
                     <div className="border-t border-border pt-1 mt-1" />
-                    {childEntries.map((c, i) => (
-                      <div key={c.id} className="flex justify-between text-xs">
-                        <span className="text-muted-foreground">{c.type === "infant" ? "👶 Infant" : "🧒 Child"}: {c.firstName || `#${i+1}`} {c.lastName}</span>
-                        <span>₦{getChildPrice(c.type).toLocaleString()}</span>
-                      </div>
-                    ))}
+                    {childEntries.map((c, i) => {
+                      const actualType = childCategory(c.dateOfBirth) ?? c.type;
+                      return (
+                        <div key={c.id} className="flex justify-between text-xs">
+                          <span className="text-muted-foreground">{actualType === "infant" ? "👶 Infant" : "🧒 Child"}: {c.firstName || `#${i+1}`} {c.lastName}</span>
+                          <span>₦{getChildPrice(actualType).toLocaleString()}</span>
+                        </div>
+                      );
+                    })}
                   </>
                 )}
                 <div className="flex justify-between font-bold border-t border-border pt-2 mt-1">

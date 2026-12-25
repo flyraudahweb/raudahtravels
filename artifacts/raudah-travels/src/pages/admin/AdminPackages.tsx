@@ -76,7 +76,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
       returnDate: form.returnDate, maxCapacity: Number(form.maxCapacity),
       starRating: Number(form.starRating),
       inclusions: form.inclusions.split("\n").map(s => s.trim()).filter(Boolean),
-      isActive: true,
+      isActive: initial ? initial.isActive : true,
       countdownEnabled: form.countdownEnabled,
       countdownExpiry: form.countdownEnabled && form.countdownExpiry ? form.countdownExpiry : null,
       countdownAction: form.countdownAction,
@@ -88,7 +88,13 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
       })(),
     };
     const opts = {
-      onSuccess: () => { toast({ title: initial ? "Package updated" : "Package created" }); qc.invalidateQueries({ queryKey: getListPackagesQueryKey() }); setPricingOverrides({}); onClose(); },
+      onSuccess: () => {
+        toast({ title: initial ? "Package updated" : "Package created" });
+        qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+        if (!initial) setForm(emptyForm);
+        setPricingOverrides({});
+        onClose();
+      },
       onError: () => toast({ title: "Error saving package", variant: "destructive" as const }),
     };
     if (initial) updatePackage.mutate({ id: initial.id, data }, opts);
@@ -273,7 +279,8 @@ type PilgrimRow = {
 async function fetchAllPilgrims(packageId: string, filterKey: FilterKey): Promise<PilgrimRow[]> {
   const params = new URLSearchParams({ exportAll: "true" });
   if (filterKey !== "total") params.set("filter", filterKey);
-  const r = await fetch(`/api/admin/packages/${packageId}/pilgrims?${params}`);
+  const r = await fetch(`/api/admin/packages/${packageId}/pilgrims?${params}`, { credentials: "include" });
+  if (!r.ok) throw new Error("Failed to fetch pilgrims");
   const data = await r.json();
   return data.pilgrims ?? [];
 }
@@ -495,7 +502,8 @@ function PilgrimFilterView({
     queryFn: async () => {
       const params = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
       if (filterParam) params.set("filter", filterParam);
-      const r = await fetch(`/api/admin/packages/${packageId}/pilgrims?${params}`);
+      const r = await fetch(`/api/admin/packages/${packageId}/pilgrims?${params}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to fetch pilgrims");
       return r.json();
     },
   });
@@ -628,7 +636,8 @@ function PackageStatsDialog({ pkg, onClose }: { pkg: TravelPackage; onClose: () 
   const { data: stats, isLoading } = useQuery<PackageStats>({
     queryKey: ["pkg-stats", pkg.id],
     queryFn: async () => {
-      const r = await fetch(`/api/admin/packages/${pkg.id}/stats`);
+      const r = await fetch(`/api/admin/packages/${pkg.id}/stats`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to fetch package stats");
       return r.json();
     },
   });
@@ -813,7 +822,7 @@ export default function AdminPackages() {
         </div>
       </div>
 
-      <PackageFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      {createOpen && <PackageFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />}
       <GlobalPackageDatesDialog open={datesOpen} onClose={() => setDatesOpen(false)} />
       {editing && <PackageFormDialog open={!!editing} onClose={() => setEditing(null)} initial={editing} />}
       {statsFor && <PackageStatsDialog pkg={statsFor} onClose={() => setStatsFor(null)} />}

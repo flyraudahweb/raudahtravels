@@ -393,7 +393,7 @@ export default function TravelCheckout({
                       <h2 className="mb-2 text-lg font-bold">
                         {kind === "flight"
                           ? "Traveller"
-                          : nuitee
+                          : nuitee || tpHotel
                             ? "Lead guest for room"
                             : "Guest"}{" "}
                         {i + 1}{" "}
@@ -635,7 +635,7 @@ export default function TravelCheckout({
                     <p className="my-3 text-sm">
                       {offer.check_in_date} → {offer.check_out_date} ·{" "}
                       {offer.rooms} room(s)
-                      {!nuitee && ` · ${offer.guests?.length} guest(s)`}
+                      {!(nuitee || tpHotel) && ` · ${offer.guests?.length} guest(s)`}
                     </p>
                     <p className="mb-4 text-xs text-slate-500">
                       Check-in after{" "}
@@ -674,8 +674,9 @@ export default function TravelCheckout({
                     <dd>{money(data.pricing.totalKobo)}</dd>
                   </div>
                 </dl>
-                {(domestic || nuitee || nFlight ? offer.mode : config?.mode) ===
-                  "test" && (
+                {(domestic || nuitee || nFlight || tpFlight || tpHotel
+                  ? offer.mode
+                  : config?.mode) === "test" && (
                   <p className="mt-4 rounded-lg bg-amber-100 p-3 text-xs text-amber-900">
                     Sandbox booking · test payments only
                   </p>

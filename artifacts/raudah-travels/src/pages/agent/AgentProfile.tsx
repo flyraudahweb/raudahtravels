@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useGetAgentProfile, getGetAgentProfileQueryKey, useUpdateAgentProfile, useApplyAsAgent } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -22,19 +22,35 @@ export default function AgentProfile() {
   const updateAgent = useUpdateAgentProfile();
   const applyAsAgent = useApplyAsAgent();
 
-  const [form, setForm] = useState({ businessName: "", bio: "" });
+  const [draft, setDraft] = useState<Partial<{ businessName: string; contactPerson: string; email: string; phone: string }>>({});
   const [applyForm, setApplyForm] = useState({ businessName: "", bio: "" });
 
-  useEffect(() => {
-    if (agent) setForm({ businessName: agent.businessName || "", bio: agent.bio || "" });
-  }, [agent]);
+  const form = {
+    businessName: draft.businessName ?? agent?.businessName ?? "",
+    contactPerson: draft.contactPerson ?? agent?.contactPerson ?? "",
+    email: draft.email ?? agent?.email ?? "",
+    phone: draft.phone ?? agent?.phone ?? "",
+  };
 
   const handleUpdate = (e: React.FormEvent) => {
     e.preventDefault();
+    const businessName = form.businessName.trim();
+    if (!businessName) {
+      toast({ title: "Agency name is required", variant: "destructive" });
+      return;
+    }
     updateAgent.mutate(
-      { data: form },
+      {
+        data: {
+          businessName,
+          contactPerson: form.contactPerson.trim() || undefined,
+          email: form.email.trim() || undefined,
+          phone: form.phone.trim() || undefined,
+        },
+      },
       {
         onSuccess: () => {
+          setDraft({});
           toast({ title: "Profile updated successfully" });
           qc.invalidateQueries({ queryKey: getGetAgentProfileQueryKey() });
         },
@@ -184,23 +200,49 @@ export default function AgentProfile() {
             <Input
               id="editBusinessName"
               value={form.businessName}
-              onChange={(e) => setForm(f => ({ ...f, businessName: e.target.value }))}
+              onChange={(e) => setDraft(d => ({ ...d, businessName: e.target.value }))}
+              required
               data-testid="input-profile-company"
               className="rounded-xl border-[#E2E8F0] focus:border-[#2D3199] focus:ring-[#2D3199]/20 h-11"
               placeholder="Your agency name"
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="editBio" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Agency Bio</Label>
-            <Textarea
-              id="editBio"
-              value={form.bio}
-              onChange={(e) => setForm(f => ({ ...f, bio: e.target.value }))}
-              rows={5}
-              data-testid="input-profile-bio"
-              className="rounded-xl border-[#E2E8F0] focus:border-[#2D3199] focus:ring-[#2D3199]/20 resize-none"
-              placeholder="Tell pilgrims about your agency…"
+            <Label htmlFor="editContactPerson" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Contact Person</Label>
+            <Input
+              id="editContactPerson"
+              value={form.contactPerson}
+              onChange={(e) => setDraft(d => ({ ...d, contactPerson: e.target.value }))}
+              data-testid="input-profile-contact"
+              className="rounded-xl border-[#E2E8F0] focus:border-[#2D3199] focus:ring-[#2D3199]/20 h-11"
+              placeholder="Primary contact full name"
             />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="editEmail" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Agency Email</Label>
+              <Input
+                id="editEmail"
+                type="email"
+                value={form.email}
+                onChange={(e) => setDraft(d => ({ ...d, email: e.target.value }))}
+                data-testid="input-profile-email"
+                className="rounded-xl border-[#E2E8F0] focus:border-[#2D3199] focus:ring-[#2D3199]/20 h-11"
+                placeholder="agency@example.com"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="editPhone" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Phone Number</Label>
+              <Input
+                id="editPhone"
+                type="tel"
+                value={form.phone}
+                onChange={(e) => setDraft(d => ({ ...d, phone: e.target.value }))}
+                data-testid="input-profile-phone"
+                className="rounded-xl border-[#E2E8F0] focus:border-[#2D3199] focus:ring-[#2D3199]/20 h-11"
+                placeholder="+234 800 000 0000"
+              />
+            </div>
           </div>
           <Button
             type="submit"

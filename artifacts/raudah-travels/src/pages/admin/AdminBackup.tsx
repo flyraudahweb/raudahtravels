@@ -569,14 +569,15 @@ function ImportSection() {
 
 /* ── History Section ────────────────────────────────────────────────────────── */
 
-function HistorySection() {
+function HistorySection({ enabled = true }: { enabled?: boolean }) {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["backup-history"],
     queryFn: fetchHistory,
+    enabled,
     refetchInterval: 30_000,
   });
 
@@ -614,6 +615,18 @@ function HistorySection() {
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="w-6 h-6 text-[#2D3199] animate-spin" />
+          </div>
+        ) : isError ? (
+          <div className="flex flex-col items-center justify-center py-12 gap-2 text-center px-6">
+            <AlertTriangle className="w-8 h-8 text-red-500" />
+            <p className="text-sm font-semibold text-red-700">Could not load backup history</p>
+            <p className="text-xs text-[#64748B]">Make sure you are signed in as a super-admin account and try again.</p>
+            <button
+              onClick={() => refetch()}
+              className="text-xs font-bold text-[#2D3199] hover:underline flex items-center gap-1 mt-1"
+            >
+              <RefreshCw className="w-3 h-3" /> Try again
+            </button>
           </div>
         ) : history.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -729,14 +742,34 @@ function HistorySection() {
 /* ── Main Page ─────────────────────────────────────────────────────────────── */
 
 export default function AdminBackup() {
-  const { data: profile } = useGetProfile();
-  const canRestore = profile?.role === "super_admin";
+  const { data: profile, isLoading: profileLoading } = useGetProfile();
+  const isSuperAdmin = profile?.role === "super_admin";
+  const canRestore = isSuperAdmin;
   const { data: tableData, isLoading: tablesLoading, isError: tablesError, refetch: refetchTables } = useQuery({
     queryKey: ["backup-tables"],
     queryFn: fetchTableDefs,
+    enabled: isSuperAdmin,
     staleTime: Infinity,
     retry: 2,
   });
+
+  if (profileLoading) {
+    return (
+      <div className="flex items-center justify-center h-64 bg-white rounded-2xl border border-[#DCE3F0]">
+        <Loader2 className="w-6 h-6 text-[#2D3199] animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="flex flex-col items-center justify-center h-64 bg-white rounded-2xl border border-red-200 gap-3 px-6 text-center">
+        <Shield className="w-8 h-8 text-red-500" />
+        <p className="text-base font-bold text-[#0F172A]">Super Admin Access Required</p>
+        <p className="text-sm text-[#64748B]">Database backup and restore operations are restricted to super-admin accounts.</p>
+      </div>
+    );
+  }
 
   const tables = tableData?.tables || [];
 
@@ -799,7 +832,7 @@ export default function AdminBackup() {
         {canRestore && <ImportSection />}
       </div>
 
-      <HistorySection />
+      <HistorySection enabled={isSuperAdmin} />
     </div>
   );
 }

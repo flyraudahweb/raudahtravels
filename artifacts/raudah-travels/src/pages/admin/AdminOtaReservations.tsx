@@ -13,7 +13,7 @@ import { FlightItineraryDownload } from "@/components/ota/FlightItineraryDownloa
 const card = "space-y-4 rounded-2xl border border-slate-200 bg-white p-5";
 const outline = "inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:border-indigo-500 disabled:opacity-50";
 const statuses = { payment_pending: "Awaiting payment", processing: "Awaiting supplier", requires_review: "Needs review", confirmed: "Confirmed", cancelled: "Cancelled", refunded: "Refunded" };
-const suppliers = { nuitee: "Nuitee", duffel: "Duffel", bilalsadasub: "Bilalsadasub" };
+const suppliers = { nuitee: "Nuitee", duffel: "Duffel", bilalsadasub: "Bilalsadasub", travelport: "Travelport" };
 const tasks = { confirmation: "Paid awaiting confirmation", tickets: "Flights awaiting ticket", vouchers: "Hotels missing confirmation", changes: "Supplier updates", service: "Customer service requests", finance: "Finance exceptions" };
 const stages = { proposed: "Proposal prepared", approved: "Customer approval recorded", supplier_submitted: "Submitted to supplier" };
 const documentStatus = { voucher: "Voucher ready", pdf: "Ticket PDF ready", issued: "Ticket issuance reported" };

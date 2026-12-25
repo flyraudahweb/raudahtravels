@@ -12,14 +12,16 @@ export function searchKeyScope(
   if (
     (method === "GET" &&
       (path === "/places" ||
-        /^\/flights\/offers\/off_[A-Za-z0-9]+$/.test(path))) ||
+        /^\/flights\/offers\/(?:off_|nfa_|tp_|bilal_)[A-Za-z0-9._-]+$/.test(
+          path,
+        ))) ||
     (method === "POST" && path === "/flights/search")
   )
     return "flights:read";
   if (
     method === "POST" &&
     (path === "/hotels/search" ||
-      /^\/hotels\/rates\/srr_[A-Za-z0-9]+$/.test(path))
+      /^\/hotels\/rates\/(?:srr_|nst_|tps_)[A-Za-z0-9_-]+$/.test(path))
   )
     return "hotels:read";
   return undefined;

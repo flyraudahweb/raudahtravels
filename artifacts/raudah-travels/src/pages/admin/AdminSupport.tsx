@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import {
   useListSupportTickets, getListSupportTicketsQueryKey,
   useGetSupportTicket, getGetSupportTicketQueryKey,
@@ -79,7 +79,7 @@ function TicketView({ ticketId, onBack }: { ticketId: string; onBack: () => void
     updateTicket.mutate({ id: ticketId, data: { status: "resolved" } }, {
       onSuccess: () => {
         toast({ title: "Ticket resolved" });
-        qc.invalidateQueries({ queryKey: getListSupportTicketsQueryKey({}) });
+        qc.invalidateQueries({ queryKey: ["/api/support/tickets"] });
         onBack();
       },
       onError: () => toast({ title: "Could not resolve ticket", variant: "destructive" }),
@@ -212,12 +212,20 @@ export default function AdminSupport() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const qc = useQueryClient();
 
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    };
+  }, []);
+
   // Debounce search
   const handleSearch = useCallback((val: string) => {
     setSearch(val);
     setPage(0);
-    const t = setTimeout(() => setDebouncedSearch(val), 350);
-    return () => clearTimeout(t);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => setDebouncedSearch(val), 350);
   }, []);
 
   const params: Record<string, string> = { limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) };
@@ -250,10 +258,10 @@ export default function AdminSupport() {
             {total > 0 ? `${total.toLocaleString()} ticket${total !== 1 ? "s" : ""} total` : "Respond to pilgrim support requests"}
           </p>
         </div>
-        {statusFilter === "open" && tickets.length > 0 && (
+        {statusFilter === "open" && total > 0 && (
           <div className="flex items-center gap-2 px-4 py-2 bg-[#FF3B00]/10 border border-[#FF3B00]/20 rounded-2xl">
             <div className="w-2 h-2 rounded-full bg-[#FF3B00] animate-pulse" />
-            <span className="text-sm font-bold text-[#FF3B00]">{tickets.length} open</span>
+            <span className="text-sm font-bold text-[#FF3B00]">{total} open</span>
           </div>
         )}
       </div>

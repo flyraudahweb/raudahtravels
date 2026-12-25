@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useGetProfile } from "@workspace/api-client-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,6 +48,8 @@ type RoleDialog = UserProfile | null;
 export default function AdminUsers() {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const { data: profile } = useGetProfile();
+  const canMutateUsers = profile?.role === "admin" || profile?.role === "super_admin";
 
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -76,12 +79,14 @@ export default function AdminUsers() {
   const queryKey = ["admin-users", roleFilter, statusFilter, search, page];
   const { data, isLoading } = useQuery<{ users: UserProfile[]; total: number; totalPages: number }>({
     queryKey,
-    queryFn: () => {
+    queryFn: async () => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) });
       if (roleFilter !== "all") params.set("role", roleFilter);
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (search.trim()) params.set("search", search.trim());
-      return fetch(`/api/admin/users?${params}`, { credentials: "include" }).then(r => r.json());
+      const r = await fetch(`/api/admin/users?${params}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load users");
+      return r.json();
     },
     staleTime: 15000,
   });
@@ -94,6 +99,7 @@ export default function AdminUsers() {
   const handleStatusChange = (userId: string, newStatus: string) => {
     fetch(`/api/admin/users/${userId}/status`, {
       method: "PUT",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ accountStatus: newStatus }),
     }).then(async r => {
@@ -107,7 +113,7 @@ export default function AdminUsers() {
 
   const handleDeleteUser = async (userId: string) => {
     try {
-      const r = await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
+      const r = await fetch(`/api/admin/users/${userId}`, { method: "DELETE", credentials: "include" });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Failed to delete user");
       qc.invalidateQueries({ queryKey: ["admin-users"] });
@@ -122,7 +128,7 @@ export default function AdminUsers() {
     if (!roleDialog) return;
     try {
       const payload: any = { role: selectedRole };
-      if (selectedRole === "agent") {
+      if (selectedRole === "agent" && roleDialog.role !== "agent") {
         if (!agentBusinessName) throw new Error("Business Name is required for agents.");
         payload.businessName = agentBusinessName;
         payload.contactPerson = agentContactPerson;
@@ -132,6 +138,7 @@ export default function AdminUsers() {
       
       const r = await fetch(`/api/admin/users/${roleDialog.id}/role`, {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -277,7 +284,7 @@ export default function AdminUsers() {
                       </td>
                       <td className="px-4 py-3">
                         {(u.role === "user" || u.role === "agent") && <DocumentLibraryRecordButton scope={{ customerId: u.id }} />}
-                        {u.role !== "super_admin" && (
+                        {canMutateUsers && u.role !== "super_admin" && (
                           <div className="flex items-center gap-1.5">
                             {u.accountStatus === "active" ? (
                               <>
@@ -337,18 +344,18 @@ export default function AdminUsers() {
                   <div className="flex items-center justify-between">
                     <span className={`text-[10px] px-2 py-0.5 rounded-full font-black border ${rcfg.pill}`}>{rcfg.label}</span>
                     {(u.role === "user" || u.role === "agent") && <DocumentLibraryRecordButton scope={{ customerId: u.id }} />}
-                    {u.role !== "super_admin" && u.accountStatus === "active" ? (
+                    {canMutateUsers && u.role !== "super_admin" && u.accountStatus === "active" ? (
                       <div className="flex gap-1.5">
                         <button onClick={() => setConfirmDialog({ user: u, newStatus: "suspended" })}
                           className="px-2 py-1 text-[10px] font-bold bg-amber-50 text-amber-600 rounded-lg">Suspend</button>
                         <button onClick={() => setConfirmDialog({ user: u, newStatus: "blocked" })}
                           className="px-2 py-1 text-[10px] font-bold bg-red-50 text-red-600 rounded-lg">Block</button>
                       </div>
-                    ) : u.role !== "super_admin" ? (
+                    ) : canMutateUsers && u.role !== "super_admin" ? (
                       <button onClick={() => handleStatusChange(u.id, "active")}
                         className="px-2.5 py-1 text-[10px] font-bold bg-emerald-50 text-emerald-600 rounded-lg">Activate</button>
                     ) : null}
-                    {u.role !== "super_admin" && (
+                    {canMutateUsers && u.role !== "super_admin" && (
                       <div className="flex gap-1 ml-2 pl-2 border-l border-[#E2E8F0]">
                         <button onClick={() => openRoleDialog(u)} className="p-1 text-[#64748B] hover:text-[#2D3199]">
                           <Shield className="w-3.5 h-3.5" />

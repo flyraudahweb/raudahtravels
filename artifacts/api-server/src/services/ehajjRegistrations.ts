@@ -221,6 +221,49 @@ export async function submitRegistration(
   version: string,
   actorId: string,
 ) {
+  const [initialRow] = await db
+    .select()
+    .from(registrations)
+    .where(eq(registrations.id, id))
+    .limit(1);
+  if (!initialRow) throw new EhajjError(404, "Registration not found.");
+  if (initialRow.version !== version)
+    throw new EhajjError(
+      409,
+      "The registration changed. Review its latest details before sending.",
+    );
+  if (initialRow.state !== "prepared") return registrationView(initialRow);
+
+  const initialConnection = await db.query.ehajjConnectionsTable.findFirst({
+    where: eq(ehajjConnectionsTable.id, "primary"),
+  });
+  if (
+    !initialConnection ||
+    initialConnection.agencyScope !== initialRow.agencyScope
+  )
+    throw new EhajjError(
+      409,
+      "This registration belongs to a different EHajj connection.",
+    );
+  const preClient = ehajjClient(initialConnection);
+  const preInput = openRequest(initialRow);
+  if (preInput.paymentMethod === 3) {
+    const [banks, accounts] = await Promise.all([
+      preClient.banks(),
+      preClient.bankAccounts(),
+    ]);
+    if (
+      !banks.some((bank) => bank.id === preInput.sourceBankId) ||
+      !accounts.some(
+        (account) => account.id === preInput.destinationAccountId,
+      )
+    )
+      throw new EhajjError(
+        409,
+        "The selected bank or account is unavailable.",
+      );
+  }
+
   const prepared = await db.transaction(async (tx) => {
     const [row] = await tx
       .select()
@@ -259,22 +302,6 @@ export async function submitRegistration(
   if ("existing" in prepared) return registrationView(prepared.existing!);
   let result: unknown;
   try {
-    if (prepared.input.paymentMethod === 3) {
-      const [banks, accounts] = await Promise.all([
-        prepared.client.banks(),
-        prepared.client.bankAccounts(),
-      ]);
-      if (
-        !banks.some((bank) => bank.id === prepared.input.sourceBankId) ||
-        !accounts.some(
-          (account) => account.id === prepared.input.destinationAccountId,
-        )
-      )
-        throw new EhajjError(
-          409,
-          "The selected bank or account is unavailable.",
-        );
-    }
     result = await prepared.client.registerPilgrim(
       providerFields(prepared.input),
     );

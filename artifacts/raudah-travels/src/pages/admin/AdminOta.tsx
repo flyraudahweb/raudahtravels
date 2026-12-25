@@ -844,18 +844,28 @@ export default function AdminOta() {
                   );
                 }}
               >
-                {selected.supplier !== "nuitee" &&
+                {((selected.supplier !== "nuitee" &&
                   selected.supplier !== "bilalsadasub" &&
-                  selected.supplier !== "travelport" && (
-                    <input
-                      aria-label="Verified Api Provider order or booking ID"
-                      value={providerId}
-                      onChange={(e) => setProviderId(e.target.value)}
-                      placeholder="ord_… or bok_…"
-                      required
-                      className={`${travelInput} flex-1`}
-                    />
-                  )}
+                  selected.supplier !== "travelport") ||
+                  (selected.supplier === "travelport" &&
+                    !selected.providerBookingId)) && (
+                  <input
+                    aria-label={
+                      selected.supplier === "travelport"
+                        ? "Verified Travelport reservation locator"
+                        : "Verified Api Provider order or booking ID"
+                    }
+                    value={providerId}
+                    onChange={(e) => setProviderId(e.target.value)}
+                    placeholder={
+                      selected.supplier === "travelport"
+                        ? "PNR or reservation locator…"
+                        : "ord_… or bok_…"
+                    }
+                    required
+                    className={`${travelInput} flex-1`}
+                  />
+                )}
                 <button
                   disabled={busy || !selected.paidAt}
                   className={travelButton}

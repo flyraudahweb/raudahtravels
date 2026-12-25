@@ -9,6 +9,15 @@ import { Button } from "@/components/ui/button";
 
 interface WalletTx { id: string; type: string; amount: number; description?: string; createdAt: string; }
 
+function escapeReceipt(text: string) {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function printWalletReceipt(tx: WalletTx, agentBalance: number) {
   const isCredit = ["topup", "commission"].includes(tx.type);
   const typeLabel = tx.type === "topup" ? "Wallet Top-Up" : tx.type === "commission" ? "Commission Credit" : tx.type === "debit" ? "Debit" : tx.type === "booking_payment" ? "Booking Payment" : "Payment";
@@ -36,12 +45,12 @@ function printWalletReceipt(tx: WalletTx, agentBalance: number) {
 <div style="text-align:center;margin-bottom:12px;">
   <div style="display:inline-block;padding:6px 16px;border-radius:999px;font-size:11px;font-weight:900;text-transform:uppercase;background:${isCredit ? "#D1FAE5" : "#FEE2E2"};color:${isCredit ? "#065F46" : "#991B1B"};">${isCredit ? "CREDIT" : "DEBIT"}</div>
 </div>
-<div class="amount">${isCredit ? "+" : "−"}₦${Math.abs(tx.amount).toLocaleString()}</div>
-<div class="row"><span class="label">Transaction Type</span><span class="val">${typeLabel}</span></div>
-<div class="row"><span class="label">Date &amp; Time</span><span class="val">${date}</span></div>
-${tx.description ? `<div class="row"><span class="label">Description</span><span class="val">${tx.description}</span></div>` : ""}
-<div class="row"><span class="label">Reference</span><span class="val">${tx.id.slice(0, 12).toUpperCase()}</span></div>
-<div class="row"><span class="label">Wallet Balance After</span><span class="val">₦${agentBalance.toLocaleString()}</span></div>
+<div class="amount">${isCredit ? "+" : "−"}₦${escapeReceipt(Math.abs(tx.amount).toLocaleString())}</div>
+<div class="row"><span class="label">Transaction Type</span><span class="val">${escapeReceipt(typeLabel)}</span></div>
+<div class="row"><span class="label">Date &amp; Time</span><span class="val">${escapeReceipt(date)}</span></div>
+${tx.description ? `<div class="row"><span class="label">Description</span><span class="val">${escapeReceipt(tx.description)}</span></div>` : ""}
+<div class="row"><span class="label">Reference</span><span class="val">${escapeReceipt(tx.id.slice(0, 12).toUpperCase())}</span></div>
+<div class="row"><span class="label">Wallet Balance After</span><span class="val">₦${escapeReceipt(agentBalance.toLocaleString())}</span></div>
 <div class="footer">Raudah Travels &amp; Tours · Official Hajj &amp; Umrah Operator<br>This is a computer-generated receipt.</div>
 <script>window.onload=()=>{window.print();}<\/script>
 </body></html>`);

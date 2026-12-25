@@ -9,7 +9,7 @@ const QUICK_LINKS = [
   { href: "/packages?type=hajj", label: "Hajj 2026" },
   { href: "/packages?type=umrah", label: "Umrah Packages" },
   { href: "/about", label: "About Raudah" },
-  { href: "/agent", label: "Become an Agent" },
+  { href: "/become-agent", label: "Become an Agent" },
   { href: "/dashboard", label: "Pilgrim Portal" },
 ];
 
@@ -184,7 +184,7 @@ export function Footer() {
               Packages
             </h3>
             <ul className="space-y-2.5">
-              {QUICK_LINKS.filter(link => location !== "/" || link.href !== "/agent").map((link) => (
+              {QUICK_LINKS.filter(link => location !== "/" || link.href !== "/become-agent").map((link) => (
                 <li key={link.href}>
                   <Link href={link.href}
                     className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">

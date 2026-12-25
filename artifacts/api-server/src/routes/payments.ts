@@ -89,6 +89,20 @@ router.use((req, res, next) => {
 
 const getProfileByClerkId = activeBookingProfile;
 
+function parsePagination(
+  rawLimit: string | undefined,
+  rawOffset: string | undefined,
+  defaultLimit: number,
+) {
+  const parsedLimit = Number.parseInt(rawLimit ?? "", 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 200)
+    : Math.min(defaultLimit, 200);
+  const parsedOffset = Number.parseInt(rawOffset ?? "", 10);
+  const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+  return { limit, offset };
+}
+
 function toPaymentResponse(p: typeof paymentsTable.$inferSelect) {
   return {
     id: p.id,
@@ -245,9 +259,10 @@ router.get("/payments", async (req, res) => {
     bookingId,
     status,
     archived,
-    limit = "50",
-    offset = "0",
+    limit,
+    offset,
   } = req.query as Record<string, string>;
+  const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 50);
   const isAdmin = (await hasStaffGrant(profile, "payments"));
 
   const conditions: any[] = [];
@@ -282,8 +297,8 @@ router.get("/payments", async (req, res) => {
     .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
     .where(where)
     .orderBy(desc(paymentsTable.createdAt))
-    .limit(parseInt(limit))
-    .offset(parseInt(offset));
+    .limit(safeLimit)
+    .offset(safeOffset);
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)` })
@@ -351,12 +366,19 @@ router.post("/payments", async (req, res) => {
     });
   }
 
+  if (typeof reference === "string" && /^WALLET-/i.test(reference.trim())) {
+    return res
+      .status(400)
+      .json({ error: "That reference is reserved for wallet payments" });
+  }
+
   // Validate amount is a positive number
   const parsedAmount = parseFloat(String(amount));
   if (
     !Number.isFinite(parsedAmount) ||
     parsedAmount <= 0 ||
-    !/^\d+(\.\d{1,2})?$/.test(String(amount))
+    parsedAmount > 999_999_999_999.99 ||
+    !/^\d+(\.\d{1,2})?$/.test(String(amount).trim())
   ) {
     return res.status(400).json({ error: "Amount must be a positive number" });
   }
@@ -370,11 +392,17 @@ router.post("/payments", async (req, res) => {
   if (!isCallerAdmin && booking.userId !== profile.id)
     return res.status(403).json({ error: "Forbidden" });
 
-  // Amount must not exceed the outstanding balance (prevents overpayment attacks)
-  const outstandingBalance =
-    Number(booking.totalPrice) - Number(booking.amountPaid);
-  if (parsedAmount > outstandingBalance + 0.01) {
-    // 0.01 tolerance for float rounding
+  if (!canPayPackage(booking)) {
+    return res
+      .status(409)
+      .json({ error: "This booking can no longer accept payment." });
+  }
+
+  // Amount must not exceed the outstanding balance (integer kobo comparison prevents float drift)
+  const amountKobo = Math.round(parsedAmount * 100);
+  const balanceKobo = packageBalanceKobo(booking);
+  if (amountKobo > balanceKobo) {
+    const outstandingBalance = Math.max(0, balanceKobo) / 100;
     return res.status(400).json({
       error: `Amount ₦${parsedAmount.toLocaleString()} exceeds the outstanding balance of ₦${outstandingBalance.toLocaleString()}`,
     });
@@ -385,7 +413,7 @@ router.post("/payments", async (req, res) => {
     .values({
       id: randomUUID(),
       bookingId,
-      userId: profile.id,
+      userId: booking.userId ?? profile.id,
       amount: String(parsedAmount),
       method,
       status: "pending",
@@ -410,9 +438,10 @@ router.get("/payments/outstanding", async (req, res) => {
 
   const {
     search,
-    limit = "50",
-    offset = "0",
+    limit,
+    offset,
   } = req.query as Record<string, string>;
+  const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 50);
 
   const conditions: any[] = [
     sql`${bookingsTable.amountPaid}::numeric < ${bookingsTable.totalPrice}::numeric`,
@@ -453,8 +482,8 @@ router.get("/payments/outstanding", async (req, res) => {
     .orderBy(
       sql`(${bookingsTable.totalPrice}::numeric - ${bookingsTable.amountPaid}::numeric) DESC`,
     )
-    .limit(parseInt(limit))
-    .offset(parseInt(offset));
+    .limit(safeLimit)
+    .offset(safeOffset);
 
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)` })
@@ -694,7 +723,7 @@ router.put("/payments/:id/reinstate", async (req, res) => {
   let payment: typeof paymentsTable.$inferSelect | undefined;
 
   await db.transaction(async (tx) => {
-    // Only allow reinstating rejected payments
+    // Only allow reinstating non-archived rejected manual payments
     const [p] = await tx
       .update(paymentsTable)
       .set({
@@ -705,6 +734,8 @@ router.put("/payments/:id/reinstate", async (req, res) => {
         and(
           eq(paymentsTable.id, req.params.id),
           eq(paymentsTable.status, "rejected"),
+          eq(paymentsTable.isArchived, false),
+          inArray(paymentsTable.method, ["bank_transfer", "cash", "ussd"]),
         ),
       )
       .returning();
@@ -1170,18 +1201,20 @@ async function settleOnlinePayment(
     await confirmPaidGroup(tx, booking);
     await enqueueChannelPaymentReceipt({ booking, payment }, tx);
     if (
-      payment.userId &&
-      (booking.status === "cancelled" ||
+      (payment.userId || booking.userId) &&
+      (current.checkoutRetiredAt || booking.status === "cancelled" ||
         booking.isArchived ||
         payment.isArchived ||
         Number(booking.amountPaid) > Number(booking.totalPrice))
     ) {
       await tx.insert(userActivityTable).values({
         id: randomUUID(),
-        userId: payment.userId,
+        userId: (payment.userId || booking.userId)!,
         bookingId: booking.id,
         eventType: "payment_reconciliation_required",
         metadata: {
+          superseded: Boolean(current.checkoutRetiredAt),
+          excess: Math.max(0, Number(booking.amountPaid) - Number(booking.totalPrice)),
           reference: payment.reference,
           bookingStatus: booking.status,
           amountPaid: booking.amountPaid,
@@ -1223,11 +1256,29 @@ router.post("/payments/paystack/verify", async (req, res) => {
     const payment = await registeredOnlinePayment(req.body.reference);
     if (!payment)
       return res.status(404).json({ error: "Online payment record not found" });
-    if (
-      !(await hasStaffGrant(profile, "payments")) &&
-      payment.userId !== profile.id
-    )
-      return res.status(403).json({ error: "Forbidden" });
+    const isStaff = await hasStaffGrant(profile, "payments");
+    if (!isStaff) {
+      const booking = payment.bookingId
+        ? await db.query.bookingsTable.findFirst({
+            where: eq(bookingsTable.id, payment.bookingId),
+          })
+        : undefined;
+      if (!booking) {
+        if (payment.userId !== profile.id)
+          return res.status(403).json({ error: "Forbidden" });
+      } else if (booking.userId !== profile.id) {
+        const agent = booking.agentId
+          ? await db.query.agentsTable.findFirst({
+              where: and(
+                eq(agentsTable.userId, profile.id),
+                eq(agentsTable.status, "active"),
+              ),
+            })
+          : undefined;
+        if (!agent || agent.id !== booking.agentId)
+          return res.status(403).json({ error: "Forbidden" });
+      }
+    }
     const { secretKey } = await getPaystackKeys();
     const verificationKey = packageVerificationKey(payment, secretKey);
     const mode = paymentMode(verificationKey);
@@ -2004,13 +2055,16 @@ router.get("/payments/booking/:bookingId", async (req, res) => {
   });
   if (!booking) return res.status(404).json({ error: "Booking not found" });
 
-  // Allow admin/staff, booking owner, or booking's agent
+  // Allow admin/staff, booking owner, or booking's active agent
   const isAdmin = (await hasStaffGrant(profile, "payments"));
   const isOwner = booking.userId === profile.id;
   let isAgent = false;
   if (booking.agentId) {
     const agent = await db.query.agentsTable.findFirst({
-      where: eq(agentsTable.userId, profile.id),
+      where: and(
+        eq(agentsTable.userId, profile.id),
+        eq(agentsTable.status, "active"),
+      ),
     });
     isAgent = agent?.id === booking.agentId;
   }
@@ -2020,7 +2074,12 @@ router.get("/payments/booking/:bookingId", async (req, res) => {
   const payments = await db
     .select()
     .from(paymentsTable)
-    .where(eq(paymentsTable.bookingId, bookingId))
+    .where(
+      and(
+        eq(paymentsTable.bookingId, bookingId),
+        eq(paymentsTable.isArchived, false),
+      ),
+    )
     .orderBy(desc(paymentsTable.createdAt));
 
   return res.json({
@@ -2073,6 +2132,10 @@ router.put("/payments/:id/archive", async (req, res) => {
     }
     if (current.method === "paystack" &&
         (current.status === "verified" || !await retireExpiredPackageCheckouts(tx, [current.bookingId]))) {
+      paymentBlocked = true;
+      return;
+    }
+    if (current.status === "verified" && !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
       paymentBlocked = true;
       return;
     }
@@ -2143,14 +2206,18 @@ router.put("/payments/:id/restore", async (req, res) => {
 
     // BUG FIX: Recalculate amountPaid from SUM of non-archived verified payments (idempotent).
     if (payment.status === "verified" && payment.bookingId) {
-      await tx
+      const [booking] = await tx
         .update(bookingsTable)
         .set({
           amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${payment.bookingId} AND status = 'verified' AND is_archived = false), 0)`,
           status: sql`CASE WHEN ${bookingsTable.status} IN ('cancelled', 'completed') OR ${bookingsTable.isArchived} THEN ${bookingsTable.status} WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${payment.bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric THEN 'confirmed'::booking_status ELSE 'pending'::booking_status END`,
           updatedAt: new Date(),
         })
-        .where(eq(bookingsTable.id, payment.bookingId));
+        .where(eq(bookingsTable.id, payment.bookingId))
+        .returning();
+      if (booking) {
+        await confirmPaidGroup(tx, booking);
+      }
     }
   });
 

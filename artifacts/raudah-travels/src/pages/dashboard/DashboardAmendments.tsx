@@ -216,7 +216,7 @@ export default function DashboardAmendments() {
                 <SelectContent>
                   {bookings.map((b: any) => (
                     <SelectItem key={b.id} value={b.id}>
-                      {b.reference || b.id.slice(0, 8)} — {b.packageName || "Package"} ({b.status})
+                      {b.reference || b.id.slice(0, 8)} — {b.package?.name || (b as any).packageName || "Package"} ({b.status})
                     </SelectItem>
                   ))}
                 </SelectContent>

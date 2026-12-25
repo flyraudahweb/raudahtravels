@@ -9,6 +9,7 @@ import { eq, sql, inArray } from "drizzle-orm";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { Mistral } from "@mistralai/mistralai";
 import { extractPassport } from "../services/passport/PassportExtractionService";
+import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 
 const router = Router();
 
@@ -61,9 +62,20 @@ router.post("/ai/chat", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
 
+  const profile = await activeBookingProfile(clerkUserId);
+  if (!profile || (!["admin", "super_admin"].includes(profile.role) && !(await hasStaffGrant(profile, "overview")))) {
+    return res.status(403).json({ error: "Admin access required" });
+  }
+
   const { messages } = req.body as { messages?: Array<{ role: string; content: string }> };
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: "messages array is required" });
+  }
+  if (messages.length > 40) {
+    return res.status(400).json({ error: "Too many messages (maximum 40 allowed)" });
+  }
+  if (messages.some(m => !m || typeof m.content !== "string" || m.content.length > 8000)) {
+    return res.status(400).json({ error: "Each message must have string content of at most 8000 characters" });
   }
 
   const config = await getAiConfig();
@@ -159,6 +171,9 @@ Tone: Professional, concise, knowledgeable. Use Islamic greetings when appropria
 router.post("/passport/extract", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
+
+  const profile = await activeBookingProfile(clerkUserId);
+  if (!profile) return res.status(403).json({ error: "Active account required" });
 
   const { imageBase64, mimeType } = req.body;
   if (!imageBase64) return res.status(400).json({ error: "imageBase64 is required" });

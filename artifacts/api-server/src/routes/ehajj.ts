@@ -37,6 +37,8 @@ import {
   listRegistrations,
 } from "../services/ehajjRegistrations";
 import multer from "multer";
+import { DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { BUCKET_NAME, r2Client } from "../lib/r2";
 import {
   ehajjDocumentPath,
   saveEhajjDocument,
@@ -605,6 +607,7 @@ const verifiedDeliveryBooking = sql<boolean>`
   and ${bookingsTable.totalPrice} > 0
   and ${profilesTable.accountStatus} = 'active'
   and coalesce(${profilesTable.clerkUserId}, '') <> ''
+  and ${profilesTable.clerkUserId} not like 'walkin-%'
   and (select coalesce(sum(${paymentsTable.amount}), 0) from ${paymentsTable}
        where ${paymentsTable.bookingId} = ${bookingsTable.id}
          and ${paymentsTable.status} = 'verified'
@@ -712,53 +715,65 @@ router.post(
         "Private travel document storage is unavailable. Check storage and encryption settings.",
       );
     }
-    await db.transaction(async (tx) => {
-      await tx
-        .select({ id: bookingsTable.id })
-        .from(bookingsTable)
-        .where(eq(bookingsTable.id, booking.id))
-        .for("update");
-      const [current] = await tx
-        .select({ eligible: verifiedDeliveryBooking })
-        .from(bookingsTable)
-        .innerJoin(profilesTable, eq(bookingsTable.userId, profilesTable.id))
-        .where(
-          and(
-            eq(bookingsTable.id, booking.id),
-            eq(bookingsTable.reference, reference),
-            eq(bookingsTable.userId, ownerId),
-            eq(bookingsTable.isArchived, false),
-          ),
-        );
-      if (!current?.eligible)
-        throw new EhajjError(
-          409,
-          "The booking changed. Review its payment and customer before releasing the file.",
-        );
-      await tx.insert(documentsTable).values({
-        id,
-        userId: ownerId,
-        bookingId: booking.id,
-        type: input.type,
-        fileName,
-        url: ehajjDocumentPath(id),
-        status: "approved",
+    try {
+      await db.transaction(async (tx) => {
+        await tx
+          .select({ id: bookingsTable.id })
+          .from(bookingsTable)
+          .where(eq(bookingsTable.id, booking.id))
+          .for("update");
+        const [current] = await tx
+          .select({ eligible: verifiedDeliveryBooking })
+          .from(bookingsTable)
+          .innerJoin(profilesTable, eq(bookingsTable.userId, profilesTable.id))
+          .where(
+            and(
+              eq(bookingsTable.id, booking.id),
+              eq(bookingsTable.reference, reference),
+              eq(bookingsTable.userId, ownerId),
+              eq(bookingsTable.isArchived, false),
+            ),
+          );
+        if (!current?.eligible)
+          throw new EhajjError(
+            409,
+            "The booking changed. Review its payment and customer before releasing the file.",
+          );
+        await tx.insert(documentsTable).values({
+          id,
+          userId: ownerId,
+          bookingId: booking.id,
+          type: input.type,
+          fileName,
+          url: ehajjDocumentPath(id),
+          status: "approved",
+        });
+        await tx.insert(notificationsTable).values({
+          id: randomUUID(),
+          userId: ownerId,
+          type: "document",
+          title: "Travel document ready",
+          message: "A travel document is ready in your FlyRaudah dashboard.",
+          link: "/dashboard/documents",
+        });
+        await tx.insert(userActivityTable).values({
+          id: randomUUID(),
+          userId: actor.id,
+          eventType: "ehajj_document_released",
+          metadata: { bookingId: booking.id, documentId: id, type: input.type },
+        });
       });
-      await tx.insert(notificationsTable).values({
-        id: randomUUID(),
-        userId: ownerId,
-        type: "document",
-        title: "Travel document ready",
-        message: "A travel document is ready in your FlyRaudah dashboard.",
-        link: "/dashboard/documents",
-      });
-      await tx.insert(userActivityTable).values({
-        id: randomUUID(),
-        userId: actor.id,
-        eventType: "ehajj_document_released",
-        metadata: { bookingId: booking.id, documentId: id, type: input.type },
-      });
-    });
+    } catch (err) {
+      await r2Client
+        .send(
+          new DeleteObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: "ehajj-private/" + id + "/payload",
+          }),
+        )
+        .catch(() => {});
+      throw err;
+    }
     return res.status(201).json({ id, fileName });
   }, true),
 );

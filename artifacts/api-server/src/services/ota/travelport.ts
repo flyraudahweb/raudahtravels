@@ -157,9 +157,12 @@ type RequestOptions = {
   offerUnavailableOnError?: boolean;
 };
 
-function extractTravelportErrors(payload: any): string[] {
+export function extractTravelportErrors(payload: any): string[] {
   const containers = [
     payload?.CatalogProductOfferingsResponse?.Result?.Error,
+    payload?.CatalogOfferingsHospitalityResponse?.Result?.Error,
+    payload?.OfferHospitalityResponse?.Result?.Error,
+    payload?.PropertiesResponse?.Result?.Error,
     payload?.OfferListResponse?.Result?.Error,
     payload?.ReservationResponse?.Result?.Error,
     payload?.ReceiptListResponse?.Result?.Error,
@@ -178,7 +181,9 @@ function extractTravelportErrors(payload: any): string[] {
             ? item.message
             : typeof item?.SourceCode === "string"
               ? item.SourceCode
-              : "";
+              : typeof item?.StatusCode === "string"
+                ? item.StatusCode
+                : "";
       if (msg.trim()) messages.push(msg.trim());
     }
   }
@@ -303,6 +308,11 @@ export async function travelportRequest(
         "flight_offer_unavailable",
       );
     }
+    throw new OtaError(
+      `Travelport rejected this request: ${errors[0]}`,
+      502,
+      traceId,
+    );
   }
 
   return payload;
@@ -1449,36 +1459,66 @@ function parsePhone(rawPhone?: string, preferredCountryCode?: string) {
   };
 }
 
-function extractLocatorFromReservation(reservation: any): string | null {
+function extractLocatorFromReservation(
+  reservation: any,
+  workbenchID?: string,
+): string | null {
+  const normalizedWorkbench = workbenchID?.trim().toUpperCase();
   for (const receipt of asArray(reservation?.Receipt)) {
+    const receiptType = String(receipt?.["@type"] || "").toLowerCase();
+    const isConfirmationReceipt =
+      receiptType.includes("confirmation") ||
+      Boolean(
+        receipt?.ConfirmationHold ||
+          receipt?.Confirmation ||
+          receipt?.ReceiptConfirmation,
+      );
+    if (!isConfirmationReceipt) continue;
     const candidates = [
       receipt?.ConfirmationHold?.Locator?.value,
       receipt?.Confirmation?.Locator?.value,
       receipt?.ReceiptConfirmation?.Confirmation?.Locator?.value,
-      receipt?.Locator?.value,
+      receipt?.ReceiptConfirmation?.ConfirmationHold?.Locator?.value,
+      receipt?.ReceiptConfirmation?.Locator?.value,
     ];
     for (const candidate of candidates) {
       if (
         typeof candidate === "string" &&
         /^[A-Z0-9-]{4,32}$/i.test(candidate.trim())
       ) {
-        return candidate.trim().toUpperCase();
+        const normalized = candidate.trim().toUpperCase();
+        if (normalizedWorkbench && normalized === normalizedWorkbench) continue;
+        return normalized;
       }
     }
   }
-  for (const offer of asArray(reservation?.Offer)) {
-    const loc =
-      offer?.Identifier?.value ??
-      offer?.Confirmation?.Locator?.value;
-    if (typeof loc === "string" && /^[A-Z0-9-]{4,32}$/i.test(loc.trim())) {
-      return loc.trim().toUpperCase();
+  return null;
+}
+
+function extractBookingIdComment(reservation: any): string | null {
+  for (const group of asArray(reservation?.ReservationComment)) {
+    for (const comment of asArray(group?.Comment)) {
+      if (
+        typeof comment?.name === "string" &&
+        comment.name.trim().toUpperCase() === "RAUDAH_BOOKING" &&
+        typeof comment?.value === "string" &&
+        comment.value.trim()
+      ) {
+        return comment.value.trim();
+      }
     }
   }
-  const topLoc = reservation?.Identifier?.value;
-  if (typeof topLoc === "string" && /^[A-Z0-9-]{4,32}$/i.test(topLoc.trim())) {
-    return topLoc.trim().toUpperCase();
-  }
   return null;
+}
+
+function extractTravelerSurnames(reservation: any): string[] {
+  return asArray(reservation?.Traveler)
+    .map((t: any) =>
+      typeof t?.PersonName?.Surname === "string"
+        ? t.PersonName.Surname.trim().toUpperCase()
+        : "",
+    )
+    .filter(Boolean);
 }
 
 function extractDocumentsFromReservation(reservation: any) {
@@ -1520,6 +1560,13 @@ export async function bookTravelportFlight(
       timeout: 30_000,
     },
   );
+  const wbErrors = extractTravelportErrors(workbenchRes);
+  if (wbErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected reservation workbench creation: ${wbErrors[0]}`,
+      502,
+    );
+  }
   const workbenchID = String(
     workbenchRes?.ReservationResponse?.Reservation?.Identifier?.value ||
       workbenchRes?.ReservationResponse?.Reservation?.id ||
@@ -1549,6 +1596,13 @@ export async function bookTravelportFlight(
       timeout: 35_000,
     },
   );
+  const addOfferErrors = extractTravelportErrors(addOfferRes);
+  if (addOfferErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected adding the offer to the workbench: ${addOfferErrors[0]}`,
+      502,
+    );
+  }
   const addedOffer = asArray(
     addOfferRes?.OfferListResponse?.OfferID ?? addOfferRes?.OfferListResponse?.Offer,
   )[0];
@@ -1556,10 +1610,15 @@ export async function bookTravelportFlight(
     addedOffer?.Identifier?.value || addedOffer?.id || "",
   );
   const addedPrice = extractPriceInfo(addedOffer?.Price);
+  if (!addedOffer || !addedPrice) {
+    throw new OtaError(
+      "Travelport did not return a priced offer on the reservation workbench. Reconciliation is required.",
+      502,
+    );
+  }
   if (
-    addedPrice &&
-    (addedPrice.currency !== row.supplierCurrency ||
-      Number(addedPrice.amount) > Number(row.supplierAmount))
+    addedPrice.currency !== row.supplierCurrency ||
+    Number(addedPrice.amount) > Number(row.supplierAmount)
   ) {
     throw new OtaError(
       "The airline fare changed before confirmation. Reconciliation is required.",
@@ -1649,7 +1708,7 @@ export async function bookTravelportFlight(
     };
   });
 
-  await travelportRequest(
+  const addTravelersRes = await travelportRequest(
     config,
     mode,
     `/air/book/traveler/reservationworkbench/${encodeURIComponent(workbenchID)}/travelers/list`,
@@ -1664,6 +1723,13 @@ export async function bookTravelportFlight(
       timeout: 30_000,
     },
   );
+  const travelerErrors = extractTravelportErrors(addTravelersRes);
+  if (travelerErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected traveler details on the reservation workbench: ${travelerErrors[0]}`,
+      502,
+    );
+  }
 
   // Step 4: Commit Reservation
   const commitRes = await travelportRequest(
@@ -1694,8 +1760,16 @@ export async function bookTravelportFlight(
     },
   );
 
+  const commitErrors = extractTravelportErrors(commitRes);
+  if (commitErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected reservation commit: ${commitErrors[0]}`,
+      502,
+    );
+  }
+
   const reservation = commitRes?.ReservationResponse?.Reservation ?? commitRes?.Reservation;
-  const locator = extractLocatorFromReservation(reservation);
+  const locator = extractLocatorFromReservation(reservation, workbenchID);
   if (!locator) {
     throw new OtaError(
       "Travelport did not return a PNR locator. Reconciliation is required.",
@@ -1705,19 +1779,27 @@ export async function bookTravelportFlight(
 
   const committedOffer = asArray(reservation?.Offer)[0];
   const committedPrice = extractPriceInfo(committedOffer?.Price);
-  if (
-    committedPrice &&
-    (committedPrice.currency !== row.supplierCurrency ||
-      (!sameSupplierAmount(committedPrice.amount, row.supplierAmount) &&
-        Number(committedPrice.amount) > Number(row.supplierAmount)))
-  ) {
-    throw new OtaError(
-      "The confirmed Travelport fare needs review against the paid amount.",
-      409,
-    );
-  }
-
   const documents = extractDocumentsFromReservation(reservation);
+  const priceNeedsReview = Boolean(
+    committedPrice &&
+      (committedPrice.currency !== row.supplierCurrency ||
+        (!sameSupplierAmount(committedPrice.amount, row.supplierAmount) &&
+          Number(committedPrice.amount) > Number(row.supplierAmount))),
+  );
+
+  if (priceNeedsReview) {
+    return {
+      id: locator,
+      booking_reference: locator,
+      status: "requires_review" as const,
+      issue: "The confirmed Travelport fare needs review against the paid amount.",
+      total_amount: committedPrice!.amount,
+      total_currency: committedPrice!.currency,
+      workbench_id: workbenchID,
+      ...(workbenchOfferId ? { offer_id: workbenchOfferId } : {}),
+      documents,
+    };
+  }
 
   return {
     id: locator,
@@ -1736,7 +1818,11 @@ export async function lookupTravelportFlight(
   row: Pick<
     TravelportBookingRow,
     "mode" | "providerBookingId" | "supplierAmount" | "supplierCurrency"
-  >,
+  > & {
+    id?: string;
+    travellers?: unknown;
+  },
+  options?: { requireMatch?: boolean },
 ) {
   if (!row.providerBookingId) return null;
   const mode = row.mode as TravelportMode;
@@ -1750,6 +1836,14 @@ export async function lookupTravelportFlight(
       timeout: 25_000,
     },
   );
+
+  const lookupErrors = extractTravelportErrors(res);
+  if (lookupErrors.length > 0) {
+    throw new OtaError(
+      `Travelport returned an error looking up the flight reservation: ${lookupErrors[0]}`,
+      502,
+    );
+  }
 
   const reservation = res?.ReservationResponse?.Reservation ?? res?.Reservation;
   if (!reservation || typeof reservation !== "object") {
@@ -1770,11 +1864,74 @@ export async function lookupTravelportFlight(
   const firstOffer = asArray(reservation.Offer)[0];
   const priceInfo = extractPriceInfo(firstOffer?.Price);
   const documents = extractDocumentsFromReservation(reservation);
+  const bookingCommentId = extractBookingIdComment(reservation);
+  const reservationSurnames = extractTravelerSurnames(reservation);
+  const expectedSurnames = asArray(row.travellers as any[])
+    .map((t: any) =>
+      typeof t?.family_name === "string" ? t.family_name.trim().toUpperCase() : "",
+    )
+    .filter(Boolean);
+
+  if (bookingCommentId && row.id && bookingCommentId !== row.id) {
+    throw new OtaError(
+      "Provider record does not match this checkout",
+      options?.requireMatch ? 409 : 502,
+    );
+  }
+
+  if (options?.requireMatch) {
+    const commentMatched = Boolean(bookingCommentId && row.id && bookingCommentId === row.id);
+    const surnamesMatched =
+      reservationSurnames.length > 0 &&
+      expectedSurnames.length > 0 &&
+      expectedSurnames.every((surname) => reservationSurnames.includes(surname));
+    if (
+      reservationSurnames.length > 0 &&
+      expectedSurnames.length > 0 &&
+      !surnamesMatched
+    ) {
+      throw new OtaError("Provider record travellers do not match this checkout", 409);
+    }
+    if (!commentMatched && !surnamesMatched) {
+      throw new OtaError(
+        "Provider record could not be correlated to this checkout",
+        409,
+      );
+    }
+    if (
+      !priceInfo ||
+      priceInfo.currency !== row.supplierCurrency ||
+      !sameSupplierAmount(priceInfo.amount, row.supplierAmount)
+    ) {
+      throw new OtaError(
+        "Provider record total does not match this checkout",
+        409,
+      );
+    }
+  }
+
+  const priceNeedsReview = Boolean(
+    !cancelled &&
+      priceInfo &&
+      (priceInfo.currency !== row.supplierCurrency ||
+        (!sameSupplierAmount(priceInfo.amount, row.supplierAmount) &&
+          Number(priceInfo.amount) > Number(row.supplierAmount))),
+  );
 
   return {
     id: locator,
     booking_reference: locator,
-    status: cancelled ? ("cancelled" as const) : ("confirmed" as const),
+    status: cancelled
+      ? ("cancelled" as const)
+      : priceNeedsReview
+        ? ("requires_review" as const)
+        : ("confirmed" as const),
+    ...(priceNeedsReview
+      ? {
+          issue:
+            "The confirmed Travelport fare needs review against the paid amount.",
+        }
+      : {}),
     total_amount: priceInfo?.amount ?? row.supplierAmount,
     total_currency: priceInfo?.currency ?? row.supplierCurrency,
     documents,

@@ -10,7 +10,11 @@ import {
   type OtaConfig,
 } from "./config";
 import { OtaError, price, sameSupplierAmount } from "./provider";
-import { travelportRequest, type TravelportMode } from "./travelport";
+import {
+  extractTravelportErrors,
+  travelportRequest,
+  type TravelportMode,
+} from "./travelport";
 import type { HotelSearch } from "./nuitee";
 
 export const TRAVELPORT_HOTEL_SEARCH_PREFIX = "tps_";
@@ -75,6 +79,9 @@ export type TravelportHotelBookingResult = {
   booking_reference: string;
   locator: string;
   hotelConfirmationCode?: string;
+  total_amount?: string;
+  total_currency?: string;
+  issue?: string;
   raw?: unknown;
 };
 
@@ -412,6 +419,9 @@ export async function searchTravelportHotels(
           id: seal(TRAVELPORT_HOTEL_SEARCH_PREFIX, stay),
           supplier: "travelport" as const,
           accommodation: hotelInfo(stay),
+          check_in_date: input.checkIn,
+          check_out_date: input.checkOut,
+          rooms: input.rooms,
           pricing,
           cheapest_rate_total_amount: stayTotal.amount,
           cheapest_rate_currency: stayTotal.currency,
@@ -642,13 +652,26 @@ export async function createTravelportHotelQuote(
     },
   );
 
+  const rulesErrors = extractTravelportErrors(rulesPayload);
+  if (rulesErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected the hotel rate verification: ${rulesErrors[0]}`,
+      409,
+    );
+  }
+
   const offer = rulesPayload?.OfferHospitalityResponse?.Offer;
   const priceDetail = offer?.Price;
-  const verifiedCost =
-    money(
-      priceDetail?.TotalPrice ?? priceDetail?.Base,
-      priceDetail?.CurrencyCode?.value,
-    ) || { amount: rate.totalAmount, currency: rate.totalCurrency };
+  const verifiedCost = money(
+    priceDetail?.TotalPrice ?? priceDetail?.Base,
+    priceDetail?.CurrencyCode?.value,
+  );
+  if (!verifiedCost) {
+    throw new OtaError(
+      "Travelport did not return a verified hotel price. Search again.",
+      502,
+    );
+  }
 
   if (!config.rates[verifiedCost.currency]) {
     throw new OtaError(
@@ -741,6 +764,12 @@ export async function verifyTravelportHotelBookingOffer(
       );
     throw error;
   }
+  const errors = extractTravelportErrors(payload);
+  if (errors.length > 0)
+    throw new OtaError(
+      "This hotel offer is no longer available. Search again before paying.",
+      409,
+    );
   const priceDetail = payload?.OfferHospitalityResponse?.Offer?.Price;
   const cost = money(
     priceDetail?.TotalPrice ?? priceDetail?.Base,
@@ -786,7 +815,14 @@ export async function verifyTravelportHotelQuote(
     TRAVELPORT_HOTEL_QUOTE_PREFIX,
     quoteToken,
   );
+  const liveCost = await verifyTravelportHotelBookingOffer(config, {
+    mode: checkout.mode,
+    offer: quote,
+    providerOfferId: checkout.catalogOfferingId,
+  });
   if (
+    !sameSupplierAmount(liveCost.amount, checkout.verifiedAmount) ||
+    liveCost.currency !== checkout.verifiedCurrency ||
     !sameSupplierAmount(quote.total_amount, checkout.verifiedAmount) ||
     quote.total_currency !== checkout.verifiedCurrency
   ) {
@@ -800,8 +836,8 @@ export async function verifyTravelportHotelQuote(
     pricing,
     mode: checkout.mode,
     providerOfferId: checkout.catalogOfferingId,
-    supplierAmount: quote.total_amount,
-    supplierCurrency: quote.total_currency,
+    supplierAmount: liveCost.amount,
+    supplierCurrency: liveCost.currency,
     expiresAt: new Date(checkout.expiresAt),
   };
 }
@@ -823,6 +859,17 @@ export async function bookTravelportHotel(
     throw new OtaError(
       "Missing Travelport hotel catalog offering identifier.",
       400,
+    );
+  }
+
+  const verifiedCost = await verifyTravelportHotelBookingOffer(config, booking);
+  if (
+    verifiedCost.currency !== booking.supplierCurrency ||
+    !sameSupplierAmount(verifiedCost.amount, booking.supplierAmount)
+  ) {
+    throw new OtaError(
+      "The hotel rate changed after payment. Reconciliation is required.",
+      409,
     );
   }
 
@@ -880,11 +927,25 @@ export async function bookTravelportHotel(
     },
   );
 
+  const responseErrors = extractTravelportErrors(response);
+  if (responseErrors.length > 0) {
+    throw new OtaError(
+      `Travelport rejected the hotel reservation: ${responseErrors[0]}`,
+      502,
+    );
+  }
+
   const reservation = response?.ReservationResponse?.Reservation;
+  if (!reservation || typeof reservation !== "object") {
+    throw new OtaError(
+      "Travelport did not return a hotel reservation record. Reconciliation is required.",
+      502,
+    );
+  }
+
   const locator = clean(
     reservation?.Identifier?.value ||
-      reservation?.Receipt?.[0]?.Confirmation?.Locator?.value ||
-      reservation?.Offer?.[0]?.Identifier?.value,
+      reservation?.Receipt?.[0]?.Confirmation?.Locator?.value,
     64,
   );
   const hotelConfirmationCode = clean(
@@ -894,11 +955,35 @@ export async function bookTravelportHotel(
   );
 
   if (!locator) {
+    throw new OtaError(
+      "Travelport did not return a hotel reservation locator. Reconciliation is required.",
+      502,
+    );
+  }
+
+  const bookedPriceDetail = reservation?.Offer?.[0]?.Price;
+  const bookedCost = money(
+    bookedPriceDetail?.TotalPrice ?? bookedPriceDetail?.Base,
+    bookedPriceDetail?.CurrencyCode?.value,
+  );
+  const priceNeedsReview = Boolean(
+    bookedCost &&
+      (bookedCost.currency !== booking.supplierCurrency ||
+        (!sameSupplierAmount(bookedCost.amount, booking.supplierAmount) &&
+          Number(bookedCost.amount) > Number(booking.supplierAmount))),
+  );
+
+  if (priceNeedsReview) {
     return {
-      id: booking.reference,
+      id: locator,
       status: "requires_review",
-      booking_reference: booking.reference,
-      locator: "",
+      booking_reference: hotelConfirmationCode || locator,
+      locator,
+      hotelConfirmationCode: hotelConfirmationCode || undefined,
+      total_amount: bookedCost!.amount,
+      total_currency: bookedCost!.currency,
+      issue:
+        "The confirmed Travelport hotel total needs review against the paid amount.",
       raw: response,
     };
   }
@@ -909,13 +994,26 @@ export async function bookTravelportHotel(
     booking_reference: hotelConfirmationCode || locator,
     locator,
     hotelConfirmationCode: hotelConfirmationCode || undefined,
+    ...(bookedCost
+      ? { total_amount: bookedCost.amount, total_currency: bookedCost.currency }
+      : {}),
     raw: response,
   };
 }
 
 export async function lookupTravelportHotelBooking(
   config: OtaConfig,
-  row: { mode: string; providerBookingId: string | null; reference: string },
+  row: {
+    id?: string;
+    mode: string;
+    providerBookingId: string | null;
+    reference: string;
+    supplierAmount?: string;
+    supplierCurrency?: string;
+    travellers?: unknown;
+    offer?: unknown;
+  },
+  options?: { requireMatch?: boolean },
 ): Promise<TravelportHotelBookingResult | null> {
   if (!row.providerBookingId) return null;
   const mode: TravelportMode = row.mode === "live" ? "live" : "test";
@@ -929,7 +1027,20 @@ export async function lookupTravelportHotelBooking(
       timeout: 20_000,
     },
   );
+  const errors = extractTravelportErrors(response);
+  if (errors.length > 0) {
+    throw new OtaError(
+      `Travelport returned an error looking up the hotel reservation: ${errors[0]}`,
+      502,
+    );
+  }
   const reservation = response?.ReservationResponse?.Reservation;
+  if (!reservation || typeof reservation !== "object") {
+    throw new OtaError(
+      "Travelport returned an incomplete hotel reservation record.",
+      502,
+    );
+  }
   const cancelled = Boolean(
     reservation?.Receipt?.some?.(
       (r: any) =>
@@ -937,11 +1048,124 @@ export async function lookupTravelportHotelBooking(
         String(r?.Confirmation?.status || "").toLowerCase() === "cancelled",
     ),
   );
+  const priceDetail = reservation?.Offer?.[0]?.Price;
+  const cost = money(
+    priceDetail?.TotalPrice ?? priceDetail?.Base,
+    priceDetail?.CurrencyCode?.value,
+  );
+  const hotelConfirmationCode = clean(
+    reservation?.Receipt?.[0]?.Confirmation?.Locator?.value ||
+      reservation?.Offer?.[0]?.Product?.[0]?.confirmationNumber,
+    64,
+  );
+  const reservationLocator =
+    clean(reservation?.Identifier?.value, 64) || row.providerBookingId;
+
+  if (options?.requireMatch) {
+    const reservationSurnames = (
+      Array.isArray(reservation?.Traveler) ? reservation.Traveler : []
+    )
+      .map((t: any) =>
+        typeof t?.PersonName?.Surname === "string"
+          ? t.PersonName.Surname.trim().toUpperCase()
+          : "",
+      )
+      .filter(Boolean);
+    const expectedSurnames = (
+      Array.isArray(row.travellers) ? (row.travellers as any[]) : []
+    )
+      .map((t: any) =>
+        typeof t?.family_name === "string"
+          ? t.family_name.trim().toUpperCase()
+          : "",
+      )
+      .filter(Boolean);
+    const surnamesMatched =
+      reservationSurnames.length > 0 &&
+      expectedSurnames.length > 0 &&
+      expectedSurnames.every((surname) => reservationSurnames.includes(surname));
+    if (
+      reservationSurnames.length > 0 &&
+      expectedSurnames.length > 0 &&
+      !surnamesMatched
+    ) {
+      throw new OtaError("Provider hotel guests do not match this checkout", 409);
+    }
+
+    const tp = (row.offer as any)?.travelportHotel;
+    const product = reservation?.Offer?.[0]?.Product?.[0];
+    const pk = product?.PropertyKey;
+    const propertyPresent = Boolean(pk?.chainCode || pk?.propertyCode);
+    const propertyMatched = Boolean(
+      propertyPresent &&
+        tp?.chainCode &&
+        tp?.propertyCode &&
+        String(pk?.chainCode).toUpperCase() === String(tp.chainCode).toUpperCase() &&
+        String(pk?.propertyCode).toUpperCase() === String(tp.propertyCode).toUpperCase(),
+    );
+    if (propertyPresent && tp?.chainCode && tp?.propertyCode && !propertyMatched) {
+      throw new OtaError("Provider hotel property does not match this checkout", 409);
+    }
+
+    const dateRange = product?.DateRange;
+    const expectedCheckIn = (row.offer as any)?.check_in_date;
+    const expectedCheckOut = (row.offer as any)?.check_out_date;
+    if (
+      dateRange &&
+      ((dateRange.start && expectedCheckIn && dateRange.start !== expectedCheckIn) ||
+        (dateRange.end && expectedCheckOut && dateRange.end !== expectedCheckOut))
+    ) {
+      throw new OtaError("Provider hotel stay dates do not match this checkout", 409);
+    }
+
+    if (!surnamesMatched && !propertyMatched) {
+      throw new OtaError(
+        "Provider hotel record could not be correlated to this checkout",
+        409,
+      );
+    }
+
+    if (
+      row.supplierAmount &&
+      row.supplierCurrency &&
+      (!cost ||
+        cost.currency !== row.supplierCurrency ||
+        !sameSupplierAmount(cost.amount, row.supplierAmount))
+    ) {
+      throw new OtaError(
+        "Provider hotel record total does not match this checkout",
+        409,
+      );
+    }
+  }
+
+  const priceNeedsReview = Boolean(
+    !cancelled &&
+      cost &&
+      row.supplierAmount &&
+      row.supplierCurrency &&
+      (cost.currency !== row.supplierCurrency ||
+        (!sameSupplierAmount(cost.amount, row.supplierAmount) &&
+          Number(cost.amount) > Number(row.supplierAmount))),
+  );
+
   return {
-    id: row.providerBookingId,
-    status: cancelled ? "cancelled" : "confirmed",
-    booking_reference: row.providerBookingId,
-    locator: row.providerBookingId,
+    id: reservationLocator,
+    status: cancelled
+      ? "cancelled"
+      : priceNeedsReview
+        ? "requires_review"
+        : "confirmed",
+    booking_reference: hotelConfirmationCode || reservationLocator,
+    locator: reservationLocator,
+    ...(hotelConfirmationCode ? { hotelConfirmationCode } : {}),
+    ...(cost ? { total_amount: cost.amount, total_currency: cost.currency } : {}),
+    ...(priceNeedsReview
+      ? {
+          issue:
+            "The confirmed Travelport hotel total needs review against the paid amount.",
+        }
+      : {}),
     raw: response,
   };
 }

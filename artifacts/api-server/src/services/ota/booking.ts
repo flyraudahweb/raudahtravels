@@ -819,6 +819,12 @@ async function saveTravelportBooking(
       : completingPayment
         ? null
         : row.providerNotice;
+  const issue =
+    result.status === "requires_review"
+      ? "issue" in result && typeof result.issue === "string" && result.issue
+        ? result.issue
+        : "The Travelport reservation requires operator review."
+      : null;
   const previousDocuments = new Set(
     (prior?.documents || [])
       .map((d) => d.unique_identifier)
@@ -834,7 +840,7 @@ async function saveTravelportBooking(
     !stateChanged &&
     row.providerBookingId === result.id &&
     row.providerNotice === notice &&
-    row.issue === null &&
+    row.issue === issue &&
     isDeepStrictEqual(
       row.providerResult,
       JSON.parse(JSON.stringify(providerResult)),
@@ -847,9 +853,9 @@ async function saveTravelportBooking(
       .set({
         revision: sql`${bookings.revision}+1`,
         status: result.status,
-        providerBookingId: result.id,
+        providerBookingId: result.id || null,
         providerResult,
-        issue: null,
+        issue,
         providerNotice: notice,
         ...(stateChanged
           ? { notificationSentAt: null, notificationAttemptAt: null }
@@ -875,8 +881,10 @@ async function saveTravelportBooking(
         action:
           result.status === "cancelled"
             ? "supplier_cancellation_detected"
-            : "provider_confirmed",
-        details: { providerId: result.id },
+            : result.status === "confirmed"
+              ? "provider_confirmed"
+              : "review_required",
+        details: { providerId: result.id || null },
       });
     if (
       saved &&
@@ -902,7 +910,10 @@ async function saveTravelportBooking(
 }
 
 // Read-only supplier refresh: never creates or retries a reservation.
-export async function refreshBooking(row: OtaBooking) {
+export async function refreshBooking(
+  row: OtaBooking,
+  options?: { providerBookingId?: string },
+) {
   if (row.supplier === "nuitee") {
     if (!row.paidAt || row.status === "refunded") return row;
     const config = await getOtaConfig();
@@ -914,11 +925,31 @@ export async function refreshBooking(row: OtaBooking) {
   }
   if (row.supplier === "travelport") {
     if (!row.paidAt || row.status === "refunded") return row;
+    const manualProviderId = options?.providerBookingId?.trim().toUpperCase();
+    if (
+      row.providerBookingId &&
+      manualProviderId &&
+      manualProviderId !== row.providerBookingId
+    ) {
+      throw new OtaError(
+        "Checkout is already linked to another supplier reservation",
+        409,
+      );
+    }
+    const effectiveProviderId =
+      row.providerBookingId || manualProviderId || null;
+    if (!effectiveProviderId) return row;
+    const linkingNewId = !row.providerBookingId && Boolean(manualProviderId);
     const config = await getOtaConfig();
+    const target = { ...row, providerBookingId: effectiveProviderId };
     const result =
       row.kind === "hotel"
-        ? await lookupTravelportHotelBooking(config, row)
-        : await lookupTravelportFlight(config, row);
+        ? await lookupTravelportHotelBooking(config, target, {
+            requireMatch: linkingNewId,
+          })
+        : await lookupTravelportFlight(config, target, {
+            requireMatch: linkingNewId,
+          });
     return result ? saveTravelportBooking(row, result) : row;
   }
   if (row.supplier === "bilalsadasub") {

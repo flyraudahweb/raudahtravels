@@ -233,7 +233,7 @@ async function resolveLinks(store: Store, input: z.infer<typeof metadata>) {
     customer &&
     !(
       await store.execute(
-        sql`SELECT id FROM profiles WHERE id=${customer} AND role IN ('user','agent')`,
+        sql`SELECT id FROM profiles WHERE id=${customer}`,
       )
     ).rows.length
   )
@@ -1102,8 +1102,10 @@ router.get(
     if (
       !(object.body instanceof Readable) ||
       object.contentLength !== content.size_bytes
-    )
+    ) {
+      (object.body as any)?.destroy?.();
       throw missing();
+    }
     res.attachment(documentDownloadName(content.name, content.mime));
     res.type(content.mime);
     res.setHeader("X-Content-Type-Options", "nosniff");

@@ -185,7 +185,7 @@ function OutstandingBalancesTab() {
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
-        throw new Error(err.message || "Failed to record payment");
+        throw new Error(err.error || err.message || "Failed to record payment");
       }
       return r.json();
     },
@@ -193,7 +193,8 @@ function OutstandingBalancesTab() {
       toast({ title: "Payment recorded ✓" });
       qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
       qc.invalidateQueries({ queryKey: ["payments", "booking"] });
-      qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({}) });
+      qc.invalidateQueries({ queryKey: ["/api/payments"] });
+      qc.invalidateQueries({ queryKey: ["payments", "stats"] });
       setRecordBooking(null);
     },
     onError: (err: Error) => {
@@ -640,7 +641,11 @@ export default function AdminPayments() {
   /* ── Tab state ── */
   const [activeTab, setActiveTab] = useState<"all" | "outstanding">("all");
 
-  const params: Record<string, string> = {};
+  const PAGE_SIZE = 50;
+  const params: Record<string, any> = {
+    limit: PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
+  };
   if (statusFilter !== "all") params.status = statusFilter;
   if (filterArchived) params.archived = "true";
 
@@ -672,9 +677,9 @@ export default function AdminPayments() {
       })
     : allPayments;
 
-  const PAGE_SIZE = 100;
-  const totalPages = Math.max(1, Math.ceil(payments.length / PAGE_SIZE));
-  const paginatedPayments = payments.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const totalPayments = data?.total ?? allPayments.length;
+  const totalPages = Math.max(1, Math.ceil(totalPayments / PAGE_SIZE));
+  const paginatedPayments = payments;
 
   const handleVerify = async (action: "verified" | "rejected") => {
     if (!verifyingId || isGatewayVerifying || verifyPayment.isPending) return;
@@ -689,7 +694,7 @@ export default function AdminPayments() {
         const result = await response.json();
         if (!response.ok || !result.verified) throw new Error(result.error || "Gateway verification failed");
         toast({ title: "Payment verified with Paystack" });
-        await qc.invalidateQueries({ queryKey: getListPaymentsQueryKey() });
+        await qc.invalidateQueries({ queryKey: ["/api/payments"] });
         await qc.invalidateQueries({ queryKey: ["payments", "stats"] });
         setVerifyingId(null); setNotes("");
       } catch (error) {
@@ -700,8 +705,7 @@ export default function AdminPayments() {
     verifyPayment.mutate({ id: verifyingId, data: { status: action, notes } }, {
       onSuccess: () => {
         toast({ title: action === "verified" ? "Payment verified ✓" : "Payment rejected" });
-        qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({}) });
-        qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({ status: "pending" }) });
+        qc.invalidateQueries({ queryKey: ["/api/payments"] });
         qc.invalidateQueries({ queryKey: ["payments", "stats"] });
         setVerifyingId(null); setNotes("");
       },
@@ -724,9 +728,7 @@ export default function AdminPayments() {
         throw new Error(err.error || "Failed to reinstate");
       }
       toast({ title: "Payment reinstated", description: "The payment is now pending review again." });
-      qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({}) });
-      qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({ status: "rejected" }) });
-      qc.invalidateQueries({ queryKey: getListPaymentsQueryKey({ status: "pending" }) });
+      qc.invalidateQueries({ queryKey: ["/api/payments"] });
       qc.invalidateQueries({ queryKey: ["payments", "stats"] });
       setReinstateId(null);
       setReinstateReason("");
@@ -980,8 +982,10 @@ export default function AdminPayments() {
                 <div className="flex items-center justify-between bg-white rounded-2xl border border-[#DCE3F0] px-5 py-3.5 mt-4">
                   <p className="text-xs text-[#94A3B8] font-medium">
                     Showing{" "}
-                    <span className="font-bold text-[#334155]">{(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, payments.length)}</span>
-                    {" "}of <span className="font-bold text-[#334155]">{payments.length}</span>
+                    <span className="font-bold text-[#334155]">
+                      {totalPayments === 0 ? 0 : (page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, totalPayments)}
+                    </span>
+                    {" "}of <span className="font-bold text-[#334155]">{totalPayments}</span>
                   </p>
                   <div className="flex items-center gap-1.5">
                     <button

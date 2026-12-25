@@ -300,6 +300,7 @@ function WalletTopupDialog({ agent, onClose }: { agent: any; onClose: () => void
     mutationFn: async () => {
       const res = await fetch(`/api/admin/agents/${agent.id}/wallet/topup`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ amount: parseFloat(amount), idempotencyKey }),
       });
@@ -311,6 +312,7 @@ function WalletTopupDialog({ agent, onClose }: { agent: any; onClose: () => void
       setNewBalance(data.newBalance);
       setStep("done");
       qc.invalidateQueries({ queryKey: getListAgentsQueryKey({}) });
+      qc.invalidateQueries({ queryKey: ["agent-transactions", agent.id] });
       toast({ title: `Wallet credited with ₦${parseFloat(amount).toLocaleString()}!` });
     },
     onError: (err: any) => toast({ title: err.message, variant: "destructive" }),
@@ -397,6 +399,7 @@ function WalletDeductDialog({ agent, onClose }: { agent: any; onClose: () => voi
     mutationFn: async () => {
       const res = await fetch(`/api/admin/agents/${agent.id}/wallet/deduct`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ amount: parseFloat(amount), reason, idempotencyKey }),
       });
@@ -749,7 +752,11 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
 
   const { data: clientsData, isLoading: clientsLoading } = useQuery<{ pilgrims: any[]; total: number }>({
     queryKey: ["agent-detail-clients", agent.id],
-    queryFn: () => fetch(`/api/admin/pilgrims?agentId=${agent.id}&limit=500&exportAll=true`, { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/pilgrims?agentId=${agent.id}&limit=500&exportAll=true`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load agent clients");
+      return r.json();
+    },
     staleTime: 15000,
   });
 
@@ -768,7 +775,11 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
     commissionSummary: { total: number; paid: number; pending: number };
   }>({
     queryKey: ["agent-transactions", agent.id, txPage],
-    queryFn: () => fetch(`/api/admin/agents/${agent.id}/transactions?limit=${TX_PAGE_SIZE}&offset=${(txPage - 1) * TX_PAGE_SIZE}`, { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/agents/${agent.id}/transactions?limit=${TX_PAGE_SIZE}&offset=${(txPage - 1) * TX_PAGE_SIZE}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load agent transactions");
+      return r.json();
+    },
     staleTime: 15000,
   });
   const transactions = txData?.transactions || [];
@@ -1102,7 +1113,11 @@ function AgentActivityList({ agents }: { agents: any[] }) {
 
   const { data, isLoading } = useQuery({
     queryKey: ["admin-agents-activity", filterAgent, page],
-    queryFn: () => fetch(`/api/admin/agents-activity?agentId=${filterAgent}&limit=${PAGE_SIZE}&offset=${(page - 1) * PAGE_SIZE}`, { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch(`/api/admin/agents-activity?agentId=${filterAgent}&limit=${PAGE_SIZE}&offset=${(page - 1) * PAGE_SIZE}`, { credentials: "include" });
+      if (!r.ok) throw new Error("Failed to load agent activity");
+      return r.json();
+    },
   });
 
   const activities = data?.activities || [];
@@ -1169,7 +1184,7 @@ function AgentActivityList({ agents }: { agents: any[] }) {
                   )}
                   {a._type === "wallet" ? (
                     <p className="text-xs text-[#64748B]">
-                      {a.txType === "credit" ? "Credited " : "Debited "}
+                      {Number(a.amount) >= 0 || a.txType === "topup" || a.txType === "credit" ? "Credited " : "Debited "}
                       <span className="font-bold text-[#0F172A]">₦{Math.abs(Number(a.amount)).toLocaleString()}</span>
                       {a.description ? ` — ${a.description}` : ""}
                     </p>
@@ -1327,7 +1342,7 @@ export default function AdminAgents() {
 
   const handleChangeAgentStatus = (agentId: string, newStatus: string) => {
     fetch(`/api/admin/agents/${agentId}/status`, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
+      method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
     }).then(async r => {
       const d = await r.json();
@@ -1339,7 +1354,7 @@ export default function AdminAgents() {
   };
 
   const handleDeleteAgent = (agentId: string) => {
-    fetch(`/api/admin/agents/${agentId}`, { method: "DELETE" }).then(async r => {
+    fetch(`/api/admin/agents/${agentId}`, { method: "DELETE", credentials: "include" }).then(async r => {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Failed");
       qc.invalidateQueries({ queryKey: getListAgentsQueryKey({}) });
@@ -1349,7 +1364,7 @@ export default function AdminAgents() {
   };
 
   const handleDeleteApp = (appId: string) => {
-    fetch(`/api/admin/agent-applications/${appId}`, { method: "DELETE" }).then(async r => {
+    fetch(`/api/admin/agent-applications/${appId}`, { method: "DELETE", credentials: "include" }).then(async r => {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Failed");
       qc.invalidateQueries({ queryKey: getListAgentApplicationsQueryKey() });
@@ -1420,7 +1435,7 @@ export default function AdminAgents() {
             type="text"
             placeholder="Search agents..."
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
+            onChange={e => { setSearchQuery(e.target.value); setAgentPage(1); }}
             className="w-full pl-9 pr-4 py-2 bg-white border border-[#DCE3F0] rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#2D3199] focus:border-transparent transition-all"
           />
         </div>

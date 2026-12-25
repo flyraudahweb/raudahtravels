@@ -8,7 +8,7 @@ import { randomUUID } from "crypto";
 import multer from "multer";
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 512 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
 const BACKUP_FORMAT_VERSION = "1.0";
 const APP_ID = "raudah-travels-tours";
@@ -30,7 +30,6 @@ const EXPORTABLE_TABLES: { key: string; label: string; group: string }[] = [
   { key: "agent_clients",               label: "Agent Clients",           group: "Agents" },
   { key: "agent_wallets",               label: "Agent Wallets",           group: "Finance" },
   { key: "agent_package_discounts",     label: "Agent Package Discounts", group: "Agents" },
-  { key: "admin_otp_requests",          label: "Admin OTP Requests",      group: "System" },
   { key: "chat_channels",               label: "Chat Channels",           group: "System" },
   { key: "staff_permissions",           label: "Staff Permissions",       group: "System" },
   { key: "staff_support_specialties",   label: "Staff Specialties",       group: "System" },
@@ -63,6 +62,30 @@ async function requireAdminOnly(req: Request, res: Response, next: NextFunction)
 
 router.use("/admin/backup", requireAdminOnly as any);
 
+function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+  if ((req as any)._backupUser?.role !== "super_admin") {
+    return res.status(403).json({ error: "Only Super Admins can perform this backup operation" });
+  }
+  return next();
+}
+
+const SENSITIVE_SITE_SETTING_KEYS = new Set([
+  "paystack_secret_key",
+  "gemini_api_key",
+  "mistral_api_key",
+  "resend_api_key",
+  "smtp_pass",
+  "ai_registration_config",
+  "ota_config",
+  "ehajj_config",
+]);
+const SENSITIVE_SETTING_PATTERN = /(secret|token|password|pass|api_key|private_key)/i;
+
+function isSensitiveSiteSettingKey(key: unknown): boolean {
+  if (typeof key !== "string") return false;
+  return SENSITIVE_SITE_SETTING_KEYS.has(key) || SENSITIVE_SETTING_PATTERN.test(key);
+}
+
 /* ── Helpers ────────────────────────────────────────────────────────────────── */
 
 function computeChecksum(data: Record<string, unknown[]>): string {
@@ -78,11 +101,18 @@ function verifyChecksum(data: Record<string, unknown[]>, checksum: string): bool
 async function exportTable(tableName: string): Promise<unknown[]> {
   const client = await pool.connect();
   try {
-    const result = await client.query(`SELECT * FROM "${tableName}" ORDER BY created_at ASC NULLS LAST`);
-    return result.rows;
-  } catch {
-    const result = await client.query(`SELECT * FROM "${tableName}"`);
-    return result.rows;
+    let rows: unknown[];
+    try {
+      const result = await client.query(`SELECT * FROM "${tableName}" ORDER BY created_at ASC NULLS LAST`);
+      rows = result.rows;
+    } catch {
+      const result = await client.query(`SELECT * FROM "${tableName}"`);
+      rows = result.rows;
+    }
+    if (tableName === "site_settings") {
+      return rows.filter(row => !isSensitiveSiteSettingKey((row as Record<string, unknown>)?.key));
+    }
+    return rows;
   } finally {
     client.release();
   }
@@ -106,7 +136,7 @@ router.get("/admin/backup/history", async (_req, res) => {
 
 /* ── POST /api/admin/backup/export ───────────────────────────────────────── */
 
-router.post("/admin/backup/export", async (req, res) => {
+router.post("/admin/backup/export", requireSuperAdmin as any, async (req, res) => {
   const user = (req as any)._backupUser;
   const { tables: requestedTables, label } = req.body as {
     tables?: string[];
@@ -189,11 +219,7 @@ router.post("/admin/backup/export", async (req, res) => {
 
 router.post(
   "/admin/backup/import",
-  (req, res, next) => {
-    if ((req as any)._backupUser.role !== "super_admin")
-      return res.status(403).json({ error: "Only Super Admins can restore a backup" });
-    return next();
-  },
+  requireSuperAdmin as any,
   upload.single("file"),
   async (req, res) => {
     const user = (req as any)._backupUser;
@@ -273,9 +299,19 @@ router.post(
         const rows = (backup.data[table] as Record<string, unknown>[]) || [];
         if (rows.length === 0) continue;
 
+        await client.query("SAVEPOINT sp_table");
         try {
           const cols = Object.keys(rows[0]);
-          if (cols.length === 0) continue;
+          if (cols.length === 0) {
+            await client.query("RELEASE SAVEPOINT sp_table");
+            continue;
+          }
+
+          const colTypesRes = await client.query<{ column_name: string; data_type: string }>(
+            `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+            [table],
+          );
+          const colTypeMap = new Map(colTypesRes.rows.map(r => [r.column_name, r.data_type]));
 
           const colsSql = cols.map(c => `"${c}"`).join(", ");
           const conflictCols = cols.filter(c => c !== "id");
@@ -288,8 +324,18 @@ router.post(
               .join(", ");
             const flatValues = batch.flatMap(row => cols.map(col => {
               const v = row[col];
-              if (v !== null && typeof v === "object") return JSON.stringify(v);
-              return v ?? null;
+              if (v === null || v === undefined) return null;
+              const dataType = colTypeMap.get(col);
+              if (dataType === "json" || dataType === "jsonb") {
+                return JSON.stringify(v);
+              }
+              if (dataType === "ARRAY") {
+                return Array.isArray(v) ? v : null;
+              }
+              if (typeof v === "object") {
+                return JSON.stringify(v);
+              }
+              return v;
             }));
 
             let sql: string;
@@ -304,9 +350,12 @@ router.post(
             totalInserted += result.rowCount ?? 0;
           }
 
+          await client.query("RELEASE SAVEPOINT sp_table");
           importedTables.push(table);
           tableStats[table] = totalInserted;
         } catch (err: any) {
+          await client.query("ROLLBACK TO SAVEPOINT sp_table");
+          await client.query("RELEASE SAVEPOINT sp_table");
           warnings.push(`Skipped table '${table}': ${err.message}`);
         }
       }
@@ -369,7 +418,7 @@ router.post(
 
 /* ── DELETE /api/admin/backup/history/:id ─────────────────────────────────── */
 
-router.delete("/admin/backup/history/:id", async (req, res) => {
+router.delete("/admin/backup/history/:id", requireSuperAdmin as any, async (req, res) => {
   await db.delete(backupHistoryTable).where(eq(backupHistoryTable.id, req.params.id));
   return res.json({ success: true });
 });
