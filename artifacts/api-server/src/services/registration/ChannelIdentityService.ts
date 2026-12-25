@@ -14,6 +14,13 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { normalizePhone } from "./normalizers";
 import type { AiChannel } from "./ConversationService";
 
+export type StaffDepartment =
+  | "registration"
+  | "passport"
+  | "visa"
+  | "finance"
+  | "operations";
+
 export interface ResolvedChannelActor {
   isLinked: boolean;
   linkId?: string;
@@ -26,6 +33,8 @@ export interface ResolvedChannelActor {
   agentCode?: string;
   canDirectBook: boolean;
   canChargeApprovedWallet: boolean;
+  permissions?: string[];
+  departments?: StaffDepartment[];
 }
 
 export interface ActiveAgentSummary {
@@ -54,7 +63,48 @@ const UNLINKED_ACTOR: ResolvedChannelActor = {
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0 -> unbiased)
 const CODE_TTL_MS = 10 * 60 * 1000;
-const DIRECT_BOOK_PERMISSIONS = ["register_pilgrim", "ai_registrations"] as const;
+const STAFF_CHANNEL_PERMISSIONS = [
+  "register_pilgrim",
+  "ai_registrations",
+  "bookings",
+  "pilgrims",
+  "payments",
+  "passports",
+  "visa_management",
+  "ground_staff",
+] as const;
+const ALL_STAFF_DEPARTMENTS: StaffDepartment[] = [
+  "registration",
+  "passport",
+  "visa",
+  "finance",
+  "operations",
+];
+
+function deriveStaffDepartments(permSet: Set<string>): StaffDepartment[] {
+  const departments: StaffDepartment[] = [];
+  if (
+    permSet.has("register_pilgrim") ||
+    permSet.has("ai_registrations") ||
+    permSet.has("bookings") ||
+    permSet.has("pilgrims")
+  ) {
+    departments.push("registration");
+  }
+  if (permSet.has("passports")) {
+    departments.push("passport");
+  }
+  if (permSet.has("visa_management")) {
+    departments.push("visa");
+  }
+  if (permSet.has("payments")) {
+    departments.push("finance");
+  }
+  if (permSet.has("ground_staff")) {
+    departments.push("operations");
+  }
+  return departments;
+}
 
 function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -108,6 +158,8 @@ async function buildActorFromProfile(
       profileRole: profile.role,
       canDirectBook: true,
       canChargeApprovedWallet: true,
+      permissions: [...STAFF_CHANNEL_PERMISSIONS],
+      departments: [...ALL_STAFF_DEPARTMENTS],
     };
   }
 
@@ -118,7 +170,7 @@ async function buildActorFromProfile(
       .where(
         and(
           eq(staffPermissionsTable.userId, profile.id),
-          inArray(staffPermissionsTable.permission, [...DIRECT_BOOK_PERMISSIONS, "payments"]),
+          inArray(staffPermissionsTable.permission, [...STAFF_CHANNEL_PERMISSIONS]),
         ),
       );
     const permSet = new Set(grants.map((g) => g.permission));
@@ -131,6 +183,8 @@ async function buildActorFromProfile(
       profileRole: profile.role,
       canDirectBook: permSet.has("register_pilgrim") || permSet.has("ai_registrations"),
       canChargeApprovedWallet: permSet.has("register_pilgrim") && permSet.has("payments"),
+      permissions: Array.from(permSet),
+      departments: deriveStaffDepartments(permSet),
     };
   }
 

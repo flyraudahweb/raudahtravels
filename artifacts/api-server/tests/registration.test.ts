@@ -59,6 +59,7 @@ beforeAll(async () => {
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0007_ai_registration.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0008_ai_registration_reliability.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0031_ai_channel_links.sql"), "utf8"));
+  await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0032_channel_desk_and_dept_collab.sql"), "utf8"));
   queue = await import("../src/services/channels/ChannelQueue");
   transaction = await import("../src/services/registration/database");
   conversation = await import("../src/services/registration/ConversationService");

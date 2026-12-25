@@ -22,6 +22,9 @@ interface PassportEntry {
   lastName?: string;
   passportNumber?: string;
   passportExpiry?: string;
+  passportStatus?: string | null;
+  passportStatusNotes?: string | null;
+  passportStatusUpdatedAt?: string | null;
   hasPassportDoc: boolean;
   hasProfilePhoto: boolean;
   package?: { name: string; type: string } | null;
@@ -64,6 +67,27 @@ const EXPIRY_CONFIG: Record<ExpiryState, { border: string; badge: string; label:
   none:     { border: "border-[#DCE3F0]",  badge: "bg-[#F1F5F9] text-[#64748B] border-[#E2E8F0]",    label: "No Date",       icon: FileText },
 };
 
+const PASSPORT_WORKFLOW_CONFIG: Record<string, { label: string; cls: string }> = {
+  received:          { label: "Received",      cls: "bg-sky-50 text-sky-700 border-sky-200" },
+  verified:          { label: "Verified",      cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  submitted_embassy: { label: "At Embassy",    cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  issue_flagged:     { label: "Issue Flagged", cls: "bg-red-50 text-red-700 border-red-200" },
+  returned:          { label: "Returned",      cls: "bg-teal-50 text-teal-700 border-teal-200" },
+  pending:           { label: "Pending",       cls: "bg-slate-50 text-slate-600 border-slate-200" },
+};
+
+function getPassportWorkflowBadge(status?: string | null): { label: string; cls: string } | null {
+  if (!status) return null;
+  const key = status.trim().toLowerCase();
+  if (!key) return null;
+  return (
+    PASSPORT_WORKFLOW_CONFIG[key] ?? {
+      label: key.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()),
+      cls: "bg-slate-50 text-slate-700 border-slate-200",
+    }
+  );
+}
+
 function PassportCard({
   pilgrim, selected, onToggle, onDownload, onPreview, downloading,
 }: {
@@ -77,6 +101,7 @@ function PassportCard({
   const state = getExpiryState(pilgrim.passportExpiry);
   const cfg   = EXPIRY_CONFIG[state];
   const ExpiryIcon = cfg.icon;
+  const workflowBadge = getPassportWorkflowBadge(pilgrim.passportStatus);
   const name = pilgrim.fullName || [pilgrim.firstName, pilgrim.lastName].filter(Boolean).join(" ") || "Unknown";
 
   return (
@@ -159,14 +184,33 @@ function PassportCard({
           <p className="text-xs text-[#64748B] truncate">{pilgrim.package.name}</p>
         )}
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <p className={`text-xs font-semibold ${state === "expired" ? "text-red-600" : state === "critical" ? "text-orange-600" : "text-[#64748B]"}`}>
             {pilgrim.passportExpiry ? `Exp: ${fmtDate(pilgrim.passportExpiry)}` : "No expiry date"}
           </p>
-          {pilgrim.agentId && (
-            <span className="text-[10px] bg-purple-50 text-purple-600 border border-purple-100 px-1.5 py-0.5 rounded-full font-bold">Agent</span>
-          )}
+          <div className="flex items-center gap-1">
+            {workflowBadge && (
+              <span
+                title={pilgrim.passportStatusNotes || `Passport status: ${workflowBadge.label}`}
+                className={`text-[10px] border px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap ${workflowBadge.cls}`}
+              >
+                {workflowBadge.label}
+              </span>
+            )}
+            {pilgrim.agentId && (
+              <span className="text-[10px] bg-purple-50 text-purple-600 border border-purple-100 px-1.5 py-0.5 rounded-full font-bold">Agent</span>
+            )}
+          </div>
         </div>
+
+        {pilgrim.passportStatusNotes && (
+          <p
+            title={pilgrim.passportStatusNotes}
+            className="text-[11px] text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2 py-1 truncate"
+          >
+            {pilgrim.passportStatusNotes}
+          </p>
+        )}
       </div>
     </div>
   );

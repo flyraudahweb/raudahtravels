@@ -6,6 +6,7 @@ import { imageMime } from "../channels/media";
 import {
   db as rootDb,
   aiRegistrationSessionsTable,
+  aiRegistrationMessagesTable,
   aiRegistrationSubmissionsTable,
   aiRegistrationAuditTable,
   agentsTable,
@@ -70,8 +71,23 @@ import {
   recordExtractionResult,
   transitionStatus,
   recordAudit,
+  flagSessionAssistance,
+  clearSessionAssistance,
   type AiChannel,
 } from "./ConversationService";
+import {
+  DepartmentActionError,
+  lookupBookingForStaff,
+  searchBookingsForStaff,
+  updateVisaFromChannel,
+  updatePassportFromChannel,
+  handoffBookingToDepartment,
+  addDepartmentNoteFromChannel,
+  type StaffDepartment,
+  type PassportWorkflowStatus,
+  type VisaWorkflowStatus,
+  type StaffBookingHubCard,
+} from "./DepartmentCollaborationService";
 
 /** Re-exported so adapters/routes importing from here keep one source of truth. */
 export type InboundMessage = NormalizedInboundMessage;
@@ -116,6 +132,206 @@ const REVOKE_WALLET_CMD_RE = /^\/?revoke_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const PAY_WAL_CB_RE = /^pay_wal:([A-Za-z0-9_-]+)$/i;
 const PAY_WALLET_CMD_RE = /^\/?pay_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const APPROVALS_CMD_RE = /^\/?approvals$/i;
+
+const MENU_CMD_RE = /^\/?menu$/i;
+const HUMAN_HELP_CMD_RE =
+  /^(?:\/(?:human|support|help_human)|talk\s+to\s+(?:a\s+)?human|speak\s+(?:to|with)\s+(?:a\s+)?(?:staff|human|agent)|need\s+human\s+help)$/i;
+const BOT_RESUME_CMD_RE = /^\/?(bot|resume_bot)$/i;
+
+const BOOKING_CMD_RE = /^\/booking(?:\s+([A-Za-z0-9_-]+))?$/i;
+const BARE_BOOKING_REF_RE = /^(RDH-[A-Z0-9]{4,20})$/i;
+const BK_OPEN_CB_RE = /^bk_open:([A-Za-z0-9_-]+)$/i;
+const FIND_CMD_RE = /^\/find(?:\s+(.+))?$/i;
+const VISA_CMD_RE = /^\/visa(?:\s+(.+))?$/i;
+const BK_VISA_CB_RE = /^bk_visa:([A-Za-z0-9_-]+)$/i;
+const BK_VISA_SET_CB_RE =
+  /^bk_visa_set:([A-Za-z0-9_-]+):(awaiting_payment|pending|submitted|approved|rejected)$/i;
+const PASSPORT_CMD_RE = /^\/passport(?:\s+(.+))?$/i;
+const BK_PASS_CB_RE = /^bk_pass:([A-Za-z0-9_-]+)$/i;
+const BK_PASS_SET_CB_RE =
+  /^bk_pass_set:([A-Za-z0-9_-]+):(pending|received|verified|submitted_embassy|issue_flagged|returned|embassy|issue)$/i;
+const HANDOFF_CMD_RE = /^\/handoff(?:\s+(.+))?$/i;
+const BK_HANDOFF_CB_RE = /^bk_handoff:([A-Za-z0-9_-]+)$/i;
+const BK_HO_SET_CB_RE =
+  /^bk_ho_set:([A-Za-z0-9_-]+):(registration|passport|visa|finance|operations)$/i;
+const NOTE_CMD_RE = /^\/note(?:\s+(.+))?$/i;
+const BK_NOTE_CB_RE = /^bk_note:([A-Za-z0-9_-]+)$/i;
+
+const STAFF_DEPT_LABELS: Record<StaffDepartment, string> = {
+  registration: "Registration",
+  passport: "Passport",
+  visa: "Visa",
+  finance: "Finance",
+  operations: "Operations",
+};
+
+const PASSPORT_STATUS_LABELS: Record<PassportWorkflowStatus, string> = {
+  pending: "Pending",
+  received: "Received",
+  verified: "Verified ✅",
+  submitted_embassy: "Submitted to Embassy",
+  issue_flagged: "Issue Flagged ⚠️",
+  returned: "Returned",
+};
+
+const VISA_STATUS_LABELS: Record<VisaWorkflowStatus, string> = {
+  awaiting_payment: "Awaiting Payment",
+  pending: "Pending",
+  submitted: "Submitted",
+  approved: "Approved ✅",
+  rejected: "Rejected ❌",
+};
+
+function formatBookingStatusLabel(status: string): string {
+  const clean = (status || "pending").toLowerCase();
+  if (clean === "confirmed") return "Confirmed ✅";
+  if (clean === "completed") return "Completed ✅";
+  if (clean === "cancelled") return "Cancelled ❌";
+  return clean.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatPassportStatusLabel(status: PassportWorkflowStatus): string {
+  return PASSPORT_STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
+
+function formatVisaStatusLabel(status: VisaWorkflowStatus): string {
+  return VISA_STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
+
+function normalizePassportStatusToken(token: string): PassportWorkflowStatus | null {
+  const t = token.trim().toLowerCase();
+  if (t === "embassy") return "submitted_embassy";
+  if (t === "issue") return "issue_flagged";
+  if (
+    t === "pending" ||
+    t === "received" ||
+    t === "verified" ||
+    t === "submitted_embassy" ||
+    t === "issue_flagged" ||
+    t === "returned"
+  ) {
+    return t;
+  }
+  return null;
+}
+
+function normalizeVisaStatusToken(token: string): VisaWorkflowStatus | null {
+  const t = token.trim().toLowerCase();
+  if (
+    t === "awaiting_payment" ||
+    t === "pending" ||
+    t === "submitted" ||
+    t === "approved" ||
+    t === "rejected"
+  ) {
+    return t;
+  }
+  return null;
+}
+
+function normalizeDepartmentToken(token: string): StaffDepartment | null {
+  const t = token.trim().toLowerCase();
+  if (
+    t === "registration" ||
+    t === "passport" ||
+    t === "visa" ||
+    t === "finance" ||
+    t === "operations"
+  ) {
+    return t;
+  }
+  return null;
+}
+
+function isLinkedStaff(actor: ResolvedChannelActor): boolean {
+  return actor.actorRole === "staff" && actor.isLinked && Boolean(actor.profileId);
+}
+
+function canUseBookingHub(actor: ResolvedChannelActor): boolean {
+  if (!isLinkedStaff(actor)) return false;
+  if (actor.profileRole === "admin" || actor.profileRole === "super_admin") return true;
+  return Boolean(actor.departments && actor.departments.length > 0);
+}
+
+function canUpdatePassportStatus(actor: ResolvedChannelActor): boolean {
+  if (!isLinkedStaff(actor)) return false;
+  if (actor.profileRole === "admin" || actor.profileRole === "super_admin") return true;
+  return Boolean(
+    actor.permissions?.includes("passports") || actor.permissions?.includes("bookings"),
+  );
+}
+
+function staffHasDepartment(actor: ResolvedChannelActor, dept: StaffDepartment): boolean {
+  if (!isLinkedStaff(actor)) return false;
+  if (actor.profileRole === "admin" || actor.profileRole === "super_admin") return true;
+  return Boolean(actor.departments?.includes(dept));
+}
+
+async function patchTransientSessionData(
+  session: AiRegistrationSession,
+  patch: Record<string, unknown>,
+): Promise<AiRegistrationSession> {
+  const existing = (session.collectedData as Record<string, unknown>) || {};
+  const nextData = { ...existing };
+  let changed = false;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      if (key in nextData) {
+        delete nextData[key];
+        changed = true;
+      }
+    } else if (JSON.stringify(nextData[key]) !== JSON.stringify(value)) {
+      nextData[key] = value;
+      changed = true;
+    }
+  }
+  if (!changed) return session;
+  const [updated] = await db
+    .update(aiRegistrationSessionsTable)
+    .set({ collectedData: nextData, updatedAt: new Date() })
+    .where(eq(aiRegistrationSessionsTable.id, session.id))
+    .returning();
+  return updated ?? session;
+}
+
+async function notifyAssistanceStaff(
+  session: AiRegistrationSession,
+  displayLabel: string,
+): Promise<void> {
+  const adminProfiles = await db
+    .select({ id: profilesTable.id })
+    .from(profilesTable)
+    .where(
+      and(
+        eq(profilesTable.accountStatus, "active"),
+        inArray(profilesTable.role, ["admin", "super_admin"]),
+      ),
+    );
+  const grantedStaff = await db
+    .select({ id: profilesTable.id })
+    .from(profilesTable)
+    .innerJoin(staffPermissionsTable, eq(staffPermissionsTable.userId, profilesTable.id))
+    .where(
+      and(
+        eq(profilesTable.accountStatus, "active"),
+        eq(profilesTable.role, "staff"),
+        eq(staffPermissionsTable.permission, "ai_registrations"),
+      ),
+    );
+  const recipientIds = Array.from(new Set([...adminProfiles, ...grantedStaff].map((r) => r.id)));
+  if (!recipientIds.length) return;
+  const channelLabel = session.channel === "whatsapp" ? "WhatsApp" : "Telegram";
+  await db.insert(notificationsTable).values(
+    recipientIds.map((userId) => ({
+      id: randomUUID(),
+      userId,
+      title: "Channel user needs assistance",
+      message: `${displayLabel} requested human assistance on ${channelLabel}.`,
+      type: "support" as const,
+      link: `/admin/ai-registrations?tab=conversations&session=${session.id}`,
+    })),
+  );
+}
 
 function formatNaira(price: string | number | null | undefined): string {
   const n = Number(price || 0);
@@ -259,8 +475,8 @@ function resolveQuickChoice(session: AiRegistrationSession, rawText: string): st
   const trimmed = rawText.trim();
   if (!trimmed) return trimmed;
   const data = (session.collectedData as Record<string, unknown>) || {};
-  // Never remap numbers when user is entering a custom group size (2–20)
-  if (data.awaitingBulkCount) return trimmed;
+  // Never remap numbers when user is entering a custom group size (2–20) or typing a department note
+  if (data.awaitingBulkCount || data.awaitingDeptInput === "note") return trimmed;
   // Never remap a full phone number when awaiting contact
   if (session.currentStep === "awaiting_contact" && /^\+?[\d\s()-]{7,25}$/.test(trimmed)) {
     return trimmed;
@@ -349,24 +565,22 @@ function menuButtonsForRole(
   includeAsk = true,
 ): Array<{ id: string; label: string }> {
   if (actor.actorRole === "staff") {
-    const fourth = actor.canChargeApprovedWallet
-      ? { id: "/approvals", label: channel === "whatsapp" ? "Wallet Approvals" : "🏦 Wallet Approvals" }
-      : { id: "/my", label: channel === "whatsapp" ? "My Recent" : "📋 My Recent Registrations" };
     if (channel === "whatsapp") {
       return [
         { id: "/single", label: "1 Pilgrim (Direct)" },
         { id: "/for_agent", label: "For Travel Agent" },
         { id: "/bulk", label: "Group (2–20)" },
-        fourth,
       ];
     }
     return [
       { id: "/single", label: "👤 1 Pilgrim (Direct)" },
       { id: "/for_agent", label: "🏢 For Travel Agent" },
       { id: "/bulk", label: "👥 Group (2–20)" },
-      fourth,
-      ...(actor.canChargeApprovedWallet ? [{ id: "/my", label: "📋 My Recent Registrations" }] : []),
-      { id: "/help", label: "ℹ️ How it works / Help" },
+      ...(actor.canChargeApprovedWallet
+        ? [{ id: "/approvals", label: "🏦 Wallet Approvals" }]
+        : []),
+      { id: "/my", label: "📋 My Recent Registrations" },
+      { id: "/help", label: "ℹ️ Commands & Help" },
     ];
   }
 
@@ -402,9 +616,12 @@ function menuButtonsForRole(
 
 function roleGreetingTitle(actor: ResolvedChannelActor): string {
   if (actor.actorRole === "staff") {
-    return actor.canDirectBook
-      ? `FlyRaudah Staff Desk — ${actor.profileName} (Direct Booking ⚡)`
-      : `FlyRaudah Staff Desk — ${actor.profileName}`;
+    const depts = (actor.departments ?? [])
+      .map((d) => STAFF_DEPT_LABELS[d])
+      .filter(Boolean);
+    const deptLine = depts.length ? `\nDepartments: ${depts.join(" · ")}` : "";
+    const directTag = actor.canDirectBook ? " ⚡" : "";
+    return `FlyRaudah Staff Desk · ${actor.profileName || "Staff"}${directTag}${deptLine}`;
   }
   if (actor.actorRole === "agent") {
     return `FlyRaudah Agent Desk — ${actor.agentName || actor.profileName}${actor.agentCode ? ` (${actor.agentCode})` : ""}`;
@@ -468,6 +685,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
       : "4. Review the summary and tap 'Yes, submit'.",
     "",
     "Quick commands:",
+    "• /menu — Show the main menu anytime (keeps your active draft)",
     "• /new or /start — Start a new pilgrim registration (register as many as you need)",
     "• /bulk 3 — Register a group (2–20 pilgrims)",
     ...(actor.actorRole === "staff"
@@ -482,6 +700,14 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
                 "• /pay_wallet <REF> — Charge an approved Agent Wallet booking",
               ]
             : []),
+          "",
+          "Cross-Department Booking Hub:",
+          "• /booking <REF> (or type RDH-...) — Open live Booking Hub card",
+          "• /find <query> — Search bookings by name, phone, passport, or ref",
+          "• /visa <REF> <pending|submitted|approved|rejected> [visaNo] [notes] — Update Visa status",
+          "• /passport <REF> <received|verified|submitted_embassy|issue_flagged|returned> [notes] — Update Passport status",
+          "• /handoff <REF> <registration|passport|visa|finance|operations> [note] — Handoff booking to a department",
+          "• /note <REF> <note> — Add a cross-department booking note",
         ]
       : []),
     ...(actor.actorRole === "agent"
@@ -496,6 +722,8 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
       : []),
     "• /my — View your recent registrations & booking references",
     "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
+    "• /human — Pause bot & request live assistance from a FlyRaudah team member",
+    "• /bot — Resume the automated assistant after human support",
     "• /status — See what details you've entered so far",
     "• /back — Go back to the previous step",
     "• /cancel — Cancel current draft and start over",
@@ -633,6 +861,16 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     effectiveCmd = await resolveTerminalFallbackQuickChoice(session, rawText);
   }
 
+  const isBareStaffBookingRef =
+    (msg.type === "text" || msg.type === "button") &&
+    canUseBookingHub(actor) &&
+    BARE_BOOKING_REF_RE.test(effectiveCmd) &&
+    !(
+      session.status === "collecting" &&
+      hasStartedDraft(session) &&
+      (session.currentStep === "awaiting_name" || session.currentStep === "awaiting_contact")
+    );
+
   const isWalletOrPaymentCommand =
     (msg.type === "text" || msg.type === "button") &&
     (PAY_PAYSTACK_CB_RE.test(effectiveCmd) ||
@@ -649,18 +887,46 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       REVOKE_WALLET_CMD_RE.test(effectiveCmd) ||
       PAY_WAL_CB_RE.test(effectiveCmd) ||
       PAY_WALLET_CMD_RE.test(effectiveCmd) ||
-      APPROVALS_CMD_RE.test(effectiveCmd));
+      APPROVALS_CMD_RE.test(effectiveCmd) ||
+      BOOKING_CMD_RE.test(effectiveCmd) ||
+      FIND_CMD_RE.test(effectiveCmd) ||
+      VISA_CMD_RE.test(effectiveCmd) ||
+      PASSPORT_CMD_RE.test(effectiveCmd) ||
+      HANDOFF_CMD_RE.test(effectiveCmd) ||
+      NOTE_CMD_RE.test(effectiveCmd) ||
+      BK_OPEN_CB_RE.test(effectiveCmd) ||
+      BK_VISA_CB_RE.test(effectiveCmd) ||
+      BK_VISA_SET_CB_RE.test(effectiveCmd) ||
+      BK_PASS_CB_RE.test(effectiveCmd) ||
+      BK_PASS_SET_CB_RE.test(effectiveCmd) ||
+      BK_HANDOFF_CB_RE.test(effectiveCmd) ||
+      BK_HO_SET_CB_RE.test(effectiveCmd) ||
+      BK_NOTE_CB_RE.test(effectiveCmd) ||
+      isBareStaffBookingRef);
+
+  const isAwaitingDeptNote = Boolean(
+    (msg.type === "text" || msg.type === "button") &&
+      canUseBookingHub(actor) &&
+      sessionDataPre.awaitingDeptInput === "note" &&
+      typeof sessionDataPre.activeBookingId === "string" &&
+      sessionDataPre.activeBookingId,
+  );
 
   const isIdentityOrMetaCommand =
     (msg.type === "text" || msg.type === "button") &&
     (LINK_CODE_RE.test(effectiveCmd) ||
       AGENT_CMD_RE.test(effectiveCmd) ||
+      MENU_CMD_RE.test(effectiveCmd) ||
+      HUMAN_HELP_CMD_RE.test(effectiveCmd) ||
+      BOT_RESUME_CMD_RE.test(effectiveCmd) ||
       /^\/?(logout|unlink|whoami|my|recent|help)$/i.test(effectiveCmd) ||
       isWalletOrPaymentCommand);
 
   const wantsNewFromSubmitted =
+    !session.humanTakeover &&
     session.status === "pending_review" &&
     !isIdentityOrMetaCommand &&
+    !isAwaitingDeptNote &&
     (/^\/?(start|new|single|new registration|register (?:another|1)(?:\s+pilgrim)?)$/i.test(effectiveCmd) ||
       /^\/bulk(?:_custom|\s|$)/i.test(effectiveCmd) ||
       (actor.actorRole === "staff" && (FOR_AGENT_CMD_RE.test(effectiveCmd) || DIRECT_CMD_RE.test(effectiveCmd))) ||
@@ -673,7 +939,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   let resumed = false;
   const firstTurn = !session.lastMessageAt;
-  if (session.status === "expired" && !isIdentityOrMetaCommand) {
+  if (!session.humanTakeover && session.status === "expired" && !isIdentityOrMetaCommand && !isAwaitingDeptNote) {
     const command = effectiveCmd.replace(/^\//, "").toLowerCase();
     if (command === "resume" || command === "1") {
       session = await transitionStatus(session.id, "collecting", "user");
@@ -743,6 +1009,39 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     return { session, deduped: true };
   }
 
+  /* ── 0. Human Takeover Gate (keep bot silent while staff chats live) ─────── */
+
+  if (session.humanTakeover) {
+    if ((msg.type === "text" || msg.type === "button") && BOT_RESUME_CMD_RE.test(effectiveCmd)) {
+      session = await clearSessionAssistance(session.id, { resumeBot: true });
+      if (session.status === "expired") {
+        await transitionStatus(session.id, "cancelled", "user");
+        session = await getOrCreateSession(msg.channel, msg.channelUserId);
+      }
+      session = await syncActorToSession(session, actor);
+      const buttons = menuButtonsForRole(msg.channel, actor, true);
+      session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "🤖 Automated assistant resumed! How can I help you?",
+          buttons,
+        },
+      };
+    }
+    const [touched] = await db
+      .update(aiRegistrationSessionsTable)
+      .set({
+        needsAssistance: true,
+        lastMessageAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(aiRegistrationSessionsTable.id, session.id))
+      .returning();
+    return { session: touched ?? session, deduped: false };
+  }
+
   // Keep linked Staff/Agent metadata attached to active collecting sessions
   session = await syncActorToSession(session, actor);
 
@@ -757,6 +1056,83 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   /* ── 1. Identity & Deep-Link Commands (ALWAYS checked before step answers!) ── */
 
   if (msg.type === "text" || msg.type === "button") {
+    // 1a0. Human handoff request (/human, /support, /help_human, "talk to human", "speak to staff", "need human help")
+    if (HUMAN_HELP_CMD_RE.test(trimmedCmd)) {
+      session = await flagSessionAssistance(session.id, "user_requested_human", {
+        humanTakeover: true,
+      });
+      const displayLabel =
+        actor.profileName ||
+        session.displayName ||
+        msg.displayName ||
+        session.phone ||
+        session.channelUserId;
+      await notifyAssistanceStaff(session, displayLabel);
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "🙋 A FlyRaudah team member has been notified and will reply right here shortly.\n\nSend /bot anytime to return to the automated assistant.",
+        },
+      };
+    }
+
+    // 1a1. /bot or /resume_bot (when bot is already active)
+    if (BOT_RESUME_CMD_RE.test(trimmedCmd)) {
+      session = await clearSessionAssistance(session.id, { resumeBot: true });
+      if (session.status === "expired") {
+        await transitionStatus(session.id, "cancelled", "user");
+        session = await getOrCreateSession(msg.channel, msg.channelUserId);
+        session = await syncActorToSession(session, actor);
+      }
+      const buttons = menuButtonsForRole(msg.channel, actor, true);
+      session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "🤖 Automated assistant resumed! How can I help you?",
+          buttons,
+        },
+      };
+    }
+
+    // 1a2. /menu — clean role menu without discarding any active draft
+    if (MENU_CMD_RE.test(trimmedCmd)) {
+      session = await patchTransientSessionData(session, {
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
+        activeBookingId: undefined,
+        activeBookingAction: undefined,
+        awaitingDeptInput: undefined,
+        lastFeedback: undefined,
+      });
+      const buttons = menuButtonsForRole(msg.channel, actor, true);
+      session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
+      const curData = (session.collectedData as Record<string, unknown>) || {};
+      const draftHint = hasStartedDraft(session)
+        ? `Active draft in progress${curData.fullName ? ` (${curData.fullName})` : ""}. Send /status to resume it or /cancel to start fresh.`
+        : actor.actorRole === "staff"
+          ? "Send a passport photo to register, /booking <REF> or /find <name> to open any booking, or pick an option below."
+          : "Send a passport photo (or full name) to begin, or choose an option below.";
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: [
+            roleGreetingTitle(actor),
+            "",
+            draftHint,
+            "",
+            "Send /help for all commands or /human to talk to our team.",
+          ].join("\n"),
+          buttons,
+        },
+      };
+    }
+
     // 1a. Portal Link Code (LINK-XXXXXX, /start LINK-XXXXXX, /link LINK-XXXXXX)
     const linkMatch = trimmedCmd.match(LINK_CODE_RE);
     if (linkMatch) {
@@ -1072,11 +1448,104 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     if (APPROVALS_CMD_RE.test(trimmedCmd)) {
       return handleListWalletApprovalsAction(session, actor);
     }
+
+    // 1o. Staff Cross-Department Booking Hub: /booking <REF>, bare RDH-..., or bk_open:<bookingId>
+    const bookingCmdMatch = trimmedCmd.match(BOOKING_CMD_RE);
+    const bkOpenMatch = trimmedCmd.match(BK_OPEN_CB_RE);
+    const bareBookingRefMatch = isBareStaffBookingRef ? trimmedCmd.match(BARE_BOOKING_REF_RE) : null;
+    if (bookingCmdMatch || bkOpenMatch || bareBookingRefMatch) {
+      return handleStaffOpenBookingAction(
+        session,
+        actor,
+        bkOpenMatch?.[1] ?? bookingCmdMatch?.[1] ?? bareBookingRefMatch?.[1],
+      );
+    }
+
+    // 1p. Staff Booking Search: /find <name|phone|passport|REF>
+    const findMatch = trimmedCmd.match(FIND_CMD_RE);
+    if (findMatch) {
+      return handleStaffFindBookingsAction(session, actor, findMatch[1]);
+    }
+
+    // 1q. Staff Visa Update: /visa <REF> <status> [visaNumber] [notes...] | bk_visa:<id> | bk_visa_set:<id>:<status>
+    const bkVisaSetMatch = trimmedCmd.match(BK_VISA_SET_CB_RE);
+    if (bkVisaSetMatch) {
+      return handleStaffVisaSetAction(session, actor, bkVisaSetMatch[1], bkVisaSetMatch[2]);
+    }
+    const bkVisaMatch = trimmedCmd.match(BK_VISA_CB_RE);
+    if (bkVisaMatch) {
+      return handleStaffVisaPickerAction(session, actor, bkVisaMatch[1]);
+    }
+    const visaCmdMatch = trimmedCmd.match(VISA_CMD_RE);
+    if (visaCmdMatch) {
+      return handleStaffVisaCommandAction(session, actor, visaCmdMatch[1]);
+    }
+
+    // 1r. Staff Passport Update: /passport <REF> <status> [notes...] | bk_pass:<id> | bk_pass_set:<id>:<status>
+    const bkPassSetMatch = trimmedCmd.match(BK_PASS_SET_CB_RE);
+    if (bkPassSetMatch) {
+      return handleStaffPassportSetAction(session, actor, bkPassSetMatch[1], bkPassSetMatch[2]);
+    }
+    const bkPassMatch = trimmedCmd.match(BK_PASS_CB_RE);
+    if (bkPassMatch) {
+      return handleStaffPassportPickerAction(session, actor, bkPassMatch[1]);
+    }
+    const passportCmdMatch = trimmedCmd.match(PASSPORT_CMD_RE);
+    if (passportCmdMatch) {
+      return handleStaffPassportCommandAction(session, actor, passportCmdMatch[1]);
+    }
+
+    // 1s. Staff Department Handoff: /handoff <REF> <dept> [note...] | bk_handoff:<id> | bk_ho_set:<id>:<dept>
+    const bkHoSetMatch = trimmedCmd.match(BK_HO_SET_CB_RE);
+    if (bkHoSetMatch) {
+      return handleStaffHandoffSetAction(session, actor, bkHoSetMatch[1], bkHoSetMatch[2]);
+    }
+    const bkHandoffMatch = trimmedCmd.match(BK_HANDOFF_CB_RE);
+    if (bkHandoffMatch) {
+      return handleStaffHandoffPickerAction(session, actor, bkHandoffMatch[1]);
+    }
+    const handoffCmdMatch = trimmedCmd.match(HANDOFF_CMD_RE);
+    if (handoffCmdMatch) {
+      return handleStaffHandoffCommandAction(session, actor, handoffCmdMatch[1]);
+    }
+
+    // 1t. Staff Department Note: /note <REF> <note text> | bk_note:<id>
+    const bkNoteMatch = trimmedCmd.match(BK_NOTE_CB_RE);
+    if (bkNoteMatch) {
+      return handleStaffNotePromptAction(session, actor, bkNoteMatch[1]);
+    }
+    const noteCmdMatch = trimmedCmd.match(NOTE_CMD_RE);
+    if (noteCmdMatch) {
+      return handleStaffNoteCommandAction(session, actor, noteCmdMatch[1]);
+    }
+  }
+
+  /* ── 1u. Staff Awaiting Department Note Input Capture ─────────────────────── */
+
+  if (
+    (msg.type === "text" || msg.type === "button") &&
+    trimmedCmd &&
+    !trimmedCmd.startsWith("/") &&
+    canUseBookingHub(actor)
+  ) {
+    const preNoteData = (session.collectedData as Record<string, unknown>) || {};
+    if (
+      preNoteData.awaitingDeptInput === "note" &&
+      typeof preNoteData.activeBookingId === "string" &&
+      preNoteData.activeBookingId
+    ) {
+      return handleStaffNoteTextCapture(session, actor, preNoteData.activeBookingId, trimmedCmd);
+    }
   }
 
   /* ── 2. Status & Pending-Review Handling ─────────────────────────────────── */
 
   if (/^\/?status$/i.test(trimmedCmd)) {
+    session = await patchTransientSessionData(session, {
+      activeBookingId: undefined,
+      activeBookingAction: undefined,
+      awaitingDeptInput: undefined,
+    });
     const d = (session.collectedData as Record<string, any>) || {};
     const selectedPkg = d.packageId
       ? d.packageId === "staff_assign"
@@ -1248,13 +1717,19 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       activeData.awaitingBulkCount ||
       activeData.awaitingAgentSelect ||
       activeData.bulkId ||
-      activeData.quickChoices
+      activeData.quickChoices ||
+      activeData.activeBookingId ||
+      activeData.activeBookingAction ||
+      activeData.awaitingDeptInput
     ) {
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
+        activeBookingId: undefined,
+        activeBookingAction: undefined,
+        awaitingDeptInput: undefined,
         bulkId: undefined,
         bulkSize: undefined,
         bulkIndex: undefined,
@@ -1398,7 +1873,15 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   if (/^\/?back$/i.test(trimmedCmd)) {
     let stepped = session;
-    if (activeData.awaitingAgentSelect) {
+    if (activeData.activeBookingId || activeData.activeBookingAction || activeData.awaitingDeptInput) {
+      stepped = await patchTransientSessionData(session, {
+        activeBookingId: undefined,
+        activeBookingAction: undefined,
+        awaitingDeptInput: undefined,
+        quickChoices: undefined,
+        lastFeedback: undefined,
+      });
+    } else if (activeData.awaitingAgentSelect) {
       stepped = await mergeCollectedData(session.id, {
         awaitingAgentSelect: undefined,
         agentSearchQuery: undefined,
@@ -1517,17 +2000,33 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   if ((msg.type === "image" || msg.type === "document") && msg.mediaBase64) {
     const curImgData = (current.collectedData as Record<string, any>) || {};
-    if (curImgData.awaitingBulkCount || curImgData.awaitingAgentSelect) {
+    if (
+      curImgData.awaitingBulkCount ||
+      curImgData.awaitingAgentSelect ||
+      curImgData.activeBookingId ||
+      curImgData.activeBookingAction ||
+      curImgData.awaitingDeptInput
+    ) {
       current = await mergeCollectedData(current.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
+        activeBookingId: undefined,
+        activeBookingAction: undefined,
+        awaitingDeptInput: undefined,
       });
     }
     current = await handlePassportImage(current, msg.mediaBase64, msg.mediaMimeType, msg.channelMessageId);
   } else if ((msg.type === "text" || msg.type === "button") && trimmedCmd) {
     const curData = (current.collectedData as Record<string, any>) || {};
+    if (curData.activeBookingId || curData.activeBookingAction || curData.awaitingDeptInput) {
+      current = await patchTransientSessionData(current, {
+        activeBookingId: undefined,
+        activeBookingAction: undefined,
+        awaitingDeptInput: undefined,
+      });
+    }
 
     // Handle active Travel Agent selection BEFORE Company Q&A so agency names are never hijacked!
     if (curData.awaitingAgentSelect) {
@@ -3094,6 +3593,784 @@ async function handleListWalletApprovalsAction(
   };
 }
 
+/* ── Cross-Department Booking Collaboration Hub (Linked Staff / Admin) ─────── */
+
+const STAFF_ONLY_COLLAB_MSG =
+  "Booking Hub commands are available to linked FlyRaudah Staff accounts. Connect your Staff account via Admin Portal → WhatsApp & Telegram Desk.";
+
+const STAFF_NO_DEPT_COLLAB_MSG =
+  "⚠️ Your Staff account does not have operational department permissions to access the Booking Hub. Ask an Admin to grant a department permission.";
+
+function checkBookingHubAccess(actor: ResolvedChannelActor): string | null {
+  if (!isLinkedStaff(actor)) return STAFF_ONLY_COLLAB_MSG;
+  if (!canUseBookingHub(actor)) return STAFF_NO_DEPT_COLLAB_MSG;
+  return null;
+}
+
+function formatDepartmentLogSummary(
+  entry: StaffBookingHubCard["departmentLogs"][number],
+): string {
+  const actorTag = entry.actorName || "Staff";
+  if (entry.type === "handoff") {
+    const target = entry.targetDepartment
+      ? STAFF_DEPT_LABELS[entry.targetDepartment] || entry.targetDepartment
+      : "Team";
+    return `🔁 ${actorTag} → ${target}${entry.note ? `: ${entry.note}` : ""}`;
+  }
+  if (entry.type === "visa") {
+    return `🛂 ${actorTag} set Visa: ${entry.status || "updated"}${entry.note ? ` (${entry.note})` : ""}`;
+  }
+  if (entry.type === "passport") {
+    return `📘 ${actorTag} set Passport: ${entry.status || "updated"}${entry.note ? ` (${entry.note})` : ""}`;
+  }
+  return `📝 ${actorTag}: ${entry.note || "Note added"}`;
+}
+
+async function renderStaffBookingHubCard(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  card: StaffBookingHubCard,
+  notice?: string,
+): Promise<AgentTurnResult> {
+  const isTg = session.channel === "telegram";
+  const canVisa = staffHasDepartment(actor, "visa");
+  const canPassport = canUpdatePassportStatus(actor);
+  const canFinance = staffHasDepartment(actor, "finance");
+
+  const payLabel =
+    card.balanceNgn <= 0 && card.totalPrice > 0
+      ? `Paid in Full ✅ (${formatNaira(card.amountPaid)})`
+      : card.amountPaid > 0
+        ? `Partial (${formatNaira(card.amountPaid)} paid · Bal: ${formatNaira(card.balanceNgn)})`
+        : `Unpaid (Bal: ${formatNaira(card.balanceNgn)})`;
+
+  const recentLogs = [...(card.departmentLogs ?? [])]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 2);
+
+  const actions: Array<{ id: string; label: string }> = [];
+  if (canVisa) {
+    actions.push({
+      id: `bk_visa:${card.bookingId}`,
+      label: isTg ? "🛂 Update Visa Status" : "Update Visa Status",
+    });
+  }
+  if (canPassport) {
+    actions.push({
+      id: `bk_pass:${card.bookingId}`,
+      label: isTg ? "📘 Update Passport Status" : "Update Passport Status",
+    });
+  }
+  if (canFinance && card.balanceNgn > 0) {
+    actions.push({
+      id: `pay_paystack:${card.bookingId}`,
+      label: isTg ? "💳 Send Paystack Link" : "Send Paystack Link",
+    });
+    if (card.agentId && actor.canChargeApprovedWallet) {
+      actions.push({
+        id: `req_wallet:${card.bookingId}`,
+        label: isTg ? "🏦 Request Wallet" : "Request Wallet",
+      });
+    }
+  }
+  actions.push({
+    id: `bk_handoff:${card.bookingId}`,
+    label: isTg ? "🔁 Handoff to Dept" : "Handoff to Dept",
+  });
+  actions.push({
+    id: `bk_note:${card.bookingId}`,
+    label: isTg ? "📝 Add Dept Note" : "Add Dept Note",
+  });
+
+  const choices = quickChoicesFromButtons(actions);
+  const updated = await patchTransientSessionData(session, {
+    activeBookingId: card.bookingId,
+    activeBookingAction: undefined,
+    awaitingDeptInput: undefined,
+    quickChoices: choices,
+    lastFeedback: undefined,
+  });
+
+  const lines = [
+    ...(notice ? [notice, ""] : []),
+    `📋 Booking Hub · ${card.reference}`,
+    `• Pilgrim: ${card.fullName}${card.phone ? ` (${card.phone})` : ""}`,
+    `• Passport: ${card.passportNumber || "Not set"}${card.passportExpiry ? ` · Exp: ${card.passportExpiry}` : ""}`,
+    `• Package: ${card.packageName || "Not assigned"}`,
+    ...(card.agentName ? [`• Agency: ${agentLabel(card.agentName, card.agentCode)}`] : []),
+    `• Booking Status: ${formatBookingStatusLabel(card.bookingStatus)}`,
+    `• Payment: ${payLabel}`,
+    `• Passport Status: ${formatPassportStatusLabel(card.passportStatus)}${card.passportStatusNotes ? ` — ${card.passportStatusNotes}` : ""}`,
+    `• Visa Status: ${formatVisaStatusLabel(card.visaStatus)}${card.visaNumber ? ` · #${card.visaNumber}` : ""}${card.visaNotes ? ` — ${card.visaNotes}` : ""}`,
+    ...(card.activeDepartment
+      ? [`• Active Dept: ${STAFF_DEPT_LABELS[card.activeDepartment] || card.activeDepartment}`]
+      : []),
+    ...(recentLogs.length
+      ? ["", "Recent Dept Activity:", ...recentLogs.map((entry) => `  ${formatDepartmentLogSummary(entry)}`)]
+      : []),
+    ...(hasStartedDraft(updated)
+      ? ["", "(Your active registration draft is preserved — send /status to resume it.)"]
+      : []),
+  ];
+
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: lines.join("\n"),
+      buttons: actions,
+    },
+  };
+}
+
+async function handleStaffOpenBookingAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const data = (session.collectedData as Record<string, unknown>) || {};
+  const target =
+    refOrId?.trim() ||
+    (typeof data.activeBookingId === "string" ? data.activeBookingId.trim() : "");
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Please specify a booking reference, e.g. /booking RDH-123456 — or send /find <name|phone|passport> to search.",
+      },
+    };
+  }
+  const card = await lookupBookingForStaff(target);
+  if (!card) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `Booking "${target}" was not found. Try /find <name, phone, or passport> to search.`,
+      },
+    };
+  }
+  return renderStaffBookingHubCard(session, actor, card);
+}
+
+async function handleStaffFindBookingsAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  rawQuery?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const query = rawQuery?.trim() ?? "";
+  if (!query) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Usage: /find <name, phone, passport number, or booking ref>\nExample: /find Musa Kano",
+      },
+    };
+  }
+  const matches = await searchBookingsForStaff(query, 5);
+  if (!matches.length) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `No bookings matched "${query}". Try another name, phone number, passport number, or booking reference.`,
+      },
+    };
+  }
+  if (matches.length === 1) {
+    return renderStaffBookingHubCard(session, actor, matches[0]);
+  }
+
+  const isTg = session.channel === "telegram";
+  const choices: QuickChoice[] = matches.map((c, idx) => ({
+    key: String(idx + 1),
+    action: `bk_open:${c.bookingId}`,
+  }));
+  const updated = await patchTransientSessionData(session, {
+    quickChoices: choices,
+    activeBookingAction: undefined,
+    awaitingDeptInput: undefined,
+    lastFeedback: undefined,
+  });
+
+  const lines = [
+    `🔎 Found ${matches.length} bookings matching "${query}":`,
+    "",
+    ...matches.map(
+      (c, idx) =>
+        `${idx + 1}. ${c.reference} · ${c.fullName}${c.packageName ? ` · ${c.packageName}` : ""} · Pass: ${formatPassportStatusLabel(c.passportStatus)} · Visa: ${formatVisaStatusLabel(c.visaStatus)}`,
+    ),
+    "",
+    isTg
+      ? "Tap a booking below to open its Booking Hub."
+      : `Reply with a number (1–${matches.length}) to open its Booking Hub.`,
+  ];
+
+  const buttons = isTg
+    ? matches.map((c, idx) => ({
+        id: `bk_open:${c.bookingId}`,
+        label: `${idx + 1}. ${c.reference} — ${c.fullName.slice(0, 22)}`,
+      }))
+    : undefined;
+
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: lines.join("\n"),
+      buttons,
+      suppressButtonMenu: !isTg ? true : undefined,
+    },
+  };
+}
+
+async function handleStaffVisaPickerAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  if (!staffHasDepartment(actor, "visa")) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ You need Visa Management permission to update visa status." },
+    };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  const isTg = session.channel === "telegram";
+  const buttons: Array<{ id: string; label: string }> = [
+    { id: `bk_visa_set:${card.bookingId}:pending`, label: isTg ? "⏳ Pending" : "Pending" },
+    { id: `bk_visa_set:${card.bookingId}:submitted`, label: isTg ? "📤 Submitted" : "Submitted" },
+    { id: `bk_visa_set:${card.bookingId}:approved`, label: isTg ? "✅ Approved" : "Approved" },
+    { id: `bk_visa_set:${card.bookingId}:rejected`, label: isTg ? "❌ Rejected" : "Rejected" },
+    { id: `bk_open:${card.bookingId}`, label: isTg ? "⬅️ Back to Booking Hub" : "Back to Booking Hub" },
+  ];
+  const updated = await patchTransientSessionData(session, {
+    activeBookingId: card.bookingId,
+    activeBookingAction: "visa",
+    awaitingDeptInput: undefined,
+    quickChoices: quickChoicesFromButtons(buttons),
+  });
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: [
+        `🛂 Update Visa Status · ${card.reference} (${card.fullName})`,
+        `Current Visa Status: ${formatVisaStatusLabel(card.visaStatus)}${card.visaNumber ? ` · #${card.visaNumber}` : ""}`,
+        "",
+        `Pick a new status below, or send:\n/visa ${card.reference} approved <VISA_NO> [notes]`,
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
+async function handleStaffVisaSetAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+  rawStatus: string,
+  visaNumber?: string,
+  notes?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const status = normalizeVisaStatusToken(rawStatus);
+  if (!status) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Invalid visa status. Use one of: pending, submitted, approved, rejected.",
+      },
+    };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  try {
+    const updatedCard = await updateVisaFromChannel({
+      bookingId: card.bookingId,
+      staffProfileId: actor.profileId!,
+      staffRole: actor.profileRole || "staff",
+      staffName: actor.profileName || "Staff",
+      status,
+      visaNumber: visaNumber?.trim() || undefined,
+      notes: notes?.trim() || undefined,
+      rejectionReason: status === "rejected" ? notes?.trim() || undefined : undefined,
+      notifyPilgrim: true,
+    });
+    return renderStaffBookingHubCard(
+      session,
+      actor,
+      updatedCard,
+      `✅ Visa updated to ${formatVisaStatusLabel(status)}${visaNumber ? ` (#${visaNumber})` : ""} — synced live to website!`,
+    );
+  } catch (err) {
+    if (err instanceof DepartmentActionError) {
+      return { session, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId: card.bookingId }, "Channel visa update failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not update visa status right now. Please try again." },
+    };
+  }
+}
+
+async function handleStaffVisaCommandAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  rawArgs?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const args = rawArgs?.trim() ?? "";
+  if (!args) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Usage: /visa <REF> <pending|submitted|approved|rejected> [visaNumber] [notes...]\nExample: /visa RDH-123456 approved VSA-998811 Issued",
+      },
+    };
+  }
+  const parts = args.split(/\s+/);
+  const refOrId = parts[0];
+  if (parts.length === 1) {
+    return handleStaffVisaPickerAction(session, actor, refOrId);
+  }
+  const status = normalizeVisaStatusToken(parts[1]);
+  if (!status) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `Invalid visa status "${parts[1]}". Valid statuses: pending, submitted, approved, rejected.`,
+      },
+    };
+  }
+  let visaNumber: string | undefined;
+  let notes: string | undefined;
+  if (parts.length >= 3) {
+    const candidate = parts[2];
+    const looksLikeVisaNo =
+      status === "approved" ||
+      (/^[A-Za-z0-9][A-Za-z0-9/-]{3,30}$/.test(candidate) && /\d/.test(candidate));
+    if (looksLikeVisaNo) {
+      visaNumber = candidate;
+      notes = parts.slice(3).join(" ").trim() || undefined;
+    } else {
+      notes = parts.slice(2).join(" ").trim() || undefined;
+    }
+  }
+  return handleStaffVisaSetAction(session, actor, refOrId, status, visaNumber, notes);
+}
+
+async function handleStaffPassportPickerAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  if (!canUpdatePassportStatus(actor)) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ You need Passports or Bookings permission to update passport status." },
+    };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  const isTg = session.channel === "telegram";
+  const buttons: Array<{ id: string; label: string }> = [
+    { id: `bk_pass_set:${card.bookingId}:received`, label: isTg ? "📥 Received" : "Received" },
+    { id: `bk_pass_set:${card.bookingId}:verified`, label: isTg ? "✅ Verified" : "Verified" },
+    { id: `bk_pass_set:${card.bookingId}:embassy`, label: isTg ? "🏛️ Submitted to Embassy" : "Submitted to Embassy" },
+    { id: `bk_pass_set:${card.bookingId}:issue`, label: isTg ? "⚠️ Issue Flagged" : "Issue Flagged" },
+    { id: `bk_pass_set:${card.bookingId}:returned`, label: isTg ? "↩️ Returned" : "Returned" },
+    { id: `bk_open:${card.bookingId}`, label: isTg ? "⬅️ Back to Booking Hub" : "Back to Booking Hub" },
+  ];
+  const updated = await patchTransientSessionData(session, {
+    activeBookingId: card.bookingId,
+    activeBookingAction: "passport",
+    awaitingDeptInput: undefined,
+    quickChoices: quickChoicesFromButtons(buttons),
+  });
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: [
+        `📘 Update Passport Status · ${card.reference} (${card.fullName})`,
+        `Current Passport Status: ${formatPassportStatusLabel(card.passportStatus)}${card.passportStatusNotes ? ` — ${card.passportStatusNotes}` : ""}`,
+        "",
+        `Pick a new status below, or send:\n/passport ${card.reference} verified [notes]`,
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
+async function handleStaffPassportSetAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+  rawStatus: string,
+  notes?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const passportStatus = normalizePassportStatusToken(rawStatus);
+  if (!passportStatus) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Invalid passport status. Use one of: received, verified, submitted_embassy, issue_flagged, returned.",
+      },
+    };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  try {
+    const updatedCard = await updatePassportFromChannel({
+      bookingId: card.bookingId,
+      staffProfileId: actor.profileId!,
+      staffRole: actor.profileRole || "staff",
+      staffName: actor.profileName || "Staff",
+      passportStatus,
+      notes: notes?.trim() || undefined,
+    });
+    return renderStaffBookingHubCard(
+      session,
+      actor,
+      updatedCard,
+      `✅ Passport updated to ${formatPassportStatusLabel(passportStatus)} — synced live to website!`,
+    );
+  } catch (err) {
+    if (err instanceof DepartmentActionError) {
+      return { session, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId: card.bookingId }, "Channel passport update failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not update passport status right now. Please try again." },
+    };
+  }
+}
+
+async function handleStaffPassportCommandAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  rawArgs?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const args = rawArgs?.trim() ?? "";
+  if (!args) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Usage: /passport <REF> <received|verified|submitted_embassy|issue_flagged|returned> [notes...]\nExample: /passport RDH-123456 verified Bio page matches",
+      },
+    };
+  }
+  const parts = args.split(/\s+/);
+  const refOrId = parts[0];
+  if (parts.length === 1) {
+    return handleStaffPassportPickerAction(session, actor, refOrId);
+  }
+  const status = normalizePassportStatusToken(parts[1]);
+  if (!status) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `Invalid passport status "${parts[1]}". Valid statuses: received, verified, submitted_embassy, issue_flagged, returned.`,
+      },
+    };
+  }
+  const notes = parts.slice(2).join(" ").trim() || undefined;
+  return handleStaffPassportSetAction(session, actor, refOrId, status, notes);
+}
+
+async function handleStaffHandoffPickerAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  const isTg = session.channel === "telegram";
+  const buttons: Array<{ id: string; label: string }> = [
+    { id: `bk_ho_set:${card.bookingId}:passport`, label: isTg ? "📘 Passport Dept" : "Passport Dept" },
+    { id: `bk_ho_set:${card.bookingId}:visa`, label: isTg ? "🛂 Visa Dept" : "Visa Dept" },
+    { id: `bk_ho_set:${card.bookingId}:finance`, label: isTg ? "💳 Finance Dept" : "Finance Dept" },
+    { id: `bk_ho_set:${card.bookingId}:operations`, label: isTg ? "🧭 Operations / Ground" : "Operations Dept" },
+    { id: `bk_ho_set:${card.bookingId}:registration`, label: isTg ? "📋 Registration Desk" : "Registration Desk" },
+    { id: `bk_open:${card.bookingId}`, label: isTg ? "⬅️ Back to Booking Hub" : "Back to Booking Hub" },
+  ];
+  const updated = await patchTransientSessionData(session, {
+    activeBookingId: card.bookingId,
+    activeBookingAction: "handoff",
+    awaitingDeptInput: undefined,
+    quickChoices: quickChoicesFromButtons(buttons),
+  });
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: [
+        `🔁 Handoff Booking · ${card.reference} (${card.fullName})`,
+        "",
+        `Choose the department to notify, or send:\n/handoff ${card.reference} visa [optional note]`,
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
+async function handleStaffHandoffSetAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+  rawDept: string,
+  note?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const targetDepartment = normalizeDepartmentToken(rawDept);
+  if (!targetDepartment) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Invalid department. Use one of: registration, passport, visa, finance, operations.",
+      },
+    };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  try {
+    const result = await handoffBookingToDepartment({
+      bookingId: card.bookingId,
+      staffProfileId: actor.profileId!,
+      staffRole: actor.profileRole || "staff",
+      staffName: actor.profileName || "Staff",
+      targetDepartment,
+      note: note?.trim() || undefined,
+    });
+    const deptLabel = STAFF_DEPT_LABELS[targetDepartment];
+    return renderStaffBookingHubCard(
+      session,
+      actor,
+      result.card,
+      `🔁 Handed off to ${deptLabel} Dept (notified ${result.notifiedStaffCount} staff · ${result.notifiedChannels} chat alerts).`,
+    );
+  } catch (err) {
+    if (err instanceof DepartmentActionError) {
+      return { session, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId: card.bookingId }, "Channel department handoff failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not hand off this booking right now. Please try again." },
+    };
+  }
+}
+
+async function handleStaffHandoffCommandAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  rawArgs?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const args = rawArgs?.trim() ?? "";
+  if (!args) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Usage: /handoff <REF> <registration|passport|visa|finance|operations> [note...]\nExample: /handoff RDH-123456 visa Passport verified, ready for embassy",
+      },
+    };
+  }
+  const parts = args.split(/\s+/);
+  const refOrId = parts[0];
+  if (parts.length === 1) {
+    return handleStaffHandoffPickerAction(session, actor, refOrId);
+  }
+  const dept = normalizeDepartmentToken(parts[1]);
+  if (!dept) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `Invalid department "${parts[1]}". Valid departments: registration, passport, visa, finance, operations.`,
+      },
+    };
+  }
+  const note = parts.slice(2).join(" ").trim() || undefined;
+  return handleStaffHandoffSetAction(session, actor, refOrId, dept, note);
+}
+
+async function handleStaffNotePromptAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  refOrId: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  const updated = await patchTransientSessionData(session, {
+    activeBookingId: card.bookingId,
+    activeBookingAction: "note",
+    awaitingDeptInput: "note",
+    quickChoices: undefined,
+  });
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: [
+        `📝 Add Department Note · ${card.reference} (${card.fullName})`,
+        "",
+        "Send your note now — it will be saved directly to this booking's department log.",
+        `(Send /booking ${card.reference} or /menu to cancel.)`,
+      ].join("\n"),
+    },
+  };
+}
+
+async function handleStaffNoteTextCapture(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingId: string,
+  noteText: string,
+): Promise<AgentTurnResult> {
+  const cleared = await patchTransientSessionData(session, {
+    activeBookingAction: undefined,
+    awaitingDeptInput: undefined,
+  });
+  try {
+    const updatedCard = await addDepartmentNoteFromChannel({
+      bookingId,
+      staffProfileId: actor.profileId!,
+      staffRole: actor.profileRole || "staff",
+      staffName: actor.profileName || "Staff",
+      note: noteText.trim(),
+    });
+    return renderStaffBookingHubCard(
+      cleared,
+      actor,
+      updatedCard,
+      "✅ Department note saved & synced to website!",
+    );
+  } catch (err) {
+    if (err instanceof DepartmentActionError) {
+      return { session: cleared, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId }, "Channel department note failed");
+    return {
+      session: cleared,
+      deduped: false,
+      reply: { text: "⚠️ Could not save the department note right now. Please try again." },
+    };
+  }
+}
+
+async function handleStaffNoteCommandAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  rawArgs?: string,
+): Promise<AgentTurnResult> {
+  const denied = checkBookingHubAccess(actor);
+  if (denied) {
+    return { session, deduped: false, reply: { text: denied } };
+  }
+  const args = rawArgs?.trim() ?? "";
+  if (!args) {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Usage: /note <REF> <note text>\nExample: /note RDH-123456 Yellow card received at Kano desk",
+      },
+    };
+  }
+  const firstSpace = args.indexOf(" ");
+  if (firstSpace === -1) {
+    return handleStaffNotePromptAction(session, actor, args);
+  }
+  const refOrId = args.slice(0, firstSpace).trim();
+  const noteText = args.slice(firstSpace + 1).trim();
+  if (!noteText) {
+    return handleStaffNotePromptAction(session, actor, refOrId);
+  }
+  const card = await lookupBookingForStaff(refOrId);
+  if (!card) {
+    return { session, deduped: false, reply: { text: `Booking "${refOrId}" was not found.` } };
+  }
+  return handleStaffNoteTextCapture(session, actor, card.bookingId, noteText);
+}
+
 /* ── Verified Staff Instant Direct Booking ────────────────────────────────── */
 
 async function handleStaffInstantBook(
@@ -3126,7 +4403,7 @@ async function handleStaffInstantBook(
         session: nextSession,
         deduped: false,
         reply: {
-          text: `⚠️ Pilgrim ${sData.bulkIndex} could not be instant-booked (${reason}), so it was sent to Admin AI Registrations for review.\n\nPilgrim ${sData.bulkIndex + 1} of ${sData.bulkSize}: Send their passport photo or type their full name.`,
+          text: `⚠️ Pilgrim ${sData.bulkIndex} could not be instant-booked (${reason}), so it was sent to WhatsApp & Telegram Desk for review.\n\nPilgrim ${sData.bulkIndex + 1} of ${sData.bulkSize}: Send their passport photo or type their full name.`,
         },
       };
     }
@@ -3136,7 +4413,7 @@ async function handleStaffInstantBook(
       session: withChoices,
       deduped: false,
       reply: {
-        text: `⚠️ Could not instant-book (${reason}).\n\nI've submitted this draft to the Admin AI Registrations review queue instead so you can complete or override it there.`,
+        text: `⚠️ Could not instant-book (${reason}).\n\nI've submitted this draft to the WhatsApp & Telegram Desk review queue instead so you can complete or override it there.`,
         buttons,
       },
     };
@@ -3342,7 +4619,18 @@ async function handleStaffInstantBook(
       };
     }
 
-    const buttons = menuButtonsForRole(msg.channel, actor, false);
+    const buttons =
+      msg.channel === "whatsapp"
+        ? [
+            { id: `bk_open:${booking.id}`, label: "Open Booking Hub" },
+            { id: `bk_handoff:${booking.id}`, label: "Handoff to Dept" },
+            { id: "/new", label: "Register Another" },
+          ]
+        : [
+            { id: `bk_open:${booking.id}`, label: "📋 Open Booking Hub" },
+            { id: `bk_handoff:${booking.id}`, label: "🔁 Handoff to Dept" },
+            { id: "/new", label: "➕ Register Another" },
+          ];
     const approvedWithMenu = await persistQuickChoices(approvedSession, quickChoicesFromButtons(buttons));
     return {
       session: approvedWithMenu,
@@ -4091,19 +5379,21 @@ async function buildReplyWithChoices(
     case "awaiting_name": {
       if (showWelcomeGuide && !data.bulkId) {
         const buttons = menuButtonsForRole(session.channel, actor, true);
-        const cmdHint =
+        const bodyPrompt =
           actor.actorRole === "staff"
-            ? "Commands: /new · /for_agent · /bulk · /approvals · /my · /whoami · /help · /unlink"
-            : actor.isLinked
-              ? "Commands: /new · /bulk · /approvals · /my · /whoami · /status · /help · /unlink"
-              : "Commands: /new · /bulk · /ask · /my · /status · /help";
+            ? "Send a pilgrim's passport photo (or full name) to register, send /booking <REF> or /find <name> to collaborate on any booking, or pick an option below."
+            : "Choose an option below — or simply send a clear photo of the passport data page (or type a full name) right now to start for 1 pilgrim.";
+        const footerHint =
+          actor.actorRole === "staff"
+            ? "Send /help anytime for all commands."
+            : "Send /help for commands or /human to talk to our team.";
         const reply: OutboundReply = {
           text: [
             roleGreetingTitle(actor),
             "",
-            "Choose an option below — or simply send a clear photo of the passport data page (or type a full name) right now to start for 1 pilgrim.",
+            bodyPrompt,
             "",
-            cmdHint,
+            footerHint,
           ].join("\n"),
           buttons,
         };
@@ -4570,6 +5860,19 @@ async function handlePassportImage(
   if (await isR2Configured()) {
     r2Key = `passports/ai/${session.channel}/${createHash("sha256").update(channelMessageId).digest("hex")}.image`;
     await uploadToR2(r2Key, buffer, mime);
+    await db
+      .update(aiRegistrationMessagesTable)
+      .set({
+        body: "[Passport photo uploaded]",
+        mediaR2Key: r2Key,
+        mediaMimeType: mime,
+      })
+      .where(
+        and(
+          eq(aiRegistrationMessagesTable.sessionId, session.id),
+          eq(aiRegistrationMessagesTable.channelMessageId, `${session.channel}:${channelMessageId}`),
+        ),
+      );
   }
 
   let current = await attachPassportImage(session.id, { r2Key, hash });
@@ -4599,6 +5902,7 @@ async function handlePassportImage(
         extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1`,
       })
       .where(eq(aiRegistrationSessionsTable.id, session.id));
+    await flagSessionAssistance(session.id, "ocr_failed");
     return mergeCollectedData(session.id, {
       manualReview: true,
       lastFeedback: "Passport photo received! Our team will verify the details manually.",
@@ -4612,6 +5916,17 @@ async function handlePassportImage(
     await recordAudit(session.id, undefined, "extraction_rejected_quality", `ai:${outcome.provider}`, {
       rejectionReason: outcome.data.rejectionReason,
     });
+    const [bumped] = await db
+      .update(aiRegistrationSessionsTable)
+      .set({
+        extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(aiRegistrationSessionsTable.id, current.id))
+      .returning({ extractionAttempts: aiRegistrationSessionsTable.extractionAttempts });
+    if ((bumped?.extractionAttempts ?? current.extractionAttempts + 1) >= 2) {
+      await flagSessionAssistance(current.id, "ocr_failed");
+    }
     return mergeCollectedData(current.id, { lastFeedback: reason }, "system");
   }
 
@@ -4695,7 +6010,7 @@ async function finalizeSubmission(
       reviewers.map((profile) => ({
         id: randomUUID(),
         userId: profile.id,
-        title: "AI registration awaiting review",
+        title: "Channel registration awaiting review",
         message: "A channel registration is ready for review.",
         type: "booking" as const,
         link: "/admin/ai-registrations",

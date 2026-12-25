@@ -142,6 +142,7 @@ beforeAll(async () => {
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0007_ai_registration.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0008_ai_registration_reliability.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0031_ai_channel_links.sql"), "utf8"));
+  await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0032_channel_desk_and_dept_collab.sql"), "utf8"));
   await dbModule.pool.query("CREATE SEQUENCE IF NOT EXISTS bookings_id_number_seq START WITH 1001");
 
   queue = await import("../src/services/channels/ChannelQueue");
@@ -1331,7 +1332,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(staffWa, "instant_book", "button");
 
     const dupFallbackReply = mocks.twilioSend.mock.calls.at(-1)?.[1]?.text ?? "";
-    expect(dupFallbackReply).toContain("Admin AI Registrations");
+    expect(dupFallbackReply).toContain("WhatsApp & Telegram Desk");
     expect((await dbModule.pool.query("SELECT * FROM bookings")).rows).toHaveLength(1);
     const p2Sub = (
       await dbModule.pool.query("SELECT * FROM ai_registration_submissions WHERE status='pending_review'")
@@ -3437,5 +3438,425 @@ describe("real PostgreSQL + Express E2E layer", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("handles Live Conversations Inbox & Human Takeover E2E (/human silence, inbox filtering, markRead, staff reply, and bot resume)", async () => {
+    const pilgrimWa = "2348088881001";
+
+    // 1. Pilgrim starts chat and requests a human via /human
+    await waTurn(pilgrimWa, "/start");
+    mocks.twilioSend.mockClear();
+
+    await waTurn(pilgrimWa, "/human");
+    const handoffReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(handoffReply).toContain("team member has been notified");
+    expect(handoffReply).toContain("/bot");
+
+    const [pausedSession] = (
+      await dbModule.pool.query(
+        "SELECT * FROM ai_registration_sessions WHERE channel = 'whatsapp' AND channel_user_id = $1 ORDER BY created_at DESC LIMIT 1",
+        [pilgrimWa],
+      )
+    ).rows;
+    expect(pausedSession).toBeDefined();
+    expect(pausedSession.human_takeover).toBe(true);
+    expect(pausedSession.needs_assistance).toBe(true);
+    expect(pausedSession.assistance_reason).toBe("user_requested_human");
+    expect(pausedSession.assistance_requested_at).not.toBeNull();
+
+    // Admin notification created linking directly to ?tab=conversations&session=<id>
+    const adminNotifs = (
+      await dbModule.pool.query(
+        "SELECT * FROM notifications WHERE user_id = $1 AND type = 'support' ORDER BY created_at DESC",
+        [adminProfileId],
+      )
+    ).rows;
+    expect(adminNotifs.length).toBeGreaterThanOrEqual(1);
+    expect(adminNotifs[0].link).toContain(`?tab=conversations&session=${pausedSession.id}`);
+
+    // 2. Pilgrim sends a follow-up message while paused -> bot stays 100% silent (0 outbound bot replies!)
+    mocks.twilioSend.mockClear();
+    await waTurn(pilgrimWa, "Assalamu Alaikum, I need help with my Mahram visa requirements.");
+    expect(mocks.twilioSend).not.toHaveBeenCalled();
+
+    // 3. Admin lists conversations filtered by needs_assistance -> returns conversation with unreadCount >= 1 & counts summary
+    const listRes = await api(
+      "/admin/ai-registrations/conversations?filter=needs_assistance",
+      "GET",
+      undefined,
+      "clerk-admin",
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = await listRes.json();
+    expect(listBody.counts).toMatchObject({
+      all: 1,
+      needsAssistance: 1,
+      humanTakeover: 1,
+      unread: 1,
+    });
+    expect(listBody.conversations).toHaveLength(1);
+    expect(listBody.conversations[0]).toMatchObject({
+      sessionId: pausedSession.id,
+      channel: "whatsapp",
+      channelUserId: pilgrimWa,
+      needsAssistance: true,
+      humanTakeover: true,
+      lastMessageBody: "Assalamu Alaikum, I need help with my Mahram visa requirements.",
+      lastMessageDirection: "inbound",
+      lastMessageSender: "user",
+    });
+    expect(listBody.conversations[0].unreadCount).toBeGreaterThanOrEqual(1);
+
+    // 4. Admin opens conversation detail with includeHistory=true&markRead=true -> returns full transcript & clears unread count
+    const detailRes = await api(
+      `/admin/ai-registrations/conversations/${pausedSession.id}?includeHistory=true&markRead=true`,
+      "GET",
+      undefined,
+      "clerk-admin",
+    );
+    expect(detailRes.status).toBe(200);
+    const detailBody = await detailRes.json();
+    expect(detailBody.conversation.sessionId).toBe(pausedSession.id);
+    expect(detailBody.conversation.unreadCount).toBe(0);
+    expect(detailBody.conversation.lastReadByStaffAt).toBeTruthy();
+
+    const transcriptBodies = (detailBody.messages as Array<{ body: string | null }>).map((m) => m.body || "");
+    expect(transcriptBodies).toContain("/start");
+    expect(transcriptBodies).toContain("/human");
+    expect(transcriptBodies).toContain("Assalamu Alaikum, I need help with my Mahram visa requirements.");
+
+    // Verify unread count is now 0 on the list endpoint too
+    const listAfterRead = await api(
+      "/admin/ai-registrations/conversations?filter=needs_assistance",
+      "GET",
+      undefined,
+      "clerk-admin",
+    ).then((r) => r.json());
+    expect(listAfterRead.conversations[0].unreadCount).toBe(0);
+    expect(listAfterRead.counts.unread).toBe(0);
+
+    // 5. Admin sends a live reply -> delivers via Twilio adapter, records outbound message with metadata.sender === "staff", sets lastStaffReplyAt
+    mocks.twilioSend.mockClear();
+    const staffReplyText = "Wa Alaikum Salam! Admin Desk here — please share your Mahram's name and passport number.";
+    const replyRes = await api(
+      `/admin/ai-registrations/conversations/${pausedSession.id}/reply`,
+      "POST",
+      { text: staffReplyText, pauseBot: true },
+      "clerk-admin",
+    );
+    expect(replyRes.status).toBe(200);
+    const replyBody = await replyRes.json();
+    expect(replyBody.sent).toBe(true);
+    expect(replyBody.message.sender).toBe("staff");
+    expect(replyBody.message.metadata).toMatchObject({
+      sender: "staff",
+      staffId: adminProfileId,
+      staffName: "Admin Desk",
+    });
+    expect(replyBody.session.lastStaffReplyAt).toBeTruthy();
+
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    expect(mocks.twilioSend).toHaveBeenCalledWith(pilgrimWa, { text: staffReplyText });
+
+    const [savedStaffMsg] = (
+      await dbModule.pool.query(
+        "SELECT * FROM ai_registration_messages WHERE id = $1",
+        [replyBody.message.id],
+      )
+    ).rows;
+    expect(savedStaffMsg.direction).toBe("outbound");
+    expect(savedStaffMsg.metadata?.sender).toBe("staff");
+
+    const [sessionAfterReply] = (
+      await dbModule.pool.query(
+        "SELECT last_staff_reply_at, human_takeover FROM ai_registration_sessions WHERE id = $1",
+        [pausedSession.id],
+      )
+    ).rows;
+    expect(sessionAfterReply.last_staff_reply_at).not.toBeNull();
+    expect(sessionAfterReply.human_takeover).toBe(true);
+
+    // 6. Admin hands conversation back to bot with notifyUserOnResume: true -> sends resume message, and pilgrim's next message is handled by bot again
+    mocks.twilioSend.mockClear();
+    const resumeRes = await api(
+      `/admin/ai-registrations/conversations/${pausedSession.id}/assistance`,
+      "PATCH",
+      { humanTakeover: false, needsAssistance: false, notifyUserOnResume: true },
+      "clerk-admin",
+    );
+    expect(resumeRes.status).toBe(200);
+    const resumeBody = await resumeRes.json();
+    expect(resumeBody.notifiedUser).toBe(true);
+    expect(resumeBody.session.humanTakeover).toBe(false);
+    expect(resumeBody.session.needsAssistance).toBe(false);
+
+    await drainQueue();
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    expect(String(mocks.twilioSend.mock.calls[0]?.[1]?.text || "")).toContain("back online");
+
+    // Pilgrim's next message is handled by the automated bot again
+    mocks.twilioSend.mockClear();
+    await waTurn(pilgrimWa, "Musa Kano");
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    const [resumedSession] = (
+      await dbModule.pool.query(
+        "SELECT human_takeover, needs_assistance, current_step, collected_data FROM ai_registration_sessions WHERE id = $1",
+        [pausedSession.id],
+      )
+    ).rows;
+    expect(resumedSession.human_takeover).toBe(false);
+    expect(resumedSession.needs_assistance).toBe(false);
+    expect(resumedSession.collected_data.fullName).toBe("Musa Kano");
+    expect(resumedSession.current_step).toBe("awaiting_contact");
+  });
+
+  it("handles Cross-Department Staff Collaboration in WhatsApp -> Live Website Sync E2E (/handoff, /visa, /passport, /find, /note, /menu)", async () => {
+    const regStaffId = randomUUID();
+    const visaStaffId = randomUUID();
+    const passportStaffId = randomUUID();
+
+    await dbModule.pool.query(
+      `INSERT INTO profiles(id, clerk_user_id, email, full_name, phone, role, account_status)
+       VALUES
+         ($1, 'clerk-reg-staff', 'reg-staff@test.invalid', 'Zainab Reg', '08031110001', 'staff', 'active'),
+         ($2, 'clerk-visa-staff', 'visa-staff@test.invalid', 'Umar Visa', '08031110002', 'staff', 'active'),
+         ($3, 'clerk-passport-staff', 'passport-staff@test.invalid', 'Bala Passport', '08031110003', 'staff', 'active')`,
+      [regStaffId, visaStaffId, passportStaffId],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO staff_permissions(id, user_id, permission)
+       VALUES
+         ($1, $2, 'register_pilgrim'),
+         ($3, $4, 'visa_management'),
+         ($5, $6, 'passports')`,
+      [
+        randomUUID(), regStaffId,
+        randomUUID(), visaStaffId,
+        randomUUID(), passportStaffId,
+      ],
+    );
+
+    const regStaffWa = "2348031110001";
+    const visaStaffWa = "2348031110002";
+    const passportStaffWa = "2348031110003";
+
+    await linkDirectly("whatsapp", regStaffWa, regStaffId);
+    await linkDirectly("whatsapp", visaStaffWa, visaStaffId);
+    await linkDirectly("whatsapp", passportStaffWa, passportStaffId);
+
+    // 1. Registration Staff (register_pilgrim only) books a pilgrim via instant_book
+    await waTurn(regStaffWa, "Maryam Abubakar");
+    await waTurn(regStaffWa, "08035556666");
+    await waTurn(regStaffWa, "1");
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Maryam",
+        lastName: "Abubakar",
+        documentNumber: "A99887766",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1991-02-14",
+        sex: "F",
+        dateOfIssue: "2024-02-01",
+        dateOfExpiry: "2031-02-14",
+      },
+    });
+    await waTurn(regStaffWa, "", "image", jpg);
+    await waTurn(regStaffWa, "instant_book", "button");
+
+    const [booking] = (
+      await dbModule.pool.query("SELECT * FROM bookings WHERE passport_number = 'A99887766'")
+    ).rows;
+    expect(booking).toBeDefined();
+    expect(booking.reference).toMatch(/^RDH-/);
+    expect(booking.registered_by_staff_id).toBe(regStaffId);
+
+    const [submission] = (
+      await dbModule.pool.query("SELECT * FROM ai_registration_submissions WHERE booking_id = $1", [booking.id])
+    ).rows;
+    expect(submission).toBeDefined();
+
+    // 2. Registration Staff runs /handoff <REF> visa Urgent Umrah batch -> Visa Dept staff proactively receives WhatsApp handoff alert
+    mocks.twilioSend.mockClear();
+    await waTurn(regStaffWa, `/handoff ${booking.reference} visa Urgent Umrah batch`);
+
+    const visaHandoffAlerts = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === visaStaffWa)
+      .map(([, reply]) => String(reply?.text || ""));
+    expect(visaHandoffAlerts.length).toBeGreaterThanOrEqual(1);
+    const visaAlertText = visaHandoffAlerts.join("\n");
+    expect(visaAlertText).toContain("Department Handoff");
+    expect(visaAlertText).toContain("Visa Dept");
+    expect(visaAlertText).toContain(booking.reference);
+    expect(visaAlertText).toContain("Maryam Abubakar");
+    expect(visaAlertText).toContain("Zainab Reg");
+    expect(visaAlertText).toContain("Urgent Umrah batch");
+
+    // 3. Registration Staff attempting /visa <REF> approved is cleanly rejected (permission check!)
+    mocks.twilioSend.mockClear();
+    await waTurn(regStaffWa, `/visa ${booking.reference} approved`);
+    const regVisaRejectText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === regStaffWa)
+      .map(([, reply]) => String(reply?.text || ""))
+      .join("\n");
+    expect(regVisaRejectText).toMatch(/visa_management|Visa department permission/i);
+    const visasAfterReject = (
+      await dbModule.pool.query("SELECT status, visa_number FROM visa_applications WHERE booking_id = $1", [booking.id])
+    ).rows;
+    expect(visasAfterReject).toHaveLength(1);
+    expect(visasAfterReject[0].status).toBe("awaiting_payment");
+    expect(visasAfterReject[0].visa_number).toBeNull();
+
+    // 4. Visa Dept staff sends bare <REF> -> sees Booking Hub Card
+    mocks.twilioSend.mockClear();
+    await waTurn(visaStaffWa, booking.reference);
+    const hubReply = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === visaStaffWa)
+      .at(-1)?.[1];
+    expect(hubReply?.text).toContain(`Booking Hub · ${booking.reference}`);
+    expect(hubReply?.text).toContain("Maryam Abubakar");
+    expect(hubReply?.text).toContain("Urgent Umrah batch");
+    expect(hubReply?.buttons?.map((b: any) => b.id)).toContain(`bk_visa:${booking.id}`);
+    expect(hubReply?.buttons?.map((b: any) => b.id)).not.toContain(`bk_pass:${booking.id}`);
+
+    // Visa Dept staff runs /visa <REF> approved VSA-998877 Visa issued
+    mocks.twilioSend.mockClear();
+    await waTurn(visaStaffWa, `/visa ${booking.reference} approved VSA-998877 Visa issued`);
+
+    const [visaRow] = (
+      await dbModule.pool.query("SELECT * FROM visa_applications WHERE booking_id = $1", [booking.id])
+    ).rows;
+    expect(visaRow).toBeDefined();
+    expect(visaRow.status).toBe("approved");
+    expect(visaRow.visa_number).toBe("VSA-998877");
+    expect(visaRow.notes).toBe("Visa issued");
+    expect(visaRow.processed_by).toBe(visaStaffId);
+
+    const [bookingAfterVisa] = (
+      await dbModule.pool.query("SELECT visa_number FROM bookings WHERE id = $1", [booking.id])
+    ).rows;
+    expect(bookingAfterVisa.visa_number).toBe("VSA-998877");
+
+    // Proactive WhatsApp visa approval alert delivered to booking's WhatsApp session
+    const visaApprovalAlerts = mocks.twilioSend.mock.calls
+      .filter(([to, reply]) => to === regStaffWa && String(reply?.text || "").includes("Visa Approved"))
+      .map(([, reply]) => String(reply?.text || ""));
+    expect(visaApprovalAlerts.length).toBeGreaterThanOrEqual(1);
+    expect(visaApprovalAlerts[0]).toContain(booking.reference);
+    expect(visaApprovalAlerts[0]).toContain("Maryam Abubakar");
+    expect(visaApprovalAlerts[0]).toContain("VSA-998877");
+    expect(visaApprovalAlerts[0]).toContain("Visa issued");
+
+    // Live website GET /admin/ai-registrations/:id reflects visaStatus & visaNumber
+    const detailAfterVisaRes = await api(`/admin/ai-registrations/${submission.id}`, "GET", undefined, "clerk-admin");
+    expect(detailAfterVisaRes.status).toBe(200);
+    const detailAfterVisa = await detailAfterVisaRes.json();
+    expect(detailAfterVisa.booking).toMatchObject({
+      visaStatus: "approved",
+      visaNumber: "VSA-998877",
+      visaNotes: "Visa issued",
+    });
+
+    // 5. Passport Dept staff (passports only) runs /passport <REF> verified Booklet verified
+    mocks.twilioSend.mockClear();
+    await waTurn(passportStaffWa, `/passport ${booking.reference} verified Booklet verified`);
+    const passportConfirmText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === passportStaffWa)
+      .map(([, reply]) => String(reply?.text || ""))
+      .join("\n");
+    expect(passportConfirmText).toContain("Passport updated to Verified");
+    expect(passportConfirmText).toContain("synced live to website");
+
+    const [bookingAfterPassport] = (
+      await dbModule.pool.query(
+        "SELECT passport_status, passport_status_notes, passport_status_updated_by FROM bookings WHERE id = $1",
+        [booking.id],
+      )
+    ).rows;
+    expect(bookingAfterPassport).toMatchObject({
+      passport_status: "verified",
+      passport_status_notes: "Booklet verified",
+      passport_status_updated_by: passportStaffId,
+    });
+
+    // Live website GET /admin/passports returns passportStatus & passportStatusNotes
+    const passportsRes = await api(
+      `/admin/passports?search=${encodeURIComponent(booking.reference)}`,
+      "GET",
+      undefined,
+      "clerk-passport-staff",
+    );
+    expect(passportsRes.status).toBe(200);
+    const passportsBody = await passportsRes.json();
+    const matchedPassport = passportsBody.passports.find((p: any) => p.id === booking.id);
+    expect(matchedPassport).toBeDefined();
+    expect(matchedPassport).toMatchObject({
+      passportStatus: "verified",
+      passportStatusNotes: "Booklet verified",
+    });
+
+    // 6. Staff runs /find <pilgrim name>, /note <REF> VIP wheelchair needed, and /menu
+    mocks.twilioSend.mockClear();
+    await waTurn(regStaffWa, "/find Maryam Abubakar");
+    const findText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === regStaffWa)
+      .map(([, reply]) => String(reply?.text || ""))
+      .join("\n");
+    expect(findText).toContain(`Booking Hub · ${booking.reference}`);
+    expect(findText).toContain("Maryam Abubakar");
+    expect(findText).toContain("VSA-998877");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(regStaffWa, `/note ${booking.reference} VIP wheelchair needed`);
+    const noteText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === regStaffWa)
+      .map(([, reply]) => String(reply?.text || ""))
+      .join("\n");
+    expect(noteText).toContain("Department note saved");
+    expect(noteText).toContain("VIP wheelchair needed");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(regStaffWa, "/menu");
+    const menuText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === regStaffWa)
+      .map(([, reply]) => String(reply?.text || ""))
+      .join("\n");
+    expect(menuText).toContain("FlyRaudah Staff Desk");
+    expect(menuText).toContain("Zainab Reg");
+
+    // Verify GET /admin/ai-registrations/:id departmentLogs contains handoff + visa + passport + note entries
+    const finalDetailRes = await api(`/admin/ai-registrations/${submission.id}`, "GET", undefined, "clerk-admin");
+    expect(finalDetailRes.status).toBe(200);
+    const finalDetail = await finalDetailRes.json();
+    const logs = finalDetail.booking.departmentLogs as Array<Record<string, any>>;
+    expect(logs.map((l) => l.type)).toEqual(["handoff", "visa", "passport", "note"]);
+    expect(logs[0]).toMatchObject({
+      type: "handoff",
+      actorId: regStaffId,
+      targetDepartment: "visa",
+      note: "Urgent Umrah batch",
+    });
+    expect(logs[1]).toMatchObject({
+      type: "visa",
+      actorId: visaStaffId,
+      status: "approved",
+    });
+    expect(String(logs[1].note)).toContain("VSA-998877");
+    expect(String(logs[1].note)).toContain("Visa issued");
+    expect(logs[2]).toMatchObject({
+      type: "passport",
+      actorId: passportStaffId,
+      status: "verified",
+      note: "Booklet verified",
+    });
+    expect(logs[3]).toMatchObject({
+      type: "note",
+      actorId: regStaffId,
+      note: "VIP wheelchair needed",
+    });
   });
 });

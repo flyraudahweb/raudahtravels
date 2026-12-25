@@ -3,13 +3,16 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { getAuth } from "@clerk/express";
 import { registrationDb as db, registrationTransaction } from "../services/registration/database";
 import { approveSchema, reviewFieldsSchema, rejectSchema, extractionFields } from "../services/registration/validation";
-import { enqueueReply, rowsOf } from "../services/channels/ChannelQueue";
+import { enqueueReply, rowsOf, sanitizeQueueError } from "../services/channels/ChannelQueue";
+import { getActiveWhatsAppAdapter } from "../services/channels/WhatsAppAdapter";
+import { TelegramAdapter } from "../services/channels/TelegramAdapter";
 import { purgeRetainedMedia } from "../services/registration/RetentionService";
 import { randomUUID } from "node:crypto";
 import {
   profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable,
-  agentsTable, walletApprovalsTable,
-  aiRegistrationSessionsTable, aiRegistrationSubmissionsTable, aiRegistrationAuditTable,
+  agentsTable, walletApprovalsTable, visaApplicationsTable,
+  aiRegistrationSessionsTable, aiRegistrationMessagesTable, aiRegistrationSubmissionsTable,
+  aiRegistrationAuditTable, aiChannelLinksTable,
 } from "@workspace/db";
 import { eq, and, desc, ilike, sql, or, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -137,7 +140,7 @@ router.get(
     const bookingIds = rows
       .map((r) => r.submission.bookingId)
       .filter((id): id is string => typeof id === "string" && id.length > 0);
-    const [bookingRows, paymentLinks, walletApprovalsMap] = await Promise.all([
+    const [bookingRows, paymentLinks, walletApprovalsMap, visaMap] = await Promise.all([
       bookingIds.length
         ? db
             .select({
@@ -149,6 +152,10 @@ router.get(
               packageId: bookingsTable.packageId,
               agentId: bookingsTable.agentId,
               registeredByStaffId: bookingsTable.registeredByStaffId,
+              passportStatus: bookingsTable.passportStatus,
+              passportStatusNotes: bookingsTable.passportStatusNotes,
+              passportStatusUpdatedAt: bookingsTable.passportStatusUpdatedAt,
+              visaNumber: bookingsTable.visaNumber,
               customData: bookingsTable.customData,
               isArchived: bookingsTable.isArchived,
             })
@@ -159,6 +166,7 @@ router.get(
       bookingIds.length
         ? getBookingWalletApprovalSummaries(bookingIds, staffProfile.id, canChargeWallet).catch(() => new Map())
         : Promise.resolve(new Map()),
+      fetchLatestVisaMap(bookingIds).catch(() => new Map()),
     ]);
     const packageIds = [
       ...new Set(
@@ -198,6 +206,7 @@ router.get(
           b,
           packageNameMap.get(b.packageId) ?? null,
           b.agentId ? (agentMap.get(b.agentId) ?? null) : null,
+          visaMap.get(b.id) ?? null,
         ),
       ]),
     );
@@ -290,6 +299,27 @@ router.get(
         ),
       );
 
+    const [convStats] = rowsOf<{
+      active: number;
+      needs_assistance: number;
+      human_takeover: number;
+      failed_jobs: number;
+    }>(await db.execute(sql`
+      WITH latest_sessions AS (
+        SELECT DISTINCT ON (s.channel, s.channel_user_id)
+          s.status,
+          s.needs_assistance,
+          s.human_takeover
+        FROM ai_registration_sessions s
+        ORDER BY s.channel, s.channel_user_id, COALESCE(s.last_message_at, s.created_at) DESC, s.created_at DESC
+      )
+      SELECT
+        (SELECT count(*) FILTER (WHERE status IN ('collecting', 'ready_for_review', 'pending_review'))::int FROM latest_sessions) AS active,
+        (SELECT count(*) FILTER (WHERE needs_assistance = true)::int FROM latest_sessions) AS needs_assistance,
+        (SELECT count(*) FILTER (WHERE human_takeover = true)::int FROM latest_sessions) AS human_takeover,
+        (SELECT count(*)::int FROM ai_registration_jobs WHERE status = 'failed') AS failed_jobs
+    `));
+
     return res.json({
       byStatus: Object.fromEntries(byStatus.map((r) => [r.status, Number(r.count)])),
       byChannel: Object.fromEntries(byChannel.map((r) => [r.channel, Number(r.count)])),
@@ -297,6 +327,12 @@ router.get(
       byDuplicateStatus: Object.fromEntries(byDuplicateStatus.map((r) => [r.duplicateStatus ?? "none", Number(r.count)])),
       geminiFallbackCount: Number(fallbackCount),
       needsSpotCheck: Number(needsSpotCheck),
+      conversations: {
+        active: Number(convStats?.active ?? 0),
+        needsAssistance: Number(convStats?.needs_assistance ?? 0),
+        humanTakeover: Number(convStats?.human_takeover ?? 0),
+        failedJobs: Number(convStats?.failed_jobs ?? 0),
+      },
       queue: rowsOf(await db.execute(sql`SELECT direction, status, count(*)::int AS count, min(created_at) AS oldest FROM ai_registration_jobs GROUP BY direction, status`)),
       extraction: rowsOf(await db.execute(sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE extraction_provider IS NOT NULL)::int AS succeeded FROM ai_registration_submissions`))[0],
     });
@@ -385,6 +421,831 @@ router.post("/admin/ai-registrations/jobs/:jobId/retry", requireAiRegistrationAc
   return res.json({ retried: true });
 });
 
+/* ── Live Conversations & Human Assistance Inbox (mounted BEFORE /:id) ──── */
+
+const staffReplySchema = z.object({
+  text: z.string().trim().min(1, "Reply message cannot be empty").max(1500, "Reply message must be 1500 characters or less"),
+  pauseBot: z.boolean().default(true),
+});
+
+const updateAssistanceSchema = z.object({
+  needsAssistance: z.boolean().optional(),
+  humanTakeover: z.boolean().optional(),
+  assignedStaffId: z.string().trim().min(1).nullable().optional(),
+  assistanceReason: z.string().trim().max(300).nullable().optional(),
+  notifyUserOnResume: z.boolean().optional(),
+});
+
+interface ConversationListRawRow {
+  session_id: string;
+  channel: "whatsapp" | "telegram";
+  channel_user_id: string;
+  display_name: string | null;
+  phone: string | null;
+  telegram_username: string | null;
+  status: string;
+  current_step: string;
+  needs_assistance: boolean;
+  assistance_reason: string | null;
+  assistance_requested_at: string | Date | null;
+  human_takeover: boolean;
+  assigned_staff_id: string | null;
+  assigned_staff_name: string | null;
+  last_staff_reply_at: string | Date | null;
+  last_message_at: string | Date | null;
+  last_message_body: string | null;
+  last_message_direction: "inbound" | "outbound" | null;
+  last_message_sender: "user" | "bot" | "staff" | null;
+  unread_count: number;
+  failed_jobs_count: number;
+  last_job_error: string | null;
+  linked_role: string | null;
+  linked_name: string | null;
+  linked_agent_name: string | null;
+  latest_submission_id: string | null;
+  latest_booking_ref: string | null;
+  whatsapp_window_open: boolean;
+}
+
+function mapConversationRow(r: ConversationListRawRow) {
+  return {
+    sessionId: r.session_id,
+    channel: r.channel,
+    channelUserId: r.channel_user_id,
+    displayName: r.display_name ?? null,
+    phone: r.phone ?? null,
+    telegramUsername: r.telegram_username ?? null,
+    status: r.status,
+    currentStep: r.current_step,
+    needsAssistance: Boolean(r.needs_assistance),
+    assistanceReason: r.assistance_reason ?? null,
+    assistanceRequestedAt: r.assistance_requested_at ?? null,
+    humanTakeover: Boolean(r.human_takeover),
+    assignedStaffId: r.assigned_staff_id ?? null,
+    assignedStaffName: r.assigned_staff_name ?? null,
+    lastStaffReplyAt: r.last_staff_reply_at ?? null,
+    lastMessageAt: r.last_message_at ?? null,
+    lastMessageBody: r.last_message_body ?? null,
+    lastMessageDirection: r.last_message_direction ?? null,
+    lastMessageSender: r.last_message_sender ?? null,
+    unreadCount: Number(r.unread_count ?? 0),
+    failedJobsCount: Number(r.failed_jobs_count ?? 0),
+    lastJobError: r.last_job_error ?? null,
+    linkedRole: r.linked_role ?? null,
+    linkedName: r.linked_name ?? null,
+    linkedAgentName: r.linked_agent_name ?? null,
+    latestSubmissionId: r.latest_submission_id ?? null,
+    latestBookingRef: r.latest_booking_ref ?? null,
+    whatsappWindowOpen: Boolean(r.whatsapp_window_open),
+  };
+}
+
+router.get(
+  "/admin/ai-registrations/conversations",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const {
+      filter = "all",
+      channel,
+      q,
+      page: pageStr = "1",
+      limit: limitStr = "30",
+    } = req.query as Record<string, string>;
+
+    const allowedFilters = ["all", "needs_assistance", "human_takeover", "active", "failed"];
+    if (
+      !allowedFilters.includes(filter) ||
+      (channel && !["whatsapp", "telegram"].includes(channel)) ||
+      (q && (typeof q !== "string" || q.length > 200))
+    ) {
+      return res.status(400).json({ error: "Invalid conversation filters" });
+    }
+
+    const page = Math.max(1, Math.min(100000, parseInt(pageStr) || 1));
+    const limit = Math.min(100, Math.max(1, parseInt(limitStr) || 30));
+    const offset = (page - 1) * limit;
+    const searchPattern = q && q.trim() ? `%${q.trim()}%` : null;
+
+    const channelClause = channel ? sql`WHERE s.channel = ${channel}` : sql``;
+
+    const filterClause =
+      filter === "needs_assistance"
+        ? sql`e.needs_assistance = true`
+        : filter === "human_takeover"
+          ? sql`e.human_takeover = true`
+          : filter === "active"
+            ? sql`e.status IN ('collecting', 'ready_for_review', 'pending_review')`
+            : filter === "failed"
+              ? sql`e.failed_jobs_count > 0`
+              : sql`true`;
+
+    const searchClause = searchPattern
+      ? sql`(
+          COALESCE(e.display_name, '') ILIKE ${searchPattern}
+          OR COALESCE(e.phone, '') ILIKE ${searchPattern}
+          OR COALESCE(e.channel_user_id, '') ILIKE ${searchPattern}
+          OR COALESCE(e.telegram_username, '') ILIKE ${searchPattern}
+          OR COALESCE(e.last_message_body, '') ILIKE ${searchPattern}
+          OR COALESCE(e.linked_name, '') ILIKE ${searchPattern}
+          OR COALESCE(e.linked_agent_name, '') ILIKE ${searchPattern}
+          OR COALESCE(e.latest_booking_ref, '') ILIKE ${searchPattern}
+        )`
+      : sql`true`;
+
+    const [resultRow] = rowsOf<{
+      counts: {
+        all: number;
+        needsAssistance: number;
+        humanTakeover: number;
+        active: number;
+        failed: number;
+        unread: number;
+      };
+      total: number;
+      rows: ConversationListRawRow[];
+    }>(await db.execute(sql`
+      WITH latest_sessions AS (
+        SELECT DISTINCT ON (s.channel, s.channel_user_id)
+          s.id AS session_id,
+          s.channel,
+          s.channel_user_id,
+          s.display_name,
+          s.phone,
+          s.telegram_username,
+          s.status,
+          s.current_step,
+          s.needs_assistance,
+          s.assistance_reason,
+          s.assistance_requested_at,
+          s.human_takeover,
+          s.assigned_staff_id,
+          s.last_staff_reply_at,
+          s.last_read_by_staff_at,
+          s.last_message_at,
+          s.created_at,
+          s.booking_id
+        FROM ai_registration_sessions s
+        ${channelClause}
+        ORDER BY s.channel, s.channel_user_id, COALESCE(s.last_message_at, s.created_at) DESC, s.created_at DESC
+      ),
+      enriched AS (
+        SELECT
+          ls.session_id,
+          ls.channel,
+          ls.channel_user_id,
+          ls.display_name,
+          ls.phone,
+          ls.telegram_username,
+          ls.status,
+          ls.current_step,
+          ls.needs_assistance,
+          ls.assistance_reason,
+          ls.assistance_requested_at,
+          ls.human_takeover,
+          ls.assigned_staff_id,
+          sp.full_name AS assigned_staff_name,
+          ls.last_staff_reply_at,
+          COALESCE(lm.created_at, ls.last_message_at, ls.created_at) AS last_message_at,
+          ls.created_at,
+          lm.body AS last_message_body,
+          lm.direction AS last_message_direction,
+          CASE
+            WHEN lm.direction = 'inbound' THEN 'user'
+            WHEN lm.direction = 'outbound' AND (lm.metadata->>'sender') = 'staff' THEN 'staff'
+            WHEN lm.direction = 'outbound' THEN 'bot'
+            ELSE NULL
+          END AS last_message_sender,
+          COALESCE(uc.unread_count, 0)::int AS unread_count,
+          COALESCE(fj.failed_jobs_count, 0)::int AS failed_jobs_count,
+          fj.last_job_error,
+          cl.role AS linked_role,
+          COALESCE(NULLIF(trim(lp.full_name), ''), NULLIF(trim(cl.display_label), '')) AS linked_name,
+          COALESCE(NULLIF(trim(la.business_name), ''), NULLIF(trim(la.company_name), '')) AS linked_agent_name,
+          lsub.submission_id AS latest_submission_id,
+          COALESCE(lsub.booking_ref, lb.reference) AS latest_booking_ref,
+          CASE
+            WHEN ls.channel = 'telegram' THEN true
+            WHEN li.last_inbound_at IS NOT NULL AND li.last_inbound_at > now() - interval '24 hours' THEN true
+            ELSE false
+          END AS whatsapp_window_open
+        FROM latest_sessions ls
+        LEFT JOIN profiles sp ON sp.id = ls.assigned_staff_id
+        LEFT JOIN ai_channel_links cl ON cl.channel = ls.channel AND cl.channel_user_id = ls.channel_user_id
+        LEFT JOIN profiles lp ON lp.id = cl.profile_id
+        LEFT JOIN agents la ON la.id = cl.agent_id
+        LEFT JOIN bookings lb ON lb.id = ls.booking_id
+        LEFT JOIN LATERAL (
+          SELECT m.body, m.direction, m.metadata, m.created_at
+          FROM ai_registration_messages m
+          INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+          WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
+          ORDER BY m.created_at DESC
+          LIMIT 1
+        ) lm ON true
+        LEFT JOIN LATERAL (
+          SELECT max(m.created_at) AS last_inbound_at
+          FROM ai_registration_messages m
+          INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+          WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
+            AND m.direction = 'inbound'
+        ) li ON true
+        LEFT JOIN LATERAL (
+          SELECT max(sr.last_read_by_staff_at) AS last_read_at
+          FROM ai_registration_sessions sr
+          WHERE sr.channel = ls.channel AND sr.channel_user_id = ls.channel_user_id
+        ) lr ON true
+        LEFT JOIN LATERAL (
+          SELECT count(*)::int AS unread_count
+          FROM ai_registration_messages m
+          INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+          WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
+            AND m.direction = 'inbound'
+            AND m.created_at > COALESCE(lr.last_read_at, '1970-01-01'::timestamptz)
+        ) uc ON true
+        LEFT JOIN LATERAL (
+          SELECT
+            count(*)::int AS failed_jobs_count,
+            (ARRAY_AGG(j.last_error ORDER BY j.created_at DESC))[1] AS last_job_error
+          FROM ai_registration_jobs j
+          WHERE j.channel = ls.channel AND j.channel_user_id = ls.channel_user_id
+            AND j.status = 'failed'
+        ) fj ON true
+        LEFT JOIN LATERAL (
+          SELECT sub.id AS submission_id, b.reference AS booking_ref
+          FROM ai_registration_submissions sub
+          INNER JOIN ai_registration_sessions s2 ON s2.id = sub.session_id
+          LEFT JOIN bookings b ON b.id = COALESCE(sub.booking_id, s2.booking_id)
+          WHERE s2.channel = ls.channel AND s2.channel_user_id = ls.channel_user_id
+          ORDER BY sub.created_at DESC
+          LIMIT 1
+        ) lsub ON true
+      ),
+      filtered AS (
+        SELECT * FROM enriched e
+        WHERE ${filterClause} AND ${searchClause}
+      ),
+      paged AS (
+        SELECT * FROM filtered
+        ORDER BY COALESCE(last_message_at, created_at) DESC, created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      )
+      SELECT
+        jsonb_build_object(
+          'all', (SELECT count(*)::int FROM enriched),
+          'needsAssistance', (SELECT count(*) FILTER (WHERE needs_assistance = true)::int FROM enriched),
+          'humanTakeover', (SELECT count(*) FILTER (WHERE human_takeover = true)::int FROM enriched),
+          'active', (SELECT count(*) FILTER (WHERE status IN ('collecting', 'ready_for_review', 'pending_review'))::int FROM enriched),
+          'failed', (SELECT count(*) FILTER (WHERE failed_jobs_count > 0)::int FROM enriched),
+          'unread', (SELECT count(*) FILTER (WHERE unread_count > 0)::int FROM enriched)
+        ) AS counts,
+        (SELECT count(*)::int FROM filtered) AS total,
+        COALESCE((SELECT jsonb_agg(row_to_json(p.*) ORDER BY COALESCE(p.last_message_at, p.created_at) DESC, p.created_at DESC) FROM paged p), '[]'::jsonb) AS rows
+    `));
+
+    const rawRows = Array.isArray(resultRow?.rows) ? resultRow.rows : [];
+    const counts = resultRow?.counts ?? {
+      all: 0,
+      needsAssistance: 0,
+      humanTakeover: 0,
+      active: 0,
+      failed: 0,
+      unread: 0,
+    };
+
+    return res.json({
+      conversations: rawRows.map(mapConversationRow),
+      total: Number(resultRow?.total ?? 0),
+      page,
+      limit,
+      counts,
+    });
+  },
+);
+
+router.get(
+  "/admin/ai-registrations/conversations/:sessionId",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const includeHistory = req.query.includeHistory !== "false";
+    const markRead = req.query.markRead !== "false";
+
+    const session = await db.query.aiRegistrationSessionsTable.findFirst({
+      where: eq(aiRegistrationSessionsTable.id, req.params.sessionId),
+    });
+    if (!session) return res.status(404).json({ error: "Conversation not found" });
+
+    let lastReadByStaffAt = session.lastReadByStaffAt;
+    if (markRead) {
+      const now = new Date();
+      await db
+        .update(aiRegistrationSessionsTable)
+        .set({ lastReadByStaffAt: now })
+        .where(eq(aiRegistrationSessionsTable.id, session.id));
+      lastReadByStaffAt = now;
+    }
+
+    const [
+      messageRowsResult,
+      lastInboundResult,
+      failedJobsResult,
+      linkedSubmissionsResult,
+      channelLinkRow,
+      assignedStaffRow,
+    ] = await Promise.all([
+      includeHistory
+        ? db.execute(sql`
+            SELECT * FROM (
+              SELECT
+                m.id,
+                m.session_id,
+                m.direction,
+                m.type,
+                m.channel_message_id,
+                m.body,
+                m.media_r2_key,
+                m.media_mime_type,
+                m.metadata,
+                m.created_at
+              FROM ai_registration_messages m
+              INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+              WHERE s2.channel = ${session.channel} AND s2.channel_user_id = ${session.channelUserId}
+              ORDER BY m.created_at DESC
+              LIMIT 200
+            ) recent
+            ORDER BY recent.created_at ASC
+          `)
+        : db.execute(sql`
+            SELECT * FROM (
+              SELECT
+                m.id,
+                m.session_id,
+                m.direction,
+                m.type,
+                m.channel_message_id,
+                m.body,
+                m.media_r2_key,
+                m.media_mime_type,
+                m.metadata,
+                m.created_at
+              FROM ai_registration_messages m
+              WHERE m.session_id = ${session.id}
+              ORDER BY m.created_at DESC
+              LIMIT 200
+            ) recent
+            ORDER BY recent.created_at ASC
+          `),
+      db.execute(sql`
+        SELECT max(m.created_at) AS last_inbound_at
+        FROM ai_registration_messages m
+        INNER JOIN ai_registration_sessions s2 ON s2.id = m.session_id
+        WHERE s2.channel = ${session.channel}
+          AND s2.channel_user_id = ${session.channelUserId}
+          AND m.direction = 'inbound'
+      `),
+      db.execute(sql`
+        SELECT id, direction, channel, attempts, created_at, last_error
+        FROM ai_registration_jobs
+        WHERE channel = ${session.channel}
+          AND channel_user_id = ${session.channelUserId}
+          AND status = 'failed'
+        ORDER BY created_at DESC
+        LIMIT 50
+      `),
+      db.execute(sql`
+        SELECT
+          sub.id,
+          sub.session_id,
+          sub.status,
+          sub.booking_id,
+          sub.created_at,
+          COALESCE(sub.review_data->>'fullName', sub.snapshot->>'fullName') AS full_name,
+          b.reference AS booking_ref,
+          b.status AS booking_status,
+          b.passport_status,
+          b.passport_status_notes,
+          b.visa_number,
+          p.name AS package_name,
+          v.status AS visa_status
+        FROM ai_registration_submissions sub
+        INNER JOIN ai_registration_sessions s2 ON s2.id = sub.session_id
+        LEFT JOIN bookings b ON b.id = COALESCE(sub.booking_id, s2.booking_id)
+        LEFT JOIN packages p ON p.id = b.package_id
+        LEFT JOIN LATERAL (
+          SELECT va.status
+          FROM visa_applications va
+          WHERE va.booking_id = b.id
+          ORDER BY va.updated_at DESC, va.created_at DESC
+          LIMIT 1
+        ) v ON true
+        WHERE s2.channel = ${session.channel}
+          AND s2.channel_user_id = ${session.channelUserId}
+        ORDER BY sub.created_at DESC
+        LIMIT 20
+      `),
+      db.query.aiChannelLinksTable.findFirst({
+        where: and(
+          eq(aiChannelLinksTable.channel, session.channel),
+          eq(aiChannelLinksTable.channelUserId, session.channelUserId),
+        ),
+      }),
+      session.assignedStaffId
+        ? db.query.profilesTable.findFirst({
+            where: eq(profilesTable.id, session.assignedStaffId),
+            columns: { id: true, fullName: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    let linkedActor: {
+      role: string;
+      profileId: string;
+      name: string | null;
+      email: string | null;
+      phone: string | null;
+      agentId: string | null;
+      agentName: string | null;
+      agentCode: string | null;
+      linkedVia: string;
+      displayLabel: string | null;
+    } | null = null;
+
+    if (channelLinkRow) {
+      const [actorProfile, actorAgent] = await Promise.all([
+        db.query.profilesTable.findFirst({
+          where: eq(profilesTable.id, channelLinkRow.profileId),
+          columns: { id: true, fullName: true, email: true, phone: true },
+        }),
+        channelLinkRow.agentId
+          ? db.query.agentsTable.findFirst({
+              where: eq(agentsTable.id, channelLinkRow.agentId),
+              columns: { id: true, businessName: true, companyName: true, agentCode: true },
+            })
+          : Promise.resolve(null),
+      ]);
+      linkedActor = {
+        role: channelLinkRow.role,
+        profileId: channelLinkRow.profileId,
+        name: actorProfile?.fullName?.trim() || channelLinkRow.displayLabel?.trim() || null,
+        email: actorProfile?.email ?? null,
+        phone: actorProfile?.phone ?? null,
+        agentId: actorAgent?.id ?? channelLinkRow.agentId ?? null,
+        agentName: agentDisplayName(actorAgent),
+        agentCode: actorAgent?.agentCode ?? null,
+        linkedVia: channelLinkRow.linkedVia,
+        displayLabel: channelLinkRow.displayLabel ?? null,
+      };
+    }
+
+    const rawMessages = rowsOf<{
+      id: string;
+      session_id: string;
+      direction: "inbound" | "outbound";
+      type: string;
+      channel_message_id: string;
+      body: string | null;
+      media_r2_key: string | null;
+      media_mime_type: string | null;
+      metadata: Record<string, unknown> | null;
+      created_at: string | Date;
+    }>(messageRowsResult);
+
+    const messages = rawMessages.map((m) => {
+      const meta = m.metadata && typeof m.metadata === "object" ? m.metadata : null;
+      const sender: "user" | "bot" | "staff" =
+        m.direction === "inbound"
+          ? "user"
+          : meta?.sender === "staff"
+            ? "staff"
+            : "bot";
+      return {
+        id: m.id,
+        sessionId: m.session_id,
+        direction: m.direction,
+        type: m.type,
+        channelMessageId: m.channel_message_id,
+        body: m.body,
+        mediaR2Key: m.media_r2_key,
+        mediaMimeType: m.media_mime_type,
+        metadata: meta,
+        sender,
+        staffId: typeof meta?.staffId === "string" ? meta.staffId : null,
+        staffName: typeof meta?.staffName === "string" ? meta.staffName : null,
+        createdAt: m.created_at,
+      };
+    });
+
+    const lastInboundAtRaw = rowsOf<{ last_inbound_at: string | Date | null }>(lastInboundResult)[0]?.last_inbound_at ?? null;
+    const whatsappWindowOpen =
+      session.channel === "telegram"
+        ? true
+        : Boolean(
+            lastInboundAtRaw &&
+              Date.now() - new Date(lastInboundAtRaw).getTime() < 24 * 60 * 60 * 1000,
+          );
+
+    const failedJobs = rowsOf<{
+      id: string;
+      direction: string;
+      channel: string;
+      attempts: number;
+      created_at: string | Date;
+      last_error: string | null;
+    }>(failedJobsResult).map((j) => ({
+      id: j.id,
+      direction: j.direction,
+      channel: j.channel,
+      attempts: Number(j.attempts ?? 0),
+      createdAt: j.created_at,
+      created_at: j.created_at,
+      lastError: j.last_error ?? null,
+      last_error: j.last_error ?? null,
+    }));
+
+    const linkedSubmissions = rowsOf<{
+      id: string;
+      session_id: string;
+      status: string;
+      booking_id: string | null;
+      created_at: string | Date;
+      full_name: string | null;
+      booking_ref: string | null;
+      booking_status: string | null;
+      passport_status: string | null;
+      passport_status_notes: string | null;
+      visa_number: string | null;
+      package_name: string | null;
+      visa_status: string | null;
+    }>(linkedSubmissionsResult).map((sub) => ({
+      id: sub.id,
+      sessionId: sub.session_id,
+      status: sub.status,
+      bookingId: sub.booking_id ?? null,
+      bookingRef: sub.booking_ref ?? null,
+      bookingStatus: sub.booking_status ?? null,
+      fullName: sub.full_name ?? null,
+      packageName: sub.package_name ?? null,
+      passportStatus: sub.passport_status ?? null,
+      passportStatusNotes: sub.passport_status_notes ?? null,
+      visaStatus: sub.visa_status ?? null,
+      visaNumber: sub.visa_number ?? null,
+      createdAt: sub.created_at,
+    }));
+
+    const lastMsg = messages.length ? messages[messages.length - 1] : null;
+    const latestSub = linkedSubmissions[0] ?? null;
+
+    const conversation = {
+      sessionId: session.id,
+      channel: session.channel,
+      channelUserId: session.channelUserId,
+      displayName: session.displayName ?? null,
+      phone: session.phone ?? null,
+      telegramUsername: session.telegramUsername ?? null,
+      status: session.status,
+      currentStep: session.currentStep,
+      needsAssistance: Boolean(session.needsAssistance),
+      assistanceReason: session.assistanceReason ?? null,
+      assistanceRequestedAt: session.assistanceRequestedAt ?? null,
+      humanTakeover: Boolean(session.humanTakeover),
+      assignedStaffId: session.assignedStaffId ?? null,
+      assignedStaffName: assignedStaffRow?.fullName ?? null,
+      lastStaffReplyAt: session.lastStaffReplyAt ?? null,
+      lastReadByStaffAt: lastReadByStaffAt ?? null,
+      lastMessageAt: lastMsg?.createdAt ?? session.lastMessageAt ?? session.createdAt,
+      lastMessageBody: lastMsg?.body ?? null,
+      lastMessageDirection: lastMsg?.direction ?? null,
+      lastMessageSender: lastMsg?.sender ?? null,
+      unreadCount: markRead ? 0 : messages.filter(
+        (m) =>
+          m.direction === "inbound" &&
+          (!lastReadByStaffAt || new Date(m.createdAt).getTime() > new Date(lastReadByStaffAt).getTime()),
+      ).length,
+      failedJobsCount: failedJobs.length,
+      lastJobError: failedJobs[0]?.lastError ?? null,
+      linkedRole: linkedActor?.role ?? null,
+      linkedName: linkedActor?.name ?? null,
+      linkedAgentName: linkedActor?.agentName ?? null,
+      latestSubmissionId: latestSub?.id ?? null,
+      latestBookingRef: latestSub?.bookingRef ?? null,
+      whatsappWindowOpen,
+      collectedData: session.collectedData ?? {},
+      missingFields: session.missingFields ?? [],
+      expiresAt: session.expiresAt,
+      createdAt: session.createdAt,
+    };
+
+    return res.json({
+      conversation,
+      messages,
+      failedJobs,
+      linkedSubmissions,
+      linkedActor,
+      whatsappWindowOpen,
+    });
+  },
+);
+
+router.post(
+  "/admin/ai-registrations/conversations/:sessionId/reply",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const parsed = staffReplySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "A reply message (1-1500 characters) is required", fields: parsed.error.flatten() });
+    }
+
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    const session = await db.query.aiRegistrationSessionsTable.findFirst({
+      where: eq(aiRegistrationSessionsTable.id, req.params.sessionId),
+    });
+    if (!session) return res.status(404).json({ error: "Conversation not found" });
+
+    const { text, pauseBot } = parsed.data;
+    const adapter = session.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
+
+    try {
+      await adapter.sendReply(session.channelUserId, { text });
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : "Failed to send message via channel";
+      const sanitizedError = sanitizeQueueError(rawMessage);
+      const isClientOrWindowError = /(?:24\s*h|window|63016|131047|not configured|missing|blocked|chat not found|invalid|400|403)/i.test(rawMessage);
+      return res.status(isClientOrWindowError ? 400 : 502).json({ error: sanitizedError });
+    }
+
+    const now = new Date();
+    const channelMessageId = `staff:${randomUUID()}`;
+    const [insertedMessage] = await db
+      .insert(aiRegistrationMessagesTable)
+      .values({
+        id: randomUUID(),
+        sessionId: session.id,
+        direction: "outbound",
+        type: "text",
+        body: text,
+        channelMessageId,
+        metadata: {
+          sender: "staff",
+          staffId: staffProfile.id,
+          staffName: staffProfile.fullName,
+        },
+        createdAt: now,
+      })
+      .returning();
+
+    const [updatedSession] = await db
+      .update(aiRegistrationSessionsTable)
+      .set({
+        lastMessageAt: now,
+        lastStaffReplyAt: now,
+        lastReadByStaffAt: now,
+        assignedStaffId: staffProfile.id,
+        ...(pauseBot ? { humanTakeover: true } : {}),
+        updatedAt: now,
+      })
+      .where(eq(aiRegistrationSessionsTable.id, session.id))
+      .returning();
+
+    await db.insert(aiRegistrationAuditTable).values({
+      id: randomUUID(),
+      sessionId: session.id,
+      event: "staff_reply_sent",
+      actor: `staff:${staffProfile.id}`,
+      metadata: {
+        channel: session.channel,
+        pauseBot,
+        messageId: insertedMessage?.id ?? null,
+        length: text.length,
+      },
+    });
+
+    await db.insert(userActivityTable).values({
+      id: randomUUID(),
+      userId: staffProfile.id,
+      eventType: "ai_registration_staff_reply",
+      metadata: {
+        sessionId: session.id,
+        channel: session.channel,
+        pauseBot,
+      },
+    });
+
+    return res.json({
+      sent: true,
+      message: insertedMessage
+        ? {
+            ...insertedMessage,
+            sender: "staff" as const,
+            staffId: staffProfile.id,
+            staffName: staffProfile.fullName,
+          }
+        : null,
+      session: updatedSession ?? session,
+    });
+  },
+);
+
+router.patch(
+  "/admin/ai-registrations/conversations/:sessionId/assistance",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const parsed = updateAssistanceSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid assistance update payload", fields: parsed.error.flatten() });
+    }
+
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    const session = await db.query.aiRegistrationSessionsTable.findFirst({
+      where: eq(aiRegistrationSessionsTable.id, req.params.sessionId),
+    });
+    if (!session) return res.status(404).json({ error: "Conversation not found" });
+
+    const { needsAssistance, humanTakeover, assignedStaffId, assistanceReason, notifyUserOnResume } = parsed.data;
+
+    if (typeof assignedStaffId === "string") {
+      const assignee = await db.query.profilesTable.findFirst({
+        where: eq(profilesTable.id, assignedStaffId),
+        columns: { id: true, role: true, accountStatus: true },
+      });
+      if (
+        !assignee ||
+        assignee.accountStatus !== "active" ||
+        !["staff", "admin", "super_admin"].includes(assignee.role)
+      ) {
+        return res.status(400).json({ error: "Assigned staff member must be an active staff or admin account" });
+      }
+    }
+
+    const now = new Date();
+    const updates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
+      updatedAt: now,
+    };
+
+    if (needsAssistance !== undefined) {
+      updates.needsAssistance = needsAssistance;
+      if (needsAssistance === false) {
+        updates.assistanceReason = null;
+      } else {
+        updates.assistanceRequestedAt = session.assistanceRequestedAt ?? now;
+        if (assistanceReason !== undefined) {
+          updates.assistanceReason = assistanceReason;
+        }
+      }
+    } else if (assistanceReason !== undefined) {
+      updates.assistanceReason = assistanceReason;
+    }
+
+    if (humanTakeover !== undefined) {
+      updates.humanTakeover = humanTakeover;
+      if (humanTakeover === true && assignedStaffId === undefined && !session.assignedStaffId) {
+        updates.assignedStaffId = staffProfile.id;
+      }
+    }
+
+    if (assignedStaffId !== undefined) {
+      updates.assignedStaffId = assignedStaffId;
+    }
+
+    const [updatedSession] = await db
+      .update(aiRegistrationSessionsTable)
+      .set(updates)
+      .where(eq(aiRegistrationSessionsTable.id, session.id))
+      .returning();
+
+    await db.insert(aiRegistrationAuditTable).values({
+      id: randomUUID(),
+      sessionId: session.id,
+      event: "assistance_updated",
+      actor: `staff:${staffProfile.id}`,
+      metadata: {
+        needsAssistance,
+        humanTakeover,
+        assignedStaffId,
+        assistanceReason: needsAssistance === false ? null : assistanceReason,
+        notifyUserOnResume: Boolean(notifyUserOnResume),
+      },
+    });
+
+    let notifiedUser = false;
+    if (humanTakeover === false && notifyUserOnResume === true) {
+      await enqueueReply(
+        session.channel,
+        session.channelUserId,
+        {
+          text: "Our staff has finished assisting you — the automated registration assistant is back online! Send /menu anytime.",
+        },
+        `handback:${session.id}:${randomUUID().slice(0, 8)}`,
+        session.id,
+      );
+      notifiedUser = true;
+    }
+
+    return res.json({
+      session: updatedSession ?? session,
+      notifiedUser,
+    });
+  },
+);
+
 router.get(
   "/admin/ai-registrations/:id",
   requireAiRegistrationAccess() as any,
@@ -432,7 +1293,7 @@ router.get(
     let canCurrentStaffRequestWallet = canChargeWallet;
 
     if (submission.bookingId) {
-      const [bookingRow, linksMap, walletApprovalsMap] = await Promise.all([
+      const [bookingRow, linksMap, walletApprovalsMap, visaMap] = await Promise.all([
         db.query.bookingsTable.findFirst({
           where: eq(bookingsTable.id, submission.bookingId),
           columns: {
@@ -444,12 +1305,17 @@ router.get(
             packageId: true,
             agentId: true,
             registeredByStaffId: true,
+            passportStatus: true,
+            passportStatusNotes: true,
+            passportStatusUpdatedAt: true,
+            visaNumber: true,
             customData: true,
             isArchived: true,
           },
         }),
         getLatestBookingPaymentLinks([submission.bookingId]).catch(() => new Map()),
         getBookingWalletApprovalSummaries([submission.bookingId], staffProfile.id, canChargeWallet).catch(() => new Map()),
+        fetchLatestVisaMap([submission.bookingId]).catch(() => new Map()),
       ]);
       const effectiveAgentId = bookingRow?.agentId ?? submissionAgentId;
       const [pkg, agentMap] = await Promise.all([
@@ -468,6 +1334,7 @@ router.get(
           bookingRow,
           pkg?.name ?? null,
           bookingRow.agentId ? (agentMap.get(bookingRow.agentId) ?? null) : null,
+          visaMap.get(bookingRow.id) ?? null,
         );
       }
       activePaymentLink = linksMap.get(submission.bookingId) ?? null;
@@ -1195,6 +2062,39 @@ async function canStaffChargeWallet(profile: { id: string; role: string; account
   return new Set(grants.map((g) => g.permission)).size === 2;
 }
 
+type VisaSummaryRow = {
+  status: string;
+  visaNumber: string | null;
+  notes: string | null;
+};
+
+async function fetchLatestVisaMap(bookingIds: string[]): Promise<Map<string, VisaSummaryRow>> {
+  const uniqueIds = [...new Set(bookingIds.filter((id) => typeof id === "string" && id.trim().length > 0))];
+  if (!uniqueIds.length) return new Map();
+  const rows = await db
+    .select({
+      bookingId: visaApplicationsTable.bookingId,
+      status: visaApplicationsTable.status,
+      visaNumber: visaApplicationsTable.visaNumber,
+      notes: visaApplicationsTable.notes,
+    })
+    .from(visaApplicationsTable)
+    .where(inArray(visaApplicationsTable.bookingId, uniqueIds))
+    .orderBy(desc(visaApplicationsTable.updatedAt), desc(visaApplicationsTable.createdAt));
+
+  const map = new Map<string, VisaSummaryRow>();
+  for (const row of rows) {
+    if (!map.has(row.bookingId)) {
+      map.set(row.bookingId, {
+        status: row.status,
+        visaNumber: row.visaNumber ?? null,
+        notes: row.notes ?? null,
+      });
+    }
+  }
+  return map;
+}
+
 function summarizeBooking(
   b: {
     id: string;
@@ -1205,13 +2105,29 @@ function summarizeBooking(
     packageId: string;
     agentId?: string | null;
     registeredByStaffId?: string | null;
+    passportStatus?: string | null;
+    passportStatusNotes?: string | null;
+    passportStatusUpdatedAt?: Date | string | null;
+    visaNumber?: string | null;
     customData?: unknown;
     isArchived?: boolean;
   },
   packageName: string | null = null,
   agent: Pick<AgentSummaryRow, "businessName" | "companyName" | "agentCode"> | null = null,
+  visa: VisaSummaryRow | null = null,
 ) {
   const balanceNgn = Math.max(0, Number((packageBalanceKobo(b) / 100).toFixed(2)));
+  const customData =
+    b.customData && typeof b.customData === "object" && !Array.isArray(b.customData)
+      ? (b.customData as Record<string, unknown>)
+      : {};
+  const rawLogs = Array.isArray(customData.departmentLogs) ? customData.departmentLogs : [];
+  const departmentLogs = rawLogs.filter(
+    (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"),
+  );
+  const activeDepartment =
+    typeof customData.activeDepartment === "string" ? customData.activeDepartment : null;
+
   return {
     id: b.id,
     reference: b.reference || b.id.slice(0, 8),
@@ -1227,6 +2143,14 @@ function summarizeBooking(
     registeredByStaffId: b.registeredByStaffId ?? null,
     walletRequested: requestedWallet(b as any),
     isArchived: Boolean(b.isArchived),
+    passportStatus: b.passportStatus ?? null,
+    passportStatusNotes: b.passportStatusNotes ?? null,
+    passportStatusUpdatedAt: b.passportStatusUpdatedAt ?? null,
+    visaStatus: visa?.status ?? null,
+    visaNumber: visa?.visaNumber ?? b.visaNumber ?? null,
+    visaNotes: visa?.notes ?? null,
+    activeDepartment,
+    departmentLogs,
   };
 }
 

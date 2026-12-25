@@ -51,11 +51,25 @@ export function isCompanyQuestion(
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
   // Never hijack explicit bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev)\b/i.test(text)) {
+  if (/^\/?(start|new|single|bulk|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)\b/i.test(text)) {
     return false;
   }
-  // Never hijack structured chat callback action IDs (Paystack / Wallet / Agent selection)
-  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent|agent_pay_paystack|agent_pay_wallet):[A-Za-z0-9_:-]+$/i.test(text)) {
+  // Never hijack slash-prefixed desk/department commands (keep plain questions like "visa requirements?" working)
+  if (/^\/(support|booking|find|visa|passport|handoff|note)\b/i.test(text)) {
+    return false;
+  }
+  // Never hijack explicit human-assistance phrases or bare booking references / ref-targeted dept commands
+  if (/^(?:talk to human|speak to staff|need human help)$/i.test(text)) {
+    return false;
+  }
+  if (/^RDH-[A-Z0-9]{4,20}$/i.test(text)) {
+    return false;
+  }
+  if (/^(?:booking|visa|passport|handoff|note)\s+RDH-[A-Z0-9]{4,20}(?:\s|$)/i.test(text)) {
+    return false;
+  }
+  // Never hijack structured chat callback action IDs (Paystack / Wallet / Agent / Booking Hub)
+  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent|agent_pay_paystack|agent_pay_wallet|bk_open|bk_visa|bk_visa_set|bk_pass|bk_pass_set|bk_handoff|bk_ho_set|bk_note):[A-Za-z0-9_:-]+$/i.test(text)) {
     return false;
   }
   // Never hijack portal link codes or package deep links

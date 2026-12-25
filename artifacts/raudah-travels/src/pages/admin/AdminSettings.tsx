@@ -350,7 +350,7 @@ export default function AdminSettings() {
         <p className="text-[#64748B] text-sm mt-0.5">Configure site-wide settings and preferences</p>
       </div>
 
-      <Section title="AI Registration Agent" icon={MessageCircle}>
+      <Section title="WhatsApp & Telegram Desk" icon={MessageCircle}>
         <RegistrationAgentSettings />
       </Section>
       {actorProfile?.role === "super_admin" && <Section title="Api Provider flights, hotels and webhooks" icon={Globe}><p className="mb-4 text-sm text-slate-500">Manage test/live API tokens, signing secrets, webhook events, search switches and OTA pricing in the protected travel console.</p><Link href="/admin/ota" className="inline-flex rounded-xl bg-[#2D3199] px-5 py-3 text-sm font-bold text-white">Open Api Provider & OTA settings →</Link></Section>}

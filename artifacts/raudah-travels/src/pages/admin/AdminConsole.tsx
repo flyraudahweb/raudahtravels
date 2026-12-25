@@ -93,7 +93,7 @@ const ALL_NAV_GROUPS: (NavGroupDef & { permKey?: string })[] = [
       { href: "/admin/passports",       label: "Passports",       icon: FileImage,   permKey: "passports" },
       { href: "/admin/visa-management", label: "Visa Management", icon: ShieldCheck, permKey: "visa_management" },
       { href: "/admin/amendments",      label: "Amendments",      icon: Pencil,       permKey: "amendments" },
-      { href: "/admin/ai-registrations", label: "AI Registrations", icon: Bot,        permKey: "ai_registrations" },
+      { href: "/admin/ai-registrations", label: "WhatsApp & Telegram", icon: MessageCircle, permKey: "ai_registrations" },
     ] as any[],
   },
   {

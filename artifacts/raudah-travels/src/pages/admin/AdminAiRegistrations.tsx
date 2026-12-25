@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearch } from "wouter";
 import ReactCrop, { type Crop, type PercentCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import {
@@ -13,14 +14,16 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
-  CheckCircle2, XCircle, Clock, Bot, ChevronDown, ChevronUp,
+  CheckCircle2, XCircle, Clock, ChevronDown, ChevronUp,
   MessageCircle, Send, RefreshCw, ShieldAlert, Crop as CropIcon, Check, RotateCcw,
   Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye, Lock, Sparkles, Wallet,
+  ClipboardList, FileCheck2, ArrowRightLeft, StickyNote,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { uploadFile } from "@/lib/upload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
+import ChannelConversationsInbox from "@/components/admin/ChannelConversationsInbox";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
@@ -30,6 +33,18 @@ interface BBox {
   xmin: number;
   ymax: number;
   xmax: number;
+}
+
+interface DepartmentLogEntry {
+  id?: string;
+  type: "visa" | "passport" | "handoff" | "note" | string;
+  actorId?: string;
+  actorName?: string;
+  department?: string;
+  targetDepartment?: string;
+  status?: string;
+  note?: string;
+  createdAt: string;
 }
 
 interface BookingPaymentSummary {
@@ -47,6 +62,11 @@ interface BookingPaymentSummary {
   registeredByStaffId?: string | null;
   walletRequested?: boolean;
   isArchived?: boolean;
+  passportStatus?: string | null;
+  passportStatusNotes?: string | null;
+  visaStatus?: string | null;
+  visaNumber?: string | null;
+  departmentLogs?: DepartmentLogEntry[];
 }
 
 interface WalletApprovalSummary {
@@ -148,6 +168,61 @@ const DUPLICATE_CONFIG: Record<string, { label: string; cls: string }> = {
   possible_duplicate: { label: "Possible Duplicate", cls: "bg-orange-50 text-orange-700 border-orange-200" },
   duplicate_confirmed: { label: "Duplicate Confirmed", cls: "bg-red-50 text-red-700 border-red-200" },
 };
+
+const PASSPORT_STATUS_BADGES: Record<string, { label: string; cls: string }> = {
+  pending:           { label: "Pending",       cls: "bg-slate-50 text-slate-700 border-slate-200" },
+  received:          { label: "Received",      cls: "bg-sky-50 text-sky-700 border-sky-200" },
+  verified:          { label: "Verified",      cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  submitted_embassy: { label: "At Embassy",    cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  issue_flagged:     { label: "Issue Flagged", cls: "bg-red-50 text-red-700 border-red-200" },
+  returned:          { label: "Returned",      cls: "bg-teal-50 text-teal-700 border-teal-200" },
+};
+
+const VISA_STATUS_BADGES: Record<string, { label: string; cls: string }> = {
+  awaiting_payment: { label: "Awaiting Payment", cls: "bg-slate-50 text-slate-700 border-slate-200" },
+  pending:          { label: "Pending",          cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  submitted:        { label: "Submitted",        cls: "bg-sky-50 text-sky-700 border-sky-200" },
+  processing:       { label: "Processing",       cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  approved:         { label: "Approved",         cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  rejected:         { label: "Rejected",         cls: "bg-red-50 text-red-700 border-red-200" },
+};
+
+const DEPT_LABELS: Record<string, string> = {
+  registration: "Registration",
+  passport: "Passport Dept",
+  visa: "Visa Dept",
+  finance: "Finance",
+  operations: "Operations",
+};
+
+function formatStatusBadge(
+  status: string | null | undefined,
+  map: Record<string, { label: string; cls: string }>,
+): { label: string; cls: string } | null {
+  if (!status) return null;
+  const key = status.trim().toLowerCase();
+  if (!key) return null;
+  return (
+    map[key] ?? {
+      label: key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+      cls: "bg-slate-50 text-slate-700 border-slate-200",
+    }
+  );
+}
+
+function parseWorkspaceParams(searchStr: string): {
+  tab: "registrations" | "conversations";
+  sessionId: string | null;
+} {
+  const params = new URLSearchParams(searchStr.startsWith("?") ? searchStr : `?${searchStr}`);
+  const rawTab = params.get("tab");
+  const session = params.get("session")?.trim() || null;
+  const tab: "registrations" | "conversations" =
+    rawTab === "conversations" || (!rawTab && Boolean(session))
+      ? "conversations"
+      : "registrations";
+  return { tab, sessionId: session };
+}
 
 const FIELD_LABELS: Record<string, string> = {
   fullName: "Full Name", phone: "Phone", email: "Email", passportNumber: "Passport No.",
@@ -501,6 +576,41 @@ function buildManualWhatsAppShareUrl(
 export default function AdminAiRegistrations() {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const routeSearch = useSearch();
+  const initialParams = parseWorkspaceParams(routeSearch || (typeof window !== "undefined" ? window.location.search : ""));
+  const [workspaceTab, setWorkspaceTab] = useState<"registrations" | "conversations">(initialParams.tab);
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(initialParams.sessionId);
+
+  const syncUrlParams = (nextTab: "registrations" | "conversations", nextSessionId: string | null) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", nextTab);
+    if (nextTab === "conversations" && nextSessionId) {
+      url.searchParams.set("session", nextSessionId);
+    } else {
+      url.searchParams.delete("session");
+    }
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  };
+
+  useEffect(() => {
+    const parsed = parseWorkspaceParams(routeSearch || (typeof window !== "undefined" ? window.location.search : ""));
+    if (routeSearch) {
+      setWorkspaceTab(parsed.tab);
+      if (parsed.sessionId) setSelectedConversationId(parsed.sessionId);
+    }
+  }, [routeSearch]);
+
+  const handleWorkspaceTabChange = (nextTab: "registrations" | "conversations") => {
+    setWorkspaceTab(nextTab);
+    syncUrlParams(nextTab, nextTab === "conversations" ? selectedConversationId : null);
+  };
+
+  const handleSelectConversationSession = (sessionId: string | null) => {
+    setSelectedConversationId(sessionId);
+    syncUrlParams("conversations", sessionId);
+  };
+
   const [page, setPage] = useState(1);
   const [channelFilter, setChannelFilter] = useState("all");
   const [duplicateFilter, setDuplicateFilter] = useState("all");
@@ -1045,14 +1155,23 @@ export default function AdminAiRegistrations() {
 
   const packages = pkgData?.packages || [];
   const duplicateConfirmed = detail?.submission.duplicateStatus === "duplicate_confirmed";
+  const convStats = (stats as any)?.conversations as
+    | { active?: number; needsAssistance?: number; humanTakeover?: number; failedJobs?: number }
+    | undefined;
+  const conversationNeedsAssistance = Number(convStats?.needsAssistance ?? 0);
+  const conversationFailedJobs = Number(convStats?.failedJobs ?? 0);
+  const conversationAlertCount = conversationNeedsAssistance + conversationFailedJobs;
+  const pendingReviewCount = Number((stats?.byStatus as Record<string, number> | undefined)?.pending_review ?? 0);
 
   return (
     <div className="space-y-6" data-testid="page-admin-ai-registrations">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Management</p>
-          <h1 className="text-2xl font-black text-[#0F172A]">AI Registrations</h1>
-          <p className="text-[#64748B] text-sm mt-0.5">Review pilgrim registrations submitted via WhatsApp and Telegram</p>
+          <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Channel Operations</p>
+          <h1 className="text-2xl font-black text-[#0F172A]">WhatsApp &amp; Telegram Desk</h1>
+          <p className="text-[#64748B] text-sm mt-0.5">
+            Review chat registrations, monitor live WhatsApp &amp; Telegram conversations, and coordinate departments
+          </p>
         </div>
         <Button
           type="button"
@@ -1064,6 +1183,71 @@ export default function AdminAiRegistrations() {
           Connect Staff WhatsApp / Telegram
         </Button>
       </div>
+
+      {/* Top-Level Workspace Tabs */}
+      <div className="flex items-center gap-2 border-b border-[#DCE3F0] pb-3 flex-wrap">
+        <button
+          type="button"
+          onClick={() => handleWorkspaceTabChange("registrations")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+            workspaceTab === "registrations"
+              ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
+              : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
+          }`}
+        >
+          <ClipboardList className="w-4 h-4" />
+          <span>Registrations</span>
+          {pendingReviewCount > 0 && (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                workspaceTab === "registrations"
+                  ? "bg-white/20 text-white"
+                  : "bg-amber-100 text-amber-800"
+              }`}
+            >
+              {pendingReviewCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleWorkspaceTabChange("conversations")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+            workspaceTab === "conversations"
+              ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
+              : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
+          }`}
+        >
+          <MessageCircle className="w-4 h-4" />
+          <span>Live Conversations</span>
+          {conversationAlertCount > 0 && (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                conversationFailedJobs > 0
+                  ? "bg-red-500 text-white"
+                  : "bg-amber-500 text-white"
+              }`}
+              title={`${conversationNeedsAssistance} needing assistance · ${conversationFailedJobs} failed jobs`}
+            >
+              {conversationAlertCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {workspaceTab === "conversations" ? (
+        <ChannelConversationsInbox
+          initialSessionId={selectedConversationId}
+          onSelectSession={handleSelectConversationSession}
+          onOpenSubmission={(subId) => {
+            setWorkspaceTab("registrations");
+            syncUrlParams("registrations", null);
+            openReview(subId);
+          }}
+        />
+      ) : (
+        <>
 
       {stats && (
         <div className="flex flex-wrap items-center gap-2">
@@ -1197,8 +1381,8 @@ export default function AdminAiRegistrations() {
         </div>
       ) : submissions.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#DCE3F0] p-12 text-center">
-          <Bot className="w-10 h-10 text-[#CBD5E1] mx-auto mb-3" />
-          <p className="font-bold text-[#64748B]">No AI registrations</p>
+          <MessageCircle className="w-10 h-10 text-[#CBD5E1] mx-auto mb-3" />
+          <p className="font-bold text-[#64748B]">No chat registrations</p>
         </div>
       ) : (
         <div className="space-y-3">
@@ -1434,6 +1618,8 @@ export default function AdminAiRegistrations() {
           Purge media older than 30 days
         </Button>
       </div>
+        </>
+      )}
 
       {/* Connect Staff WhatsApp / Telegram Modal */}
       <Dialog open={connectModalOpen} onOpenChange={setConnectModalOpen}>
@@ -1454,10 +1640,10 @@ export default function AdminAiRegistrations() {
                 {mode === "approved_done"
                   ? "Registration Approved"
                   : detail?.submission?.status === "approved"
-                    ? "Approved AI Registration"
+                    ? "Approved Channel Registration"
                     : detail?.submission?.status === "rejected"
-                      ? "Rejected AI Registration"
-                      : "Review AI Registration"}
+                      ? "Rejected Channel Registration"
+                      : "Review Channel Registration"}
               </DialogTitle>
               {detail?.submission &&
                 getAttributionBadges(
@@ -1859,6 +2045,122 @@ export default function AdminAiRegistrations() {
                   )}
                 </div>
               )}
+
+              {detail.booking && (
+                Boolean(detail.booking.passportStatus) ||
+                Boolean(detail.booking.visaStatus) ||
+                Boolean(detail.booking.departmentLogs && detail.booking.departmentLogs.length > 0)
+              ) && (() => {
+                const passportBadge = formatStatusBadge(detail.booking!.passportStatus, PASSPORT_STATUS_BADGES);
+                const visaBadge = formatStatusBadge(detail.booking!.visaStatus, VISA_STATUS_BADGES);
+                const deptLogs = [...(detail.booking!.departmentLogs || [])].reverse().slice(0, 6);
+                return (
+                  <div className="rounded-xl border border-[#DCE3F0] bg-white p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <p className="text-xs font-black uppercase tracking-wider text-[#2D3199] flex items-center gap-1.5">
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        Department Progress
+                      </p>
+                      <span className="text-[10px] font-semibold text-[#64748B]">
+                        Live sync across WhatsApp, Telegram &amp; Web
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="rounded-xl bg-[#F8FAFF] border border-[#E2E8F0] p-3 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#64748B]">Passport Dept</span>
+                          {passportBadge ? (
+                            <span className={`text-[10px] border px-2 py-0.5 rounded-full font-bold ${passportBadge.cls}`}>
+                              {passportBadge.label}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-[#94A3B8] font-semibold">Not updated</span>
+                          )}
+                        </div>
+                        {detail.booking!.passportStatusNotes && (
+                          <p className="text-[11px] text-[#334155] leading-snug">
+                            {detail.booking!.passportStatusNotes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="rounded-xl bg-[#F8FAFF] border border-[#E2E8F0] p-3 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#64748B]">Visa Dept</span>
+                          {visaBadge ? (
+                            <span className={`text-[10px] border px-2 py-0.5 rounded-full font-bold ${visaBadge.cls}`}>
+                              {visaBadge.label}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-[#94A3B8] font-semibold">Not updated</span>
+                          )}
+                        </div>
+                        {detail.booking!.visaNumber && (
+                          <p className="text-[11px] text-[#334155] font-mono">
+                            Visa #: {detail.booking!.visaNumber}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {deptLogs.length > 0 && (
+                      <div className="pt-2 border-t border-[#F1F5F9] space-y-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                          Recent Department Handoffs &amp; Notes
+                        </p>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {deptLogs.map((entry, idx) => {
+                            const entryDate = entry.createdAt ? new Date(entry.createdAt) : null;
+                            const timeLabel =
+                              entryDate && !Number.isNaN(entryDate.getTime())
+                                ? formatDistanceToNow(entryDate, { addSuffix: true })
+                                : "";
+                            const typeLabel =
+                              entry.type === "handoff"
+                                ? `Handoff → ${DEPT_LABELS[entry.targetDepartment || ""] || entry.targetDepartment || "Dept"}`
+                                : entry.type === "visa"
+                                  ? `Visa: ${entry.status || "updated"}`
+                                  : entry.type === "passport"
+                                    ? `Passport: ${(entry.status || "updated").replace(/_/g, " ")}`
+                                    : "Dept Note";
+                            return (
+                              <div
+                                key={entry.id || `${entry.type}-${entry.createdAt}-${idx}`}
+                                className="flex items-start justify-between gap-2 rounded-lg bg-[#F8FAFC] border border-[#EEF2F7] px-2.5 py-2 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {entry.type === "handoff" ? (
+                                      <ArrowRightLeft className="w-3 h-3 text-[#2D3199] shrink-0" />
+                                    ) : entry.type === "note" ? (
+                                      <StickyNote className="w-3 h-3 text-amber-600 shrink-0" />
+                                    ) : (
+                                      <FileCheck2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                    )}
+                                    <span className="font-bold text-[#0F172A] capitalize">{typeLabel}</span>
+                                    {entry.actorName && (
+                                      <span className="text-[11px] text-[#64748B]">by {entry.actorName}</span>
+                                    )}
+                                  </div>
+                                  {entry.note && (
+                                    <p className="text-[11px] text-[#475569] break-words">{entry.note}</p>
+                                  )}
+                                </div>
+                                {timeLabel && (
+                                  <span className="text-[10px] text-[#94A3B8] shrink-0 whitespace-nowrap">
+                                    {timeLabel}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {showInteractiveWalletApprovals && detail.booking && (
                 <div className="space-y-2">

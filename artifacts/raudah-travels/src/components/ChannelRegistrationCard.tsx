@@ -741,7 +741,7 @@ export default function ChannelRegistrationCard({
                 <span className="text-[11px] font-semibold text-[#2D3199]">
                   {data.canDirectBook
                     ? "Instant booking & Paystack link enabled"
-                    : "Submissions route to AI Review Queue"}
+                    : "Submissions route to Channel Review Queue"}
                 </span>
               )}
               {!isStaff && data.agentName && (

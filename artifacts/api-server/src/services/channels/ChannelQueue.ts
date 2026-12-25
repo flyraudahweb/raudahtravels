@@ -110,11 +110,47 @@ export async function processNextJob(): Promise<boolean> {
           await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${result.session.id} WHERE id = ${job.id}`);
         } catch (err) {
           if (!(err instanceof UnsupportedMediaError)) throw err;
-          await enqueueReply(job.channel, job.channel_user_id, { text: "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB." }, `reply:${job.id}`);
+          const [latestSession] = rowsOf<{ id: string; human_takeover: boolean }>(
+            await db.execute(sql`
+              SELECT id, human_takeover
+              FROM ai_registration_sessions
+              WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
+              ORDER BY created_at DESC
+              LIMIT 1
+            `),
+          );
+          if (latestSession?.human_takeover) {
+            await recordMessage({
+              sessionId: latestSession.id,
+              direction: "inbound",
+              type: msg.type === "document" ? "document" : "image",
+              channelMessageId: msg.channelMessageId,
+              body: "[Unsupported file/media sent]",
+              metadata: { unsupportedMedia: true },
+            });
+            await db.execute(sql`
+              UPDATE ai_registration_sessions
+              SET needs_assistance = true,
+                  last_message_at = now(),
+                  updated_at = now()
+              WHERE id = ${latestSession.id}
+            `);
+            await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
+          } else {
+            await enqueueReply(job.channel, job.channel_user_id, { text: "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB." }, `reply:${job.id}`);
+          }
         }
       } else {
         await adapter.sendReply(job.channel_user_id, job.payload);
-        if (job.session_id) await recordMessage({ sessionId: job.session_id, direction: "outbound", channelMessageId: `out:${job.id}`, body: job.payload.text });
+        if (job.session_id) {
+          await recordMessage({
+            sessionId: job.session_id,
+            direction: "outbound",
+            channelMessageId: `out:${job.id}`,
+            body: job.payload.text,
+            metadata: { sender: "bot" },
+          });
+        }
       }
       await db.execute(sql`UPDATE ai_registration_jobs SET status = 'completed', payload = '{}'::jsonb, completed_at = now(), last_error = NULL WHERE id = ${job.id}`);
       return true;
@@ -132,6 +168,20 @@ export async function processNextJob(): Promise<boolean> {
     const safeError = err instanceof Error ? sanitizeQueueError(err.message) : "Channel processing failed";
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
+    if (failed && job.session_id) {
+      try {
+        await db.execute(sql`
+          UPDATE ai_registration_sessions
+          SET needs_assistance = true,
+              assistance_reason = 'delivery_failed',
+              assistance_requested_at = COALESCE(assistance_requested_at, now()),
+              updated_at = now()
+          WHERE id = ${job.session_id}
+        `);
+      } catch {
+        // Non-fatal: never mask primary queue failure handling
+      }
+    }
     logger.warn({ jobId: job.id, failed, error: safeError }, "Channel job failed; see admin queue metrics");
     return true;
   }

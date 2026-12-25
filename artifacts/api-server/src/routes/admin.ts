@@ -7,6 +7,7 @@ import { db } from "@workspace/db";
 import { sendEmail, sendAgentApprovalEmail, sendStaffWelcomeEmail } from "../utils/email.js";
 import { createNotification } from "../utils/notify.js";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
+import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { CONFIG_KEY, getRegistrationConfig, registrationConfigSchema, secretFields, encryptSetting, redactConfig } from "../services/registration/config";
 import { OTA_WALLET_FUNDING_KEY } from "../services/ota/walletFunding";
 import { assertRegistrationReady } from "../services/registration/readiness";
@@ -816,12 +817,8 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
         throw new PackageUpgradeError("The selected package is closed.");
 
       if (selectedDate && (moving || selectedDate !== booking.packageDateId)) {
-        const departure = await tx.query.packageDatesTable.findFirst({
-          where: eq(packageDatesTable.id, selectedDate),
-        });
-        if (!departure || departure.status !== "open" ||
-            (departure.packageId !== newPackageId && !(departure.packageId === null && nextPackage.type === "umrah")))
-          throw new PackageUpgradeError("The selected departure is unavailable.");
+        if (!await departureAvailable(tx, newPackageId, nextPackage.type, selectedDate))
+          throw new PackageUpgradeError(unavailableDeparture);
       }
 
       const seatDelta = new Map<string, number>();
@@ -1059,6 +1056,9 @@ router.get("/admin/passports", async (req, res) => {
     lastName:       bookingsTable.lastName,
     passportNumber: bookingsTable.passportNumber,
     passportExpiry: bookingsTable.passportExpiry,
+    passportStatus: bookingsTable.passportStatus,
+    passportStatusNotes: bookingsTable.passportStatusNotes,
+    passportStatusUpdatedAt: bookingsTable.passportStatusUpdatedAt,
     agentId:        bookingsTable.agentId,
     registeredByStaffId: bookingsTable.registeredByStaffId,
     status:         bookingsTable.status,
@@ -2062,7 +2062,7 @@ router.put("/admin/settings/:key", requireAccountAdmin, async (req, res) => {
   if (key === "room_surcharges") return res.status(400).json({ error: "Room upgrade prices are fixed by package." });
   if (key === "ota_config") return res.status(403).json({ error: "Use the super-admin OTA console to manage travel settings" });
   if (key === OTA_WALLET_FUNDING_KEY) return res.status(403).json({ error: "Wallet funding destinations are managed separately" });
-  if (key === CONFIG_KEY || /^(whatsapp_|telegram_)/.test(key)) return res.status(400).json({ error: "Use Registration Agent settings to manage channel credentials securely" });
+  if (key === CONFIG_KEY || /^(whatsapp_|telegram_)/.test(key)) return res.status(400).json({ error: "Use WhatsApp & Telegram Desk settings to manage channel credentials securely" });
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || !Object.hasOwn(req.body, "value")) return res.status(400).json({ error: "A setting value is required" });
   const { value } = req.body;
   const paymentSetting = ["paystack_public_key", "paystack_secret_key", "paystack_enabled"].includes(key);

@@ -8,6 +8,7 @@ import {
   pgEnum,
   json,
   date,
+  index,
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
@@ -161,12 +162,23 @@ export const bookingsTable = pgTable("bookings", {
   duplicateStatus: text("duplicate_status"),
   duplicateMatches: json("duplicate_matches"),
 
+  // Passport workflow tracking (cross-department collaboration)
+  passportStatus: text("passport_status"),
+  passportStatusNotes: text("passport_status_notes"),
+  passportStatusUpdatedAt: timestamp("passport_status_updated_at", { withTimezone: true }),
+  passportStatusUpdatedBy: text("passport_status_updated_by").references(
+    () => profilesTable.id,
+    { onDelete: "set null" },
+  ),
+
   // Legacy / compat
   pilgrimDetails: text("pilgrim_details"),
   notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => [
+  index("bookings_passport_status_idx").on(table.passportStatus),
+]);
 
 export const commissionsTable = pgTable("commissions", {
   id: text("id").primaryKey().default("gen_random_uuid()"),

@@ -35,7 +35,7 @@ export const PAGE_PERMISSIONS = [
   { key: "id_tags",           label: "ID Tags",            desc: "Generate and manage ID tags" },
   { key: "visa_management",   label: "Visa Management",    desc: "Track and manage visa applications" },
   { key: "amendments",        label: "Amendments",         desc: "Handle booking amendment requests" },
-  { key: "ai_registrations",  label: "AI Registrations",   desc: "Review WhatsApp/Telegram AI-assisted registrations" },
+  { key: "ai_registrations",  label: "WhatsApp & Telegram Desk", desc: "Review WhatsApp/Telegram registrations, track live chats, and assist users" },
   { key: "agents",            label: "Agent Applications", desc: "Review agent applications" },
   { key: "commission_view",     label: "Commission Payments (View)",    desc: "View agent commission records, balances, and statements (Booking Staff)" },
   { key: "commission_payments", label: "Commission Payments (Process)", desc: "Record commission payments and register offline commissions (Accounts Staff)" },

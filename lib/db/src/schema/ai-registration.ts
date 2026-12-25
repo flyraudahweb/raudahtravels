@@ -74,53 +74,74 @@ export const aiMessageTypeEnum = pgEnum("ai_message_type", [
 
 /* ── Sessions: durable conversation state ──────────────────────────────── */
 
-export const aiRegistrationSessionsTable = pgTable("ai_registration_sessions", {
-  id: text("id").primaryKey().default(sql`gen_random_uuid()`),
-  channel: aiChannelEnum("channel").notNull(),
-  /** Platform-scoped user id (WhatsApp wa_id / Telegram chat id) */
-  channelUserId: text("channel_user_id").notNull(),
-  /** Normalized E.164 phone when known */
-  phone: text("phone"),
-  telegramUsername: text("telegram_username"),
-  /** Human-friendly display name for the reviewer */
-  displayName: text("display_name"),
+export const aiRegistrationSessionsTable = pgTable(
+  "ai_registration_sessions",
+  {
+    id: text("id").primaryKey().default(sql`gen_random_uuid()`),
+    channel: aiChannelEnum("channel").notNull(),
+    /** Platform-scoped user id (WhatsApp wa_id / Telegram chat id) */
+    channelUserId: text("channel_user_id").notNull(),
+    /** Normalized E.164 phone when known */
+    phone: text("phone"),
+    telegramUsername: text("telegram_username"),
+    /** Human-friendly display name for the reviewer */
+    displayName: text("display_name"),
 
-  status: aiSessionStatusEnum("status").notNull().default("collecting"),
-  currentStep: aiSessionStepEnum("current_step")
-    .notNull()
-    .default("awaiting_name"),
+    status: aiSessionStatusEnum("status").notNull().default("collecting"),
+    currentStep: aiSessionStepEnum("current_step")
+      .notNull()
+      .default("awaiting_name"),
 
-  /** Everything gathered from the user + extraction, channel-agnostic */
-  collectedData: json("collected_data").notNull().default({}),
-  /** Fields still required before submission */
-  missingFields: json("missing_fields").notNull().default([]),
+    /** Everything gathered from the user + extraction, channel-agnostic */
+    collectedData: json("collected_data").notNull().default({}),
+    /** Fields still required before submission */
+    missingFields: json("missing_fields").notNull().default([]),
 
-  /** R2 keys for passport media (latest + any extra images the user sent) */
-  mediaPurgedAt: timestamp("media_purged_at", { withTimezone: true }),
-  passportImageR2Key: text("passport_image_r2_key"),
-  passportImageHash: text("passport_image_hash"),
-  attachments: json("attachments").notNull().default([]),
+    /** R2 keys for passport media (latest + any extra images the user sent) */
+    mediaPurgedAt: timestamp("media_purged_at", { withTimezone: true }),
+    passportImageR2Key: text("passport_image_r2_key"),
+    passportImageHash: text("passport_image_hash"),
+    attachments: json("attachments").notNull().default([]),
 
-  /** Raw AI extraction output, kept for reviewer comparison */
-  extractionResult: json("extraction_result"),
-  extractionProvider: aiExtractionProviderEnum("extraction_provider"),
-  extractionConfidence: integer("extraction_confidence"),
-  fallbackTriggered: boolean("fallback_triggered").notNull().default(false),
-  fallbackReason: text("fallback_reason"),
-  extractionAttempts: integer("extraction_attempts").notNull().default(0),
+    /** Raw AI extraction output, kept for reviewer comparison */
+    extractionResult: json("extraction_result"),
+    extractionProvider: aiExtractionProviderEnum("extraction_provider"),
+    extractionConfidence: integer("extraction_confidence"),
+    fallbackTriggered: boolean("fallback_triggered").notNull().default(false),
+    fallbackReason: text("fallback_reason"),
+    extractionAttempts: integer("extraction_attempts").notNull().default(0),
 
-  duplicateStatus: aiDuplicateStatusEnum("duplicate_status"),
-  duplicateMatches: json("duplicate_matches").notNull().default([]),
-  duplicateCheckedAt: timestamp("duplicate_checked_at"),
+    duplicateStatus: aiDuplicateStatusEnum("duplicate_status"),
+    duplicateMatches: json("duplicate_matches").notNull().default([]),
+    duplicateCheckedAt: timestamp("duplicate_checked_at"),
 
-  /** Linked booking once a human approves */
-  bookingId: text("booking_id").references(() => bookingsTable.id),
+    /** Linked booking once a human approves */
+    bookingId: text("booking_id").references(() => bookingsTable.id),
 
-  lastMessageAt: timestamp("last_message_at"),
-  expiresAt: timestamp("expires_at").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+    /** Live Conversations desk & human takeover state */
+    needsAssistance: boolean("needs_assistance").notNull().default(false),
+    assistanceReason: text("assistance_reason"),
+    assistanceRequestedAt: timestamp("assistance_requested_at", { withTimezone: true }),
+    humanTakeover: boolean("human_takeover").notNull().default(false),
+    assignedStaffId: text("assigned_staff_id").references(() => profilesTable.id, {
+      onDelete: "set null",
+    }),
+    lastStaffReplyAt: timestamp("last_staff_reply_at", { withTimezone: true }),
+    lastReadByStaffAt: timestamp("last_read_by_staff_at", { withTimezone: true }),
+
+    lastMessageAt: timestamp("last_message_at"),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_sessions_assistance_idx").on(
+      table.needsAssistance,
+      table.humanTakeover,
+      table.lastMessageAt,
+    ),
+  ],
+);
 
 /* ── Messages: full transcript + idempotency keys ──────────────────────── */
 

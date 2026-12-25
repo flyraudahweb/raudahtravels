@@ -31,6 +31,9 @@ export const TRANSIENT_UI_KEYS = new Set([
   "agentPage",
   "pendingPaymentBookingId",
   "pendingBatchId",
+  "activeBookingId",
+  "activeBookingAction",
+  "awaitingDeptInput",
 ]);
 
 async function newExpiry(): Promise<Date> {
@@ -53,6 +56,7 @@ export async function getOrCreateSession(
     orderBy: desc(aiRegistrationSessionsTable.createdAt),
   });
   if (!startNextPilgrim && previous) {
+    if (previous.humanTakeover) return previous;
     if (previous.status === "pending_review") return previous;
     if (previous.status === "collecting" && previous.expiresAt && previous.expiresAt > new Date()) return previous;
     if (previous.status === "collecting" || previous.status === "expired") {
@@ -297,6 +301,66 @@ export async function recordAudit(
     actor,
     metadata: metadata as any,
   });
+}
+
+/** Mark a session as needing human assistance (and optionally pause automated bot replies). */
+export async function flagSessionAssistance(
+  sessionId: string,
+  reason: string,
+  options?: { humanTakeover?: boolean },
+): Promise<AiRegistrationSession> {
+  const now = new Date();
+  const cleanReason = reason.trim().slice(0, 120) || "assistance_requested";
+  const patch: Record<string, unknown> = {
+    needsAssistance: true,
+    assistanceReason: cleanReason,
+    assistanceRequestedAt: sql`COALESCE(${aiRegistrationSessionsTable.assistanceRequestedAt}, ${now})`,
+    updatedAt: now,
+  };
+  if (options?.humanTakeover !== undefined) {
+    patch.humanTakeover = options.humanTakeover;
+  }
+
+  const [updated] = await db
+    .update(aiRegistrationSessionsTable)
+    .set(patch)
+    .where(eq(aiRegistrationSessionsTable.id, sessionId))
+    .returning();
+  if (!updated) throw new Error(`Session ${sessionId} not found`);
+
+  await recordAudit(sessionId, undefined, "assistance_flagged", "system", {
+    reason: cleanReason,
+    humanTakeover: updated.humanTakeover,
+  });
+  return updated;
+}
+
+/** Clear assistance flags on a session (and optionally resume automated bot replies). */
+export async function clearSessionAssistance(
+  sessionId: string,
+  options?: { resumeBot?: boolean },
+): Promise<AiRegistrationSession> {
+  const now = new Date();
+  const patch: Record<string, unknown> = {
+    needsAssistance: false,
+    assistanceReason: null,
+    updatedAt: now,
+  };
+  if (options?.resumeBot) {
+    patch.humanTakeover = false;
+  }
+
+  const [updated] = await db
+    .update(aiRegistrationSessionsTable)
+    .set(patch)
+    .where(eq(aiRegistrationSessionsTable.id, sessionId))
+    .returning();
+  if (!updated) throw new Error(`Session ${sessionId} not found`);
+
+  await recordAudit(sessionId, undefined, "assistance_cleared", "system", {
+    resumeBot: Boolean(options?.resumeBot),
+  });
+  return updated;
 }
 
 /** Mark all collecting sessions past their expiry as expired. Intended for a cron job. */
