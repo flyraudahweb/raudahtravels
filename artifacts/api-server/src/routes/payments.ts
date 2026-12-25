@@ -10,11 +10,19 @@ import {
   agentsTable,
   agentWalletsTable,
   walletTransactionsTable,
-  walletApprovalsTable as approvals,
-  staffPermissionsTable,
   aiRegistrationSessionsTable,
 } from "@workspace/db";
-import { enqueueReply } from "../services/channels/ChannelQueue";
+import {
+  enqueueChannelPaymentReceipt,
+  getLinkedChannelsForProfile,
+} from "../services/payments/channelNotifications";
+import {
+  WalletApprovalError,
+  approveWalletBooking,
+  chargeApprovedWalletBooking,
+  listWalletApprovalsForActor,
+  revokeWalletBooking,
+} from "../services/payments/walletApprovals";
 import {
   getRegistrationConfig,
   getPublicWhatsAppDigits,
@@ -118,12 +126,18 @@ async function sendBookingReceipt(
           })
         : Promise.resolve(null),
     ]);
-    const email = profile?.email;
+    const isSyntheticEmail = (value: string | null | undefined) =>
+      !value || /^walkin-.*@raudah\.internal$/i.test(value.trim());
+    const bookingEmail = booking.email?.trim() || null;
+    const profileEmail = profile?.email?.trim() || null;
+    const email =
+      (bookingEmail && !isSyntheticEmail(bookingEmail) ? bookingEmail : null) ??
+      (profileEmail && !isSyntheticEmail(profileEmail) ? profileEmail : null);
     if (!email) return;
     await sendPaymentReceipt({
       pilgrimName: booking.fullName ?? profile?.fullName ?? "Pilgrim",
       email,
-      bookingRef: bookingId.slice(0, 8).toUpperCase(),
+      bookingRef: booking.reference || bookingId.slice(0, 8).toUpperCase(),
       packageName: (pkg as any)?.name ?? undefined,
       amount,
       method: method ?? "payment",
@@ -568,6 +582,7 @@ router.put("/payments/:id/verify", async (req, res) => {
         .returning();
       if (booking) {
         await confirmPaidGroup(tx, booking);
+        await enqueueChannelPaymentReceipt({ booking, payment: p }, tx);
         confirmedBooking = booking;
       }
     }
@@ -1151,6 +1166,7 @@ async function settleOnlinePayment(
     if (!booking)
       throw new OnlinePaymentError("Package booking not found", 404);
     await confirmPaidGroup(tx, booking);
+    await enqueueChannelPaymentReceipt({ booking, payment }, tx);
     if (
       payment.userId &&
       (booking.status === "cancelled" ||
@@ -1178,28 +1194,6 @@ function notifyOnlinePayment(
   reference: string,
 ) {
   if (!result.changed || !result.booking) return;
-  if (result.booking.aiSessionId) {
-    const aiSessionId = result.booking.aiSessionId;
-    const bookingRef = result.booking.reference || result.booking.id.slice(0, 8);
-    const paidAmt = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
-    const remaining = Math.max(0, Number(result.booking.totalPrice) - Number(result.booking.amountPaid));
-    void db.query.aiRegistrationSessionsTable
-      .findFirst({ where: eq(aiRegistrationSessionsTable.id, aiSessionId) })
-      .then((session) => {
-        if (!session) return;
-        const text = remaining <= 0
-          ? `Payment confirmed! We received ${paidAmt} via Paystack for booking ${bookingRef} (Ref: ${reference}). Your booking is now fully confirmed!`
-          : `Payment received! ${paidAmt} recorded via Paystack for booking ${bookingRef} (Ref: ${reference}). Remaining balance: ₦${remaining.toLocaleString("en-NG")}.`;
-        return enqueueReply(
-          session.channel,
-          session.channelUserId,
-          { text },
-          `paystack_paid:${reference}`,
-          session.id,
-        );
-      })
-      .catch(() => {});
-  }
   void sendBookingReceipt(
     result.booking.id,
     Number(result.payment.amount),
@@ -1353,10 +1347,12 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
   let returnHref: string | null = null;
   let returnLabel = "";
   let btnBg = "#2D3199";
-  if (channel === "whatsapp" && waDigits) {
-    returnHref = `https://wa.me/${waDigits}`;
-    returnLabel = "Return to WhatsApp";
-    btnBg = "#16A34A";
+  if (channel === "whatsapp") {
+    if (waDigits) {
+      returnHref = `https://wa.me/${waDigits}`;
+      returnLabel = "Return to WhatsApp";
+      btnBg = "#16A34A";
+    }
   } else if (channel === "telegram") {
     returnHref = `https://t.me/${tgUsername || "flyraudah_reg_bot"}`;
     returnLabel = "Return to Telegram";
@@ -1426,58 +1422,18 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
 </html>`);
 });
 
-// No bearer code or shared login. The agent reviews the saved booking, and
-// the registering staff member can use that approval only for this balance.
-type WalletBooking = typeof bookingsTable.$inferSelect;
-function requestedWallet(b: WalletBooking) {
-  return (b.customData as { walletRequested?: boolean } | null)?.walletRequested === true;
-}
-function approvalSnapshot(b: WalletBooking) {
-  return createHash("sha256").update(JSON.stringify([
-    b.id, b.agentId, b.registeredByStaffId, b.reference, b.packageId, b.packageDateId,
-    b.fullName, b.firstName, b.lastName, b.passportNumber, b.dateOfBirth, b.pilgrimCount,
-    b.userId, b.parentBookingId, b.pilgrimType, b.specialRequests, b.departureCity,
-    b.roomPreference, b.specialRequestAddons, b.totalPrice, b.amountPaid, b.updatedAt, requestedWallet(b),
-  ])).digest("hex");
-}
-
-const openApproval = and(isNull(approvals.spentAt), isNull(approvals.revokedAt));
 router.get("/payments/wallet/approvals", async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   const { userId } = getAuth(req);
   const actor = userId && await activeBookingProfile(userId);
   if (!actor) return res.sendStatus(401);
-  const owner = actor.role === "agent";
-  if (!owner && !(await hasStaffGrant(actor, "register_pilgrim") && await hasStaffGrant(actor, "payments")))
-    return res.sendStatus(403);
-  const rows = await db.select({
-    booking: bookingsTable, approval: approvals, ownerId: agentsTable.userId,
-    business: agentsTable.businessName, staff: profilesTable.fullName, packageName: packagesTable.name,
-  }).from(bookingsTable)
-    .innerJoin(agentsTable, eq(agentsTable.id, bookingsTable.agentId))
-    .innerJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
-    .innerJoin(profilesTable, eq(profilesTable.id, bookingsTable.registeredByStaffId))
-    .leftJoin(approvals, and(eq(approvals.bookingId, bookingsTable.id), openApproval,
-      sql`${approvals.expiresAt} > clock_timestamp()`))
-    .where(and(owner ? eq(agentsTable.userId, actor.id) : eq(bookingsTable.registeredByStaffId, actor.id),
-      eq(agentsTable.status, "active"), eq(profilesTable.accountStatus, "active"),
-      eq(bookingsTable.isArchived, false), inArray(bookingsTable.status, ["pending", "confirmed"]),
-      sql`${bookingsTable.totalPrice} > ${bookingsTable.amountPaid}`,
-      sql`${bookingsTable.registeredByStaffId} <> ${agentsTable.userId}`,
-      sql`${bookingsTable.customData}->>'walletRequested' = 'true'`,
-      owner ? undefined : isNotNull(approvals.id)))
-    .orderBy(sql`${approvals.id} IS NOT NULL DESC`, desc(bookingsTable.createdAt));
-  const items = rows.flatMap(({ booking: b, approval: a, ownerId, business, packageName, staff }) => {
-    if (!requestedWallet(b) || !canPayPackage(b)) return [];
-    const snapshot = approvalSnapshot(b);
-    const authorized = a && a.ownerId === ownerId && a.staffId === b.registeredByStaffId &&
-      a.agentId === b.agentId && a.snapshot === snapshot;
-    if (!authorized && !owner) return [];
-    return [{ bookingId: b.id, name: b.fullName, reference: b.reference, business, packageName, staff,
-      amount: packageBalanceKobo(b) / 100, snapshot, approvalId: authorized ? a.id : null,
-      expiresAt: authorized ? a.expiresAt : null }];
-  });
-  return res.json({ items });
+  try {
+    const items = await listWalletApprovalsForActor({ id: actor.id, role: actor.role });
+    return res.json({ items });
+  } catch (error) {
+    if (error instanceof WalletApprovalError) return res.sendStatus(error.status);
+    return res.status(503).json({ error: "Could not load wallet approvals." });
+  }
 });
 
 router.post("/payments/wallet/approvals", async (req, res) => {
@@ -1490,40 +1446,23 @@ router.post("/payments/wallet/approvals", async (req, res) => {
     : ![15, 60, 360, 1440].includes(minutes) || typeof snapshot !== "string"))
     return res.status(400).json({ error: "Select a booking and a valid approval duration." });
   try {
-    const result = await db.transaction(async tx => {
-      const [b] = await tx.select().from(bookingsTable).where(eq(bookingsTable.id, bookingId)).for("update");
-      if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === actor.id)
-        throw new OnlinePaymentError("Booking unavailable.", 403);
-      const [agent] = await tx.select().from(agentsTable).where(and(eq(agentsTable.id, b.agentId),
-        eq(agentsTable.userId, actor.id), eq(agentsTable.status, "active"))).for("share");
-      if (!agent) throw new OnlinePaymentError("Booking unavailable.", 403);
-      if (revokeId) {
-        const [revoked] = await tx.update(approvals).set({ revokedAt: sql`clock_timestamp()` })
-          .where(and(eq(approvals.id, revokeId), eq(approvals.bookingId, b.id),
-            eq(approvals.ownerId, actor.id), openApproval)).returning({ id: approvals.id });
-        if (!revoked) throw new OnlinePaymentError("Approval already used or withdrawn. Refresh your wallet.");
-        return { revoked: true };
-      }
-      const amount = packageBalanceKobo(b);
-      if (!requestedWallet(b) || !canPayPackage(b) || amount <= 0 || snapshot !== approvalSnapshot(b))
-        throw new OnlinePaymentError("Booking changed. Review the latest details before approving.");
-      const current = await tx.query.walletApprovalsTable.findFirst({
-        where: and(eq(approvals.bookingId, bookingId), openApproval),
+    if (revokeId) {
+      const result = await revokeWalletBooking({
+        bookingId,
+        actorProfileId: actor.id,
+        revokeId,
       });
-      if (current) {
-        if (current.snapshot === snapshot && current.expiresAt.getTime() > Date.now())
-          throw new OnlinePaymentError("This booking already has an approval.");
-        await tx.update(approvals).set({ revokedAt: sql`clock_timestamp()` }).where(eq(approvals.id, current.id));
-      }
-      const [saved] = await tx.insert(approvals).values({
-        id: randomUUID(), bookingId, agentId: agent.id, ownerId: actor.id, staffId: b.registeredByStaffId,
-        amount: (amount / 100).toFixed(2), snapshot, expiresAt: sql`now() + ${minutes} * interval '1 minute'`,
-      }).returning({ id: approvals.id, expiresAt: approvals.expiresAt });
-      return saved;
+      return res.json(result);
+    }
+    const saved = await approveWalletBooking({
+      bookingId,
+      actorProfileId: actor.id,
+      snapshot,
+      minutes,
     });
-    return res.json(result);
+    return res.json({ id: saved.id, expiresAt: saved.expiresAt });
   } catch (error) {
-    if (error instanceof OnlinePaymentError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof WalletApprovalError) return res.status(error.status).json({ error: error.message });
     return res.status(503).json({ error: "Could not update approval. Refresh your wallet." });
   }
 });
@@ -1597,191 +1536,232 @@ router.post("/payments/admin-record", async (req, res) => {
     return res.status(400).json({ error: "Amount must be a positive number" });
   }
 
-  const booking = await db.query.bookingsTable.findFirst({
-    where: eq(bookingsTable.id, bookingId),
-  });
-  if (!booking) return res.status(404).json({ error: "Booking not found" });
-
-  if (delegated) {
-    if (booking.registeredByStaffId !== actorProfile.id || !booking.agentId)
-      return res.status(403).json({ error: "Only the registering staff member can use this approval." });
-    actorAgent = await db.query.agentsTable.findFirst({
-      where: and(eq(agentsTable.id, booking.agentId), eq(agentsTable.status, "active")),
-    }) ?? null;
-    if (!actorAgent || actorAgent.userId === actorProfile.id)
-      return res.status(403).json({ error: "Agent unavailable." });
-  }
-
-  // Agent ownership check: agents can only record payments for their own bookings
-  if (actorAgent && booking.agentId !== actorAgent.id) {
-    return res.status(403).json({
-      error: "You can only record payments for your own client bookings",
-    });
-  }
-
-  const isWalletPayment = method === "wallet" && !!actorAgent;
-  const shouldVerify = isAdmin ? !!markVerified : isWalletPayment;
-  if (isWalletPayment && (typeof checkoutId !== "string" ||
-    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(checkoutId)))
-    return res.status(400).json({ error: "A payment checkout is required for wallet payments" });
-  if (!isWalletPayment && typeof reference === "string" && /^WALLET-/i.test(reference.trim()))
-    return res.status(400).json({ error: "That reference is reserved for wallet payments" });
-  const walletReference = isWalletPayment
-    ? "WALLET-" + createHash("sha256").update(JSON.stringify([...(delegated ? ["delegated", actorProfile.id] : []), actorAgent!.id, bookingId, checkoutId.toLowerCase()])).digest("hex")
-    : undefined;
-  const outstandingBalance = Number(booking.totalPrice) - Number(booking.amountPaid);
-  let replayed = false;
-
   let payment: typeof paymentsTable.$inferSelect | undefined;
   let updatedBooking: typeof bookingsTable.$inferSelect | undefined;
+  let replayed = false;
+  let booking: typeof bookingsTable.$inferSelect;
+  let outstandingBalance = 0;
+  let shouldVerify = isAdmin ? !!markVerified : false;
 
-  try {
-    await db.transaction(async (tx) => {
-      // Serialize the outstanding-balance check with every other payment credit.
-      const [lockedBooking] = await tx
-        .select()
-        .from(bookingsTable)
-        .where(eq(bookingsTable.id, bookingId))
-        .for("update");
-      if (walletReference && lockedBooking && lockedBooking.agentId === actorAgent?.id) {
-        const saved = await tx.query.paymentsTable.findFirst({
-          where: and(eq(paymentsTable.bookingId, bookingId), eq(paymentsTable.reference, walletReference),
-            eq(paymentsTable.method, "wallet")),
-        });
-        if (saved) {
-          if (Number(saved.amount) !== parsedAmount)
-            throw new OnlinePaymentError("This wallet checkout was already used for a different amount.", 409);
-          payment = saved;
-          updatedBooking = lockedBooking;
-          replayed = true;
-          return;
-        }
+  if (delegated) {
+    shouldVerify = true;
+    try {
+      const charged = await chargeApprovedWalletBooking({
+        bookingId,
+        staffProfileId: actorProfile.id,
+        staffRole: actorProfile.role,
+        approvalId: checkoutId,
+        amount: parsedAmount,
+      });
+      payment = charged.payment;
+      updatedBooking = charged.booking;
+      booking = charged.booking;
+      replayed = charged.replayed;
+      outstandingBalance = Number(booking.totalPrice) - Number(booking.amountPaid);
+    } catch (error) {
+      if (error instanceof WalletApprovalError) {
+        return res.status(error.status).json({ error: error.message });
       }
-      if (
-        !lockedBooking ||
-        !canPayPackage(lockedBooking) ||
-        Math.round(parsedAmount * 100) > packageBalanceKobo(lockedBooking)
-      ) {
-        throw new OnlinePaymentError(
-          "The outstanding balance changed. Refresh before paying.",
-        );
-      }
-      if (actorAgent && lockedBooking.agentId !== actorAgent.id)
-        throw new OnlinePaymentError("You can only record payments for your own client bookings", 403);
-      if (shouldVerify && !await retireExpiredPackageCheckouts(tx, [bookingId]))
-        throw new OnlinePaymentError("Resolve the open Paystack payment before recording another credit.");
-      // For wallet payments, lock the wallet row to prevent race conditions
-      if (isWalletPayment && actorAgent) {
-        const [active] = await tx.select({ id: agentsTable.id }).from(agentsTable)
-          .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
-          .where(and(eq(agentsTable.id, actorAgent.id), eq(agentsTable.userId, actorAgent.userId),
-            eq(agentsTable.status, "active"), eq(profilesTable.accountStatus, "active"),
-            delegated ? eq(profilesTable.role, "agent") : undefined)).for("share");
-        if (!active) throw new OnlinePaymentError("Agent unavailable.", 403);
-        const lockResult = await tx.execute(
-          sql`SELECT * FROM agent_wallets WHERE agent_id = ${actorAgent.id} FOR UPDATE`,
-        );
-        const walletRow =
-          (lockResult as any).rows?.[0] ??
-          (Array.isArray(lockResult) ? lockResult[0] : null);
-        if (!walletRow) throw new OnlinePaymentError("Wallet not found");
-        const currentBalance = Number((walletRow as any).balance);
-        if (currentBalance < parsedAmount)
-          throw new OnlinePaymentError("Insufficient wallet balance");
+      logger.warn("Approved wallet payment transaction failed; no credit was committed");
+      return res.status(503).json({
+        error: "Payment could not be recorded. Refresh before trying again.",
+      });
+    }
+  } else {
+    const foundBooking = await db.query.bookingsTable.findFirst({
+      where: eq(bookingsTable.id, bookingId),
+    });
+    if (!foundBooking) return res.status(404).json({ error: "Booking not found" });
+    booking = foundBooking;
 
-        // Consume after acquiring all locks. A failed debit rolls back the approval too.
-        if (delegated) {
-          // Permissions can be removed while this request waits on a wallet or booking lock.
-          const [staff] = await tx.select({ role: profilesTable.role }).from(profilesTable)
-            .where(and(eq(profilesTable.id, actorProfile.id), eq(profilesTable.accountStatus, "active"))).for("share");
-          if (!staff || !requestedWallet(lockedBooking) || !["staff", "admin", "super_admin"].includes(staff.role))
-            throw new OnlinePaymentError("Registration or wallet access changed.", 403);
-          if (staff.role === "staff") {
-            const grants = await tx.select({ permission: staffPermissionsTable.permission }).from(staffPermissionsTable)
-              .where(and(eq(staffPermissionsTable.userId, actorProfile.id),
-                inArray(staffPermissionsTable.permission, ["register_pilgrim", "payments"]))).for("share");
-            if (new Set(grants.map(row => row.permission)).size !== 2)
-              throw new OnlinePaymentError("Registration and payment access required.", 403);
-          }
-          const [used] = await tx.update(approvals).set({ spentAt: sql`clock_timestamp()` })
-            .where(and(eq(approvals.id, checkoutId), eq(approvals.bookingId, lockedBooking.id),
-              eq(approvals.staffId, actorProfile.id), eq(approvals.ownerId, actorAgent.userId),
-              eq(approvals.agentId, actorAgent.id), eq(approvals.amount, parsedAmount.toFixed(2)),
-              eq(approvals.snapshot, approvalSnapshot(lockedBooking)), openApproval,
-              sql`${approvals.expiresAt} > clock_timestamp()`))
-            .returning({ id: approvals.id });
-          if (!used || lockedBooking.registeredByStaffId !== actorProfile.id ||
-            packageBalanceKobo(lockedBooking) !== Math.round(parsedAmount * 100))
-            throw new OnlinePaymentError("Approval expired, withdrawn or changed. Ask the agent to review the booking again.");
-        }
+    // Agent ownership check: agents can only record payments for their own bookings
+    if (actorAgent && booking.agentId !== actorAgent.id) {
+      return res.status(403).json({
+        error: "You can only record payments for your own client bookings",
+      });
+    }
 
-        // Debit wallet
-        await tx
-          .update(agentWalletsTable)
-          .set({
-            balance: sql`balance - ${parsedAmount}`,
-            updatedAt: new Date(),
-          })
-          .where(eq(agentWalletsTable.agentId, actorAgent.id));
+    const isWalletPayment = method === "wallet" && !!actorAgent;
+    shouldVerify = isAdmin ? !!markVerified : isWalletPayment;
+    if (
+      isWalletPayment &&
+      (typeof checkoutId !== "string" ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(checkoutId))
+    )
+      return res.status(400).json({ error: "A payment checkout is required for wallet payments" });
+    if (!isWalletPayment && typeof reference === "string" && /^WALLET-/i.test(reference.trim()))
+      return res.status(400).json({ error: "That reference is reserved for wallet payments" });
+    const walletReference = isWalletPayment
+      ? "WALLET-" +
+        createHash("sha256")
+          .update(JSON.stringify([actorAgent!.id, bookingId, checkoutId.toLowerCase()]))
+          .digest("hex")
+      : undefined;
+    outstandingBalance = Number(booking.totalPrice) - Number(booking.amountPaid);
 
-        // Record wallet transaction
-        await tx.insert(walletTransactionsTable).values({
-          id: randomUUID(),
-          agentId: actorAgent.id,
-          amount: String(-parsedAmount),
-          type: "booking_payment",
-          reference: walletReference!,
-          description: `${delegated ? "Approved staff payment" : "Top-up payment"} for ${lockedBooking.fullName || "Client"} — Ref: ${lockedBooking.reference}`,
-        });
-      }
-
-      const [p] = await tx
-        .insert(paymentsTable)
-        .values({
-          id: randomUUID(),
-          bookingId,
-          userId: booking.userId,
-          amount: String(parsedAmount),
-          method,
-          status: shouldVerify ? "verified" : "pending",
-          reference:
-            walletReference || reference || `TOPUP-${randomUUID().slice(0, 8).toUpperCase()}`,
-          proofUrl: proofUrl || null,
-          notes:
-            notes ||
-            (delegated ? "Agent-approved staff wallet payment" : isWalletPayment
-              ? `Wallet top-up by agent (${actorAgent!.businessName})`
-              : "Top-up payment recorded by admin"),
-          verifiedBy: shouldVerify ? actorProfile.id : null,
-          verifiedAt: shouldVerify ? new Date() : null,
-        })
-        .returning();
-      payment = p;
-
-      if (shouldVerify) {
-        // BUG FIX: Recalculate amountPaid from SUM of verified payments (idempotent).
-        const [b] = await tx
-          .update(bookingsTable)
-          .set({
-            amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0)`,
-            status: sql`CASE WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric AND ${bookingsTable.status} = 'pending' AND ${bookingsTable.isArchived} = false THEN 'confirmed' ELSE ${bookingsTable.status} END`,
-            updatedAt: new Date(),
-          })
+    try {
+      await db.transaction(async (tx) => {
+        // Serialize the outstanding-balance check with every other payment credit.
+        const [lockedBooking] = await tx
+          .select()
+          .from(bookingsTable)
           .where(eq(bookingsTable.id, bookingId))
-          .returning();
-        if (b) {
-          updatedBooking = b;
-          await confirmPaidGroup(tx, b);
+          .for("update");
+        if (walletReference && lockedBooking && lockedBooking.agentId === actorAgent?.id) {
+          const saved = await tx.query.paymentsTable.findFirst({
+            where: and(
+              eq(paymentsTable.bookingId, bookingId),
+              eq(paymentsTable.reference, walletReference),
+              eq(paymentsTable.method, "wallet"),
+            ),
+          });
+          if (saved) {
+            if (Number(saved.amount) !== parsedAmount)
+              throw new OnlinePaymentError(
+                "This wallet checkout was already used for a different amount.",
+                409,
+              );
+            payment = saved;
+            updatedBooking = lockedBooking;
+            replayed = true;
+            return;
+          }
         }
-      }
-    });
-  } catch (error) {
-    if (error instanceof OnlinePaymentError)
-      return res.status(error.status).json({ error: error.message });
-    logger.warn("Manual payment transaction failed; no credit was committed");
-    return res.status(503).json({
-      error: "Payment could not be recorded. Refresh before trying again.",
-    });
+        if (
+          !lockedBooking ||
+          !canPayPackage(lockedBooking) ||
+          Math.round(parsedAmount * 100) > packageBalanceKobo(lockedBooking)
+        ) {
+          throw new OnlinePaymentError(
+            "The outstanding balance changed. Refresh before paying.",
+          );
+        }
+        if (actorAgent && lockedBooking.agentId !== actorAgent.id)
+          throw new OnlinePaymentError(
+            "You can only record payments for your own client bookings",
+            403,
+          );
+        if (shouldVerify && !(await retireExpiredPackageCheckouts(tx, [bookingId])))
+          throw new OnlinePaymentError(
+            "Resolve the open Paystack payment before recording another credit.",
+          );
+
+        let walletBalanceAfter: number | null = null;
+        // For wallet payments, lock the wallet row to prevent race conditions
+        if (isWalletPayment && actorAgent) {
+          const [active] = await tx
+            .select({ id: agentsTable.id })
+            .from(agentsTable)
+            .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
+            .where(
+              and(
+                eq(agentsTable.id, actorAgent.id),
+                eq(agentsTable.userId, actorAgent.userId),
+                eq(agentsTable.status, "active"),
+                eq(profilesTable.accountStatus, "active"),
+              ),
+            )
+            .for("share");
+          if (!active) throw new OnlinePaymentError("Agent unavailable.", 403);
+          const lockResult = await tx.execute(
+            sql`SELECT * FROM agent_wallets WHERE agent_id = ${actorAgent.id} FOR UPDATE`,
+          );
+          const walletRow =
+            (lockResult as any).rows?.[0] ??
+            (Array.isArray(lockResult) ? lockResult[0] : null);
+          if (!walletRow) throw new OnlinePaymentError("Wallet not found");
+          const currentBalance = Number((walletRow as any).balance);
+          if (currentBalance < parsedAmount)
+            throw new OnlinePaymentError("Insufficient wallet balance");
+
+          // Debit wallet
+          const [debitedWallet] = await tx
+            .update(agentWalletsTable)
+            .set({
+              balance: sql`balance - ${parsedAmount}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(agentWalletsTable.agentId, actorAgent.id))
+            .returning({ balance: agentWalletsTable.balance });
+          walletBalanceAfter = debitedWallet
+            ? Number(debitedWallet.balance)
+            : Math.max(0, Math.round((currentBalance - parsedAmount) * 100) / 100);
+
+          // Record wallet transaction
+          await tx.insert(walletTransactionsTable).values({
+            id: randomUUID(),
+            agentId: actorAgent.id,
+            amount: String(-parsedAmount),
+            type: "booking_payment",
+            reference: walletReference!,
+            description: `Top-up payment for ${lockedBooking.fullName || "Client"} — Ref: ${lockedBooking.reference}`,
+          });
+        }
+
+        const [p] = await tx
+          .insert(paymentsTable)
+          .values({
+            id: randomUUID(),
+            bookingId,
+            userId: booking.userId,
+            amount: String(parsedAmount),
+            method,
+            status: shouldVerify ? "verified" : "pending",
+            reference:
+              walletReference || reference || `TOPUP-${randomUUID().slice(0, 8).toUpperCase()}`,
+            proofUrl: proofUrl || null,
+            notes:
+              notes ||
+              (isWalletPayment
+                ? `Wallet top-up by agent (${actorAgent!.businessName})`
+                : "Top-up payment recorded by admin"),
+            verifiedBy: shouldVerify ? actorProfile.id : null,
+            verifiedAt: shouldVerify ? new Date() : null,
+          })
+          .returning();
+        payment = p;
+
+        if (shouldVerify) {
+          // BUG FIX: Recalculate amountPaid from SUM of verified payments (idempotent).
+          const [b] = await tx
+            .update(bookingsTable)
+            .set({
+              amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0)`,
+              status: sql`CASE WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric AND ${bookingsTable.status} = 'pending' AND ${bookingsTable.isArchived} = false THEN 'confirmed' ELSE ${bookingsTable.status} END`,
+              updatedAt: new Date(),
+            })
+            .where(eq(bookingsTable.id, bookingId))
+            .returning();
+          if (b) {
+            updatedBooking = b;
+            await confirmPaidGroup(tx, b);
+            const extraRecipients =
+              isWalletPayment && actorAgent
+                ? (await getLinkedChannelsForProfile(actorAgent.userId, tx)).map((l) => ({
+                    ...l,
+                    roleTag: "agent" as const,
+                  }))
+                : undefined;
+            await enqueueChannelPaymentReceipt(
+              {
+                booking: b,
+                payment: p,
+                walletBalanceAfter,
+                extraRecipients,
+              },
+              tx,
+            );
+          }
+        }
+      });
+    } catch (error) {
+      if (error instanceof OnlinePaymentError)
+        return res.status(error.status).json({ error: error.message });
+      logger.warn("Manual payment transaction failed; no credit was committed");
+      return res.status(503).json({
+        error: "Payment could not be recorded. Refresh before trying again.",
+      });
+    }
   }
 
   // Notifications

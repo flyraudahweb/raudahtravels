@@ -98,7 +98,7 @@ router.use("/admin/bookings", requireStaffGrant("bookings", "pilgrims"));
 router.use("/admin/book-pilgrim", requireStaffGrant("register_pilgrim"));
 router.use("/admin/agents", requireStaffGrant("agents"));
 router.use("/admin/agent-applications", requireStaffGrant("agents"));
-router.use("/admin/agents-list", requireStaffGrant("register_pilgrim", "agents", "bookings", "pilgrims", "payments", "commission_view", "commission_payments", "commission_approve"));
+router.use("/admin/agents-list", requireStaffGrant("register_pilgrim", "agents", "bookings", "pilgrims", "payments", "commission_view", "commission_payments", "commission_approve", "ai_registrations"));
 router.use("/admin/bank-accounts", requireStaffGrant("bank_accounts"));
 router.use("/admin/passports", requireStaffGrant("passports"));
 router.use("/admin/passports-stats", requireStaffGrant("passports"));
@@ -2846,7 +2846,12 @@ router.get("/admin/agents-list", async (_req, res) => {
     commissionType: agentsTable.commissionType,
   })
     .from(agentsTable)
-    .where(eq(agentsTable.status, "active"))
+    .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
+    .where(and(
+      eq(agentsTable.status, "active"),
+      eq(profilesTable.accountStatus, "active"),
+      eq(profilesTable.role, "agent"),
+    ))
     .orderBy(agentsTable.businessName);
   return res.json({ agents });
 });

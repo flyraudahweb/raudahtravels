@@ -8,9 +8,10 @@ import { purgeRetainedMedia } from "../services/registration/RetentionService";
 import { randomUUID } from "node:crypto";
 import {
   profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable,
+  agentsTable, walletApprovalsTable,
   aiRegistrationSessionsTable, aiRegistrationSubmissionsTable, aiRegistrationAuditTable,
 } from "@workspace/db";
-import { eq, and, desc, ilike, sql, or, inArray } from "drizzle-orm";
+import { eq, and, desc, ilike, sql, or, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
 import { detectDuplicate } from "../services/registration/DuplicateDetectionService";
@@ -23,6 +24,17 @@ import {
   type ChannelPaystackCheckout,
 } from "../services/payments/channelPaystack";
 import { packageBalanceKobo } from "../services/payments/packagePaystack";
+import {
+  enqueueChannelPaymentLink,
+  notifyAgentWalletRequest,
+} from "../services/payments/channelNotifications";
+import {
+  WalletApprovalError,
+  approvalSnapshot,
+  requestedWallet,
+  requestBookingWalletApproval,
+  getBookingWalletApprovalSummaries,
+} from "../services/payments/walletApprovals";
 
 
 const router = Router();
@@ -113,10 +125,12 @@ router.get(
         ),
       );
 
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    const canChargeWallet = await canStaffChargeWallet(staffProfile);
     const bookingIds = rows
       .map((r) => r.submission.bookingId)
       .filter((id): id is string => typeof id === "string" && id.length > 0);
-    const [bookingRows, paymentLinks] = await Promise.all([
+    const [bookingRows, paymentLinks, walletApprovalsMap] = await Promise.all([
       bookingIds.length
         ? db
             .select({
@@ -126,12 +140,18 @@ router.get(
               totalPrice: bookingsTable.totalPrice,
               amountPaid: bookingsTable.amountPaid,
               packageId: bookingsTable.packageId,
+              agentId: bookingsTable.agentId,
+              registeredByStaffId: bookingsTable.registeredByStaffId,
+              customData: bookingsTable.customData,
               isArchived: bookingsTable.isArchived,
             })
             .from(bookingsTable)
             .where(inArray(bookingsTable.id, bookingIds))
         : Promise.resolve([]),
       getLatestBookingPaymentLinks(bookingIds).catch(() => new Map()),
+      bookingIds.length
+        ? getBookingWalletApprovalSummaries(bookingIds, staffProfile.id, canChargeWallet).catch(() => new Map())
+        : Promise.resolve(new Map()),
     ]);
     const packageIds = [
       ...new Set(
@@ -145,15 +165,34 @@ router.get(
         ].filter(Boolean),
       ),
     ];
-    const packageRows = packageIds.length
-      ? await db
-          .select({ id: packagesTable.id, name: packagesTable.name })
-          .from(packagesTable)
-          .where(inArray(packagesTable.id, packageIds))
-      : [];
+    const agentIds = [
+      ...bookingRows.map((b) => b.agentId),
+      ...rows.map((r) =>
+        resolveSubmissionAgentId(
+          r.submission.reviewData as Record<string, unknown> | null,
+          r.submission.snapshot as Record<string, unknown> | null,
+        ),
+      ),
+    ];
+    const [packageRows, agentMap] = await Promise.all([
+      packageIds.length
+        ? db
+            .select({ id: packagesTable.id, name: packagesTable.name })
+            .from(packagesTable)
+            .where(inArray(packagesTable.id, packageIds))
+        : Promise.resolve([]),
+      fetchActiveAgentMap(agentIds),
+    ]);
     const packageNameMap = new Map(packageRows.map((p) => [p.id, p.name]));
     const bookingMap = new Map(
-      bookingRows.map((b) => [b.id, summarizeBooking(b, packageNameMap.get(b.packageId) ?? null)]),
+      bookingRows.map((b) => [
+        b.id,
+        summarizeBooking(
+          b,
+          packageNameMap.get(b.packageId) ?? null,
+          b.agentId ? (agentMap.get(b.agentId) ?? null) : null,
+        ),
+      ]),
     );
 
     return res.json({
@@ -163,6 +202,18 @@ router.get(
         const bookingId = r.submission.bookingId;
         const bookingSummary = bookingId ? (bookingMap.get(bookingId) ?? null) : null;
         const pkgId = String(bookingSummary?.packageId || rev.packageId || snap.packageId || "");
+        const submissionAgentId = resolveSubmissionAgentId(rev, snap);
+        const effectiveAgentId = bookingSummary?.agentId ?? submissionAgentId;
+        const resolvedAgent = effectiveAgentId ? (agentMap.get(effectiveAgentId) ?? null) : null;
+        const snapAgentId = typeof snap.agentId === "string" && snap.agentId.trim() ? snap.agentId.trim() : null;
+        const fallbackSnapAgentName =
+          typeof snap.agentName === "string" && snap.agentName.trim() && effectiveAgentId === snapAgentId
+            ? snap.agentName.trim()
+            : null;
+        const resolvedAgentName =
+          bookingSummary?.agentName ??
+          agentDisplayName(resolvedAgent) ??
+          fallbackSnapAgentName;
         return {
           ...r.submission,
           channel: r.session.channel,
@@ -170,11 +221,12 @@ router.get(
           phone: r.session.phone,
           actorRole: typeof snap.actorRole === "string" ? snap.actorRole : "user",
           actorName: typeof snap.actorName === "string" ? snap.actorName : null,
-          agentId: typeof snap.agentId === "string" ? snap.agentId : null,
-          agentName: typeof snap.agentName === "string" ? snap.agentName : null,
+          agentId: effectiveAgentId,
+          agentName: resolvedAgentName,
           packageName: pkgId ? (packageNameMap.get(pkgId) ?? null) : null,
           booking: bookingSummary,
           activePaymentLink: bookingId ? (paymentLinks.get(bookingId) ?? null) : null,
+          walletApproval: bookingId ? (walletApprovalsMap.get(bookingId) ?? null) : null,
         };
       }),
       total: Number(count),
@@ -288,10 +340,20 @@ router.get(
       }
     }
 
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    const canChargeWallet = await canStaffChargeWallet(staffProfile);
+    const snap = (submission.snapshot as Record<string, unknown>) || {};
+    const rev = (submission.reviewData as Record<string, unknown> | null) || {};
+    const submissionAgentId = resolveSubmissionAgentId(rev, snap);
+
     let bookingSummary: ReturnType<typeof summarizeBooking> | null = null;
     let activePaymentLink = null;
+    let walletApproval = null;
+    let resolvedAgent: AgentSummaryRow | null = null;
+    let canCurrentStaffRequestWallet = canChargeWallet;
+
     if (submission.bookingId) {
-      const [bookingRow, linksMap] = await Promise.all([
+      const [bookingRow, linksMap, walletApprovalsMap] = await Promise.all([
         db.query.bookingsTable.findFirst({
           where: eq(bookingsTable.id, submission.bookingId),
           columns: {
@@ -301,38 +363,75 @@ router.get(
             totalPrice: true,
             amountPaid: true,
             packageId: true,
+            agentId: true,
+            registeredByStaffId: true,
+            customData: true,
             isArchived: true,
           },
         }),
         getLatestBookingPaymentLinks([submission.bookingId]).catch(() => new Map()),
+        getBookingWalletApprovalSummaries([submission.bookingId], staffProfile.id, canChargeWallet).catch(() => new Map()),
       ]);
-      if (bookingRow) {
-        const pkg = bookingRow.packageId
-          ? await db.query.packagesTable.findFirst({
+      const effectiveAgentId = bookingRow?.agentId ?? submissionAgentId;
+      const [pkg, agentMap] = await Promise.all([
+        bookingRow?.packageId
+          ? db.query.packagesTable.findFirst({
               where: eq(packagesTable.id, bookingRow.packageId),
               columns: { name: true },
             })
-          : null;
-        bookingSummary = summarizeBooking(bookingRow, pkg?.name ?? null);
+          : Promise.resolve(null),
+        fetchActiveAgentMap([effectiveAgentId]),
+      ]);
+      resolvedAgent = effectiveAgentId ? (agentMap.get(effectiveAgentId) ?? null) : null;
+      if (bookingRow) {
+        canCurrentStaffRequestWallet = canChargeWallet && bookingRow.registeredByStaffId === staffProfile.id;
+        bookingSummary = summarizeBooking(
+          bookingRow,
+          pkg?.name ?? null,
+          bookingRow.agentId ? (agentMap.get(bookingRow.agentId) ?? null) : null,
+        );
       }
       activePaymentLink = linksMap.get(submission.bookingId) ?? null;
+      walletApproval = walletApprovalsMap.get(submission.bookingId) ?? null;
+    } else if (submissionAgentId) {
+      const agentMap = await fetchActiveAgentMap([submissionAgentId]);
+      resolvedAgent = agentMap.get(submissionAgentId) ?? null;
     }
+
+    const effectiveAgentId = bookingSummary?.agentId ?? submissionAgentId;
+    const snapAgentId = typeof snap.agentId === "string" && snap.agentId.trim() ? snap.agentId.trim() : null;
+    const fallbackSnapAgentName =
+      typeof snap.agentName === "string" && snap.agentName.trim() && effectiveAgentId === snapAgentId
+        ? snap.agentName.trim()
+        : null;
+    const resolvedAgentName =
+      bookingSummary?.agentName ??
+      agentDisplayName(resolvedAgent) ??
+      fallbackSnapAgentName;
 
     await db.insert(aiRegistrationAuditTable).values({
       id: randomUUID(),
       submissionId: submission.id,
       sessionId: session?.id,
       event: "ai_registration_viewed",
-      actor: `staff:${(req as any).staffProfile?.id ?? "unknown"}`,
+      actor: `staff:${staffProfile?.id ?? "unknown"}`,
     });
 
-    await db.insert(userActivityTable).values({ id: randomUUID(), userId: (req as any).staffProfile.id,
+    await db.insert(userActivityTable).values({ id: randomUUID(), userId: staffProfile.id,
       eventType: "ai_registration_viewed", metadata: { submissionId: submission.id } });
     return res.json({
-      submission,
+      submission: {
+        ...submission,
+        actorRole: typeof snap.actorRole === "string" ? snap.actorRole : "user",
+        actorName: typeof snap.actorName === "string" ? snap.actorName : null,
+        agentId: effectiveAgentId,
+        agentName: resolvedAgentName,
+      },
       session,
       booking: bookingSummary,
       activePaymentLink,
+      walletApproval,
+      canCurrentStaffRequestWallet,
       passportImageUrl: passportSignedUrl,
       audit: [...new Map([...audit, ...sessionAudit].map((entry) => [entry.id, entry])).values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
     });
@@ -425,6 +524,7 @@ router.post("/admin/ai-registrations/:id/retry-extraction", requireAiRegistratio
 router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = approveSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid approval fields", fields: parsed.error.flatten() });
+  const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
   try {
     const result = await registrationTransaction(async () => {
       // Serializes duplicate checks across approvals, then locks the submission.
@@ -433,9 +533,10 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({ where: eq(aiRegistrationSubmissionsTable.id, req.params.id) });
       if (!submission) throw new RegistrationError("Submission not found", 404);
       if (submission.status !== "pending_review") throw new RegistrationError(`Submission is already ${submission.status}`, 409);
-      const { duplicateOverrideReason, packageDateId, agentId, ...patch } = parsed.data;
+      const { duplicateOverrideReason, packageDateId, agentId, requestWalletApproval, ...patch } = parsed.data;
       const snap = (submission.snapshot as Record<string, unknown>) || {};
-      const merged = { ...snap, ...(submission.reviewData as Record<string, unknown> ?? {}), ...patch };
+      const rev = (submission.reviewData as Record<string, unknown> | null) || {};
+      const merged = { ...snap, ...rev, ...patch, ...(agentId !== undefined ? { agentId } : {}) };
       const fields = reviewFieldsSchema.parse(
         Object.fromEntries(
           Object.entries(merged).filter(
@@ -452,12 +553,53 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (duplicate.status === "duplicate_confirmed" && !duplicateOverrideReason) throw new RegistrationError("Duplicate confirmed: an override reason of at least five characters is required", 409);
       const session = await db.query.aiRegistrationSessionsTable.findFirst({ where: eq(aiRegistrationSessionsTable.id, submission.sessionId) });
       if (!session) throw new RegistrationError("Session not found", 404);
+
       const resolvedAgentId =
-        agentId ?? (typeof snap.agentId === "string" && snap.agentId.trim() ? snap.agentId : undefined);
+        typeof fields.agentId === "string" && fields.agentId.trim()
+          ? fields.agentId.trim()
+          : undefined;
+      let walletRequestAgent: { id: string; userId: string; businessName: string; agentCode: string | null } | null = null;
+      if (requestWalletApproval === true) {
+        if (!resolvedAgentId) {
+          throw new RegistrationError("Select an active Travel Agent to request Agent Wallet approval.", 400);
+        }
+        if (!(await canStaffChargeWallet(staffProfile))) {
+          throw new RegistrationError(
+            "Both Register Pilgrim and Payments permissions are required to request Agent Wallet approval.",
+            403,
+          );
+        }
+        const agentRow = await db.query.agentsTable.findFirst({
+          where: eq(agentsTable.id, resolvedAgentId),
+          columns: { id: true, userId: true, businessName: true, companyName: true, agentCode: true, status: true },
+        });
+        if (!agentRow || agentRow.status !== "active") {
+          throw new RegistrationError("Select an active Travel Agent to request Agent Wallet approval.", 400);
+        }
+        if (agentRow.userId === staffProfile.id) {
+          throw new RegistrationError("You cannot request Agent Wallet approval for your own agency.", 400);
+        }
+        const agentOwner = await db.query.profilesTable.findFirst({
+          where: eq(profilesTable.id, agentRow.userId),
+          columns: { id: true, role: true, accountStatus: true },
+        });
+        if (!agentOwner || agentOwner.accountStatus !== "active" || agentOwner.role !== "agent") {
+          throw new RegistrationError("Select an active Travel Agent to request Agent Wallet approval.", 400);
+        }
+        walletRequestAgent = {
+          id: agentRow.id,
+          userId: agentRow.userId,
+          businessName: agentDisplayName(agentRow) || agentRow.businessName,
+          agentCode: agentRow.agentCode,
+        };
+      }
+
       const resolvedRegisteredByStaffId =
-        snap.actorRole === "staff" && typeof snap.actorProfileId === "string" && snap.actorProfileId.trim()
-          ? snap.actorProfileId
-          : (req as any).staffProfile.id;
+        requestWalletApproval === true
+          ? staffProfile.id
+          : snap.actorRole === "staff" && typeof snap.actorProfileId === "string" && snap.actorProfileId.trim()
+            ? snap.actorProfileId
+            : staffProfile.id;
       let resolvedUserId: string | undefined;
       if (snap.actorRole === "user" && typeof snap.actorProfileId === "string" && snap.actorProfileId.trim()) {
         const linkedProfile = await db.query.profilesTable.findFirst({
@@ -469,41 +611,147 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         });
         if (linkedProfile) resolvedUserId = linkedProfile.id;
       }
-      const { booking } = await createBooking({ ...fields, packageId: fields.packageId, packageDateId, agentId: resolvedAgentId,
+      const { booking } = await createBooking({
+        ...fields,
+        packageId: fields.packageId,
+        packageDateId,
+        agentId: resolvedAgentId,
         userId: resolvedUserId,
         batchId: snap.bulkId as string | undefined,
-        registeredByStaffId: resolvedRegisteredByStaffId, reviewedById: (req as any).staffProfile.id,
-        source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai", aiSessionId: session.id,
-        duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches,
+        registeredByStaffId: resolvedRegisteredByStaffId,
+        requestWalletApproval: requestWalletApproval === true ? true : undefined,
+        reviewedById: staffProfile.id,
+        source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
+        aiSessionId: session.id,
+        duplicateStatus: duplicate.status,
+        duplicateMatches: duplicate.matches,
         passportCopyUrl: submission.passportImageR2Key ? `/api/admin/ai-registrations/${submission.id}/passport-image` : undefined,
-        profilePhotoUrl: fields.profilePhotoUrl || undefined });
+        profilePhotoUrl: fields.profilePhotoUrl || undefined,
+      });
+      if (requestWalletApproval === true && packageBalanceKobo(booking) <= 0) {
+        throw new RegistrationError("Booking has no unpaid balance requiring Agent Wallet approval.", 400);
+      }
       const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: fields,
-        duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: (req as any).staffProfile.id,
+        duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: staffProfile.id,
         reviewedAt: new Date(), duplicateOverrideReason: duplicateOverrideReason ?? null, bookingId: booking.id, updatedAt: new Date() })
         .where(and(eq(aiRegistrationSubmissionsTable.id, submission.id), eq(aiRegistrationSubmissionsTable.status, "pending_review"))).returning();
       await db.update(aiRegistrationSessionsTable).set({ status: "approved", bookingId: booking.id, updatedAt: new Date() }).where(eq(aiRegistrationSessionsTable.id, session.id));
-      await db.insert(aiRegistrationAuditTable).values({ id: randomUUID(), sessionId: session.id, submissionId: submission.id,
-        event: "submission_approved", actor: `staff:${(req as any).staffProfile.id}`, metadata: { bookingId: booking.id, duplicateOverrideReason } });
-      await db.insert(userActivityTable).values({ id: randomUUID(), userId: (req as any).staffProfile.id, eventType: "ai_registration_approved", bookingId: booking.id });
+      await db.insert(aiRegistrationAuditTable).values({
+        id: randomUUID(),
+        sessionId: session.id,
+        submissionId: submission.id,
+        event: "submission_approved",
+        actor: `staff:${staffProfile.id}`,
+        metadata: {
+          bookingId: booking.id,
+          duplicateOverrideReason,
+          agentId: resolvedAgentId ?? null,
+          requestWalletApproval: requestWalletApproval === true,
+        },
+      });
+      await db.insert(userActivityTable).values({ id: randomUUID(), userId: staffProfile.id, eventType: "ai_registration_approved", bookingId: booking.id });
       await enqueueOutcome(session, submission.id, "approved", booking.reference);
-      return { submission: updated, booking, session };
-    });
-    let paymentCheckout: ChannelPaystackCheckout | null = null;
-    let paymentCheckoutError: string | null = null;
-    let approvedPackageName: string | null = null;
-    try {
-      const pkg = result.booking.packageId
+
+      const pkg = booking.packageId
         ? await db.query.packagesTable.findFirst({
-            where: eq(packagesTable.id, result.booking.packageId),
+            where: eq(packagesTable.id, booking.packageId),
             columns: { name: true },
           })
         : null;
-      approvedPackageName = pkg?.name ?? null;
+      const approvedPackageName = pkg?.name ?? null;
+
+      let walletNotifiedChannels: string[] = [];
+      if (requestWalletApproval === true && walletRequestAgent) {
+        const snapshot = approvalSnapshot(booking);
+        const notified = await notifyAgentWalletRequest(
+          {
+            booking,
+            snapshot,
+            staffName: staffProfile.fullName,
+            packageName: approvedPackageName,
+            agent: walletRequestAgent,
+          },
+          db,
+        );
+        walletNotifiedChannels = notified?.notifiedChannels ?? [];
+        await db.insert(aiRegistrationAuditTable).values({
+          id: randomUUID(),
+          sessionId: session.id,
+          submissionId: updated.id,
+          event: "admin_wallet_approval_requested",
+          actor: `staff:${staffProfile.id}`,
+          metadata: {
+            bookingId: booking.id,
+            agentId: walletRequestAgent.id,
+            snapshot,
+            notifiedChannels: walletNotifiedChannels,
+          },
+        });
+        await db.insert(userActivityTable).values({
+          id: randomUUID(),
+          userId: staffProfile.id,
+          eventType: "wallet_approval_requested",
+          bookingId: booking.id,
+          metadata: {
+            submissionId: updated.id,
+            agentId: walletRequestAgent.id,
+            notifiedChannels: walletNotifiedChannels,
+          },
+        });
+      }
+
+      return {
+        submission: updated,
+        booking,
+        session,
+        approvedPackageName,
+        requestWalletApproval: requestWalletApproval === true,
+        walletRequestAgent,
+        walletNotifiedChannels,
+      };
+    });
+
+    const { approvedPackageName } = result;
+
+    if (result.requestWalletApproval && result.walletRequestAgent) {
+      return res.json({
+        submission: result.submission,
+        booking: {
+          ...result.booking,
+          packageName: approvedPackageName,
+          agentName: result.walletRequestAgent.businessName,
+          agentCode: result.walletRequestAgent.agentCode,
+          walletRequested: true,
+        },
+        paymentCheckout: null,
+        paymentCheckoutError: null,
+        walletApprovalRequested: true,
+        walletNotifiedChannels: result.walletNotifiedChannels,
+      });
+    }
+
+    let paymentCheckout: ChannelPaystackCheckout | null = null;
+    let paymentCheckoutError: string | null = null;
+    try {
       paymentCheckout = await createChannelPaystackPaymentLink(result.booking);
       if (paymentCheckout) {
         await enqueueChannelPaymentLink(result.session, result.booking, paymentCheckout, {
           dedupeKey: `paystack_link:${result.booking.id}`,
           packageName: approvedPackageName,
+        });
+        await db.insert(aiRegistrationAuditTable).values({
+          id: randomUUID(),
+          sessionId: result.session.id,
+          submissionId: result.submission.id,
+          event: "payment_link_sent",
+          actor: `staff:${staffProfile.id}`,
+          metadata: {
+            bookingId: result.booking.id,
+            reference: paymentCheckout.reference,
+            amountNgn: paymentCheckout.amountNgn,
+            reused: Boolean(paymentCheckout.reused),
+            autoSentOnApproval: true,
+          },
         });
       }
     } catch (err) {
@@ -513,13 +761,80 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
           ? err.message
           : "Paystack payment link could not be generated automatically. Use 'Send Payment Link' to retry.";
     }
+    const approvedAgentMap = result.booking.agentId
+      ? await fetchActiveAgentMap([result.booking.agentId])
+      : new Map();
+    const approvedAgent = result.booking.agentId ? (approvedAgentMap.get(result.booking.agentId) ?? null) : null;
+
     return res.json({
       submission: result.submission,
-      booking: { ...result.booking, packageName: approvedPackageName },
+      booking: {
+        ...result.booking,
+        packageName: approvedPackageName,
+        agentName: agentDisplayName(approvedAgent),
+        agentCode: approvedAgent?.agentCode ?? null,
+        walletRequested: false,
+      },
       paymentCheckout,
       paymentCheckoutError,
+      walletApprovalRequested: false,
     });
   } catch (err) { return reviewError(req, res, err); }
+});
+
+/* ── POST /admin/ai-registrations/:id/request-wallet-approval ─────────────── */
+
+router.post("/admin/ai-registrations/:id/request-wallet-approval", requireAiRegistrationAccess() as any, async (req, res) => {
+  const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+  try {
+    const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({
+      where: eq(aiRegistrationSubmissionsTable.id, req.params.id),
+    });
+    if (!submission) return res.status(404).json({ error: "Submission not found" });
+    if (submission.status !== "approved" || !submission.bookingId) {
+      return res.status(409).json({ error: "Approve this registration before requesting Agent Wallet approval." });
+    }
+
+    const outcome = await requestBookingWalletApproval({
+      bookingId: submission.bookingId,
+      staffProfileId: staffProfile.id,
+      staffRole: staffProfile.role,
+    });
+
+    await db.insert(aiRegistrationAuditTable).values({
+      id: randomUUID(),
+      sessionId: submission.sessionId,
+      submissionId: submission.id,
+      event: "admin_wallet_approval_requested",
+      actor: `staff:${staffProfile.id}`,
+      metadata: {
+        bookingId: submission.bookingId,
+        snapshot: outcome.snapshot,
+        notifiedChannels: outcome.notifiedChannels,
+      },
+    });
+    await db.insert(userActivityTable).values({
+      id: randomUUID(),
+      userId: staffProfile.id,
+      eventType: "wallet_approval_requested",
+      bookingId: submission.bookingId,
+      metadata: {
+        submissionId: submission.id,
+        notifiedChannels: outcome.notifiedChannels,
+      },
+    });
+
+    return res.status(200).json({
+      requested: true,
+      notifiedChannels: outcome.notifiedChannels,
+      bookingId: submission.bookingId,
+    });
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    return reviewError(req, res, err);
+  }
 });
 
 /* ── POST /admin/ai-registrations/:id/payment-link — generate & send full-amount Paystack link ── */
@@ -535,6 +850,7 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
   if (!parsed.success) {
     return res.status(400).json({ error: "Invalid payment link options. Full payment is required.", fields: parsed.error.flatten() });
   }
+  const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
   try {
     const submission = await db.query.aiRegistrationSubmissionsTable.findFirst({
       where: eq(aiRegistrationSubmissionsTable.id, req.params.id),
@@ -544,24 +860,92 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
       return res.status(409).json({ error: "Approve this registration before generating a Paystack payment link." });
     }
 
-    const [booking, session] = await Promise.all([
+    const [initialBooking, session] = await Promise.all([
       db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, submission.bookingId) }),
       db.query.aiRegistrationSessionsTable.findFirst({ where: eq(aiRegistrationSessionsTable.id, submission.sessionId) }),
     ]);
-    if (!booking) return res.status(404).json({ error: "Linked booking not found" });
+    if (!initialBooking) return res.status(404).json({ error: "Linked booking not found" });
     if (!session) return res.status(404).json({ error: "Registration session not found" });
 
-    const pkg = booking.packageId
-      ? await db.query.packagesTable.findFirst({
-          where: eq(packagesTable.id, booking.packageId),
-          columns: { name: true },
-        })
-      : null;
-    const packageName = pkg?.name ?? null;
+    if (initialBooking.status === "cancelled" || initialBooking.isArchived) {
+      throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
+    }
+    if (packageBalanceKobo(initialBooking) <= 0) {
+      throw new ChannelPaystackError("This booking is already paid in full.", 409);
+    }
 
-    const paymentCheckout = await createChannelPaystackPaymentLink(booking, {
+    // Initialize Paystack checkout FIRST so a disabled/failing Paystack gateway (502/503)
+    // never destroys an active Agent Wallet Approval.
+    const paymentCheckout = await createChannelPaystackPaymentLink(initialBooking, {
       regenerate: parsed.data.regenerate,
     });
+
+    // Only after Paystack returns a checkout URL, lock `bookings` FIRST, clear
+    // `walletRequested: false`, and revoke any open `wallet_approvals` SECOND
+    // (matching `walletApprovals.ts` lock order to prevent AB-BA deadlocks).
+    let booking = initialBooking;
+    const clearedWalletApproval = await registrationTransaction(async () => {
+      await db.execute(sql`SELECT id FROM bookings WHERE id = ${initialBooking.id} FOR UPDATE`);
+      const freshBooking = await db.query.bookingsTable.findFirst({
+        where: eq(bookingsTable.id, initialBooking.id),
+      });
+      if (!freshBooking) return { revokedCount: 0, clearedWalletRequest: false };
+
+      const hadWalletRequested = requestedWallet(freshBooking);
+      const openApprovalRow = await db.query.walletApprovalsTable.findFirst({
+        where: and(
+          eq(walletApprovalsTable.bookingId, freshBooking.id),
+          isNull(walletApprovalsTable.revokedAt),
+          isNull(walletApprovalsTable.spentAt),
+        ),
+        columns: { id: true },
+      });
+
+      if (hadWalletRequested || openApprovalRow) {
+        const existingCustomData =
+          freshBooking.customData && typeof freshBooking.customData === "object" && !Array.isArray(freshBooking.customData)
+            ? (freshBooking.customData as Record<string, unknown>)
+            : {};
+        const [updatedBooking] = await db
+          .update(bookingsTable)
+          .set({
+            customData: { ...existingCustomData, walletRequested: false },
+            updatedAt: new Date(),
+          })
+          .where(eq(bookingsTable.id, freshBooking.id))
+          .returning();
+        if (updatedBooking) booking = updatedBooking;
+
+        const revokedApprovals = await db
+          .update(walletApprovalsTable)
+          .set({ revokedAt: sql`clock_timestamp()` })
+          .where(
+            and(
+              eq(walletApprovalsTable.bookingId, freshBooking.id),
+              isNull(walletApprovalsTable.revokedAt),
+              isNull(walletApprovalsTable.spentAt),
+            ),
+          )
+          .returning({ id: walletApprovalsTable.id });
+
+        return { revokedCount: revokedApprovals.length, clearedWalletRequest: hadWalletRequested };
+      }
+
+      booking = freshBooking;
+      return { revokedCount: 0, clearedWalletRequest: false };
+    });
+
+    const [pkg, agentMap] = await Promise.all([
+      booking.packageId
+        ? db.query.packagesTable.findFirst({
+            where: eq(packagesTable.id, booking.packageId),
+            columns: { name: true },
+          })
+        : Promise.resolve(null),
+      fetchActiveAgentMap([booking.agentId]),
+    ]);
+    const packageName = pkg?.name ?? null;
+    const agentRow = booking.agentId ? (agentMap.get(booking.agentId) ?? null) : null;
 
     if (parsed.data.sendToChat) {
       await enqueueChannelPaymentLink(session, booking, paymentCheckout, {
@@ -576,18 +960,24 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
       sessionId: session.id,
       submissionId: submission.id,
       event: parsed.data.sendToChat ? "payment_link_sent" : "payment_link_generated",
-      actor: `staff:${(req as any).staffProfile.id}`,
+      actor: `staff:${staffProfile.id}`,
       metadata: {
         bookingId: booking.id,
         reference: paymentCheckout.reference,
         amountNgn: paymentCheckout.amountNgn,
         reused: Boolean(paymentCheckout.reused),
         sendToChat: parsed.data.sendToChat,
+        ...(clearedWalletApproval.revokedCount > 0 || clearedWalletApproval.clearedWalletRequest
+          ? {
+              revokedWalletApprovals: clearedWalletApproval.revokedCount,
+              clearedWalletRequest: clearedWalletApproval.clearedWalletRequest,
+            }
+          : {}),
       },
     });
     await db.insert(userActivityTable).values({
       id: randomUUID(),
-      userId: (req as any).staffProfile.id,
+      userId: staffProfile.id,
       eventType: parsed.data.sendToChat ? "ai_payment_link_sent" : "ai_payment_link_generated",
       bookingId: booking.id,
       metadata: {
@@ -602,7 +992,7 @@ router.post("/admin/ai-registrations/:id/payment-link", requireAiRegistrationAcc
       paymentCheckout,
       sentToChat: parsed.data.sendToChat,
       channel: session.channel,
-      booking: summarizeBooking(booking, packageName),
+      booking: summarizeBooking(booking, packageName, agentRow),
     });
   } catch (err) {
     if (err instanceof ChannelPaystackError) {
@@ -662,6 +1052,64 @@ function reviewError(req: Request, res: Response, err: unknown) {
   req.log.error("AI registration review failed");
   return res.status(500).json({ error: "Review failed. Please retry." });
 }
+type AgentSummaryRow = {
+  id: string;
+  businessName: string;
+  companyName: string | null;
+  agentCode: string | null;
+};
+
+function agentDisplayName(agent: Pick<AgentSummaryRow, "businessName" | "companyName"> | null | undefined): string | null {
+  if (!agent) return null;
+  return agent.businessName?.trim() || agent.companyName?.trim() || null;
+}
+
+function resolveSubmissionAgentId(
+  rev: Record<string, unknown> | null | undefined,
+  snap: Record<string, unknown> | null | undefined,
+): string | null {
+  if (rev && typeof rev.agentId === "string") {
+    const trimmed = rev.agentId.trim();
+    return trimmed || null;
+  }
+  if (snap && typeof snap.agentId === "string") {
+    const trimmed = snap.agentId.trim();
+    return trimmed || null;
+  }
+  return null;
+}
+
+async function fetchActiveAgentMap(agentIds: Array<string | null | undefined>): Promise<Map<string, AgentSummaryRow>> {
+  const uniqueIds = [...new Set(agentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))];
+  if (!uniqueIds.length) return new Map();
+  const rows = await db
+    .select({
+      id: agentsTable.id,
+      businessName: agentsTable.businessName,
+      companyName: agentsTable.companyName,
+      agentCode: agentsTable.agentCode,
+    })
+    .from(agentsTable)
+    .where(and(inArray(agentsTable.id, uniqueIds), eq(agentsTable.status, "active")));
+  return new Map(rows.map((a) => [a.id, a]));
+}
+
+async function canStaffChargeWallet(profile: { id: string; role: string; accountStatus?: string }): Promise<boolean> {
+  if (profile.accountStatus && profile.accountStatus !== "active") return false;
+  if (profile.role === "admin" || profile.role === "super_admin") return true;
+  if (profile.role !== "staff") return false;
+  const grants = await db
+    .select({ permission: staffPermissionsTable.permission })
+    .from(staffPermissionsTable)
+    .where(
+      and(
+        eq(staffPermissionsTable.userId, profile.id),
+        inArray(staffPermissionsTable.permission, ["register_pilgrim", "payments"]),
+      ),
+    );
+  return new Set(grants.map((g) => g.permission)).size === 2;
+}
+
 function summarizeBooking(
   b: {
     id: string;
@@ -670,9 +1118,13 @@ function summarizeBooking(
     totalPrice: string;
     amountPaid: string;
     packageId: string;
+    agentId?: string | null;
+    registeredByStaffId?: string | null;
+    customData?: unknown;
     isArchived?: boolean;
   },
   packageName: string | null = null,
+  agent: Pick<AgentSummaryRow, "businessName" | "companyName" | "agentCode"> | null = null,
 ) {
   const balanceNgn = Math.max(0, Number((packageBalanceKobo(b) / 100).toFixed(2)));
   return {
@@ -684,62 +1136,13 @@ function summarizeBooking(
     balanceNgn,
     packageId: b.packageId,
     packageName,
+    agentId: b.agentId ?? null,
+    agentName: agentDisplayName(agent),
+    agentCode: agent?.agentCode ?? null,
+    registeredByStaffId: b.registeredByStaffId ?? null,
+    walletRequested: requestedWallet(b as any),
     isArchived: Boolean(b.isArchived),
   };
-}
-
-async function enqueueChannelPaymentLink(
-  session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string },
-  booking: { id: string; reference: string | null; fullName?: string | null },
-  paymentCheckout: ChannelPaystackCheckout,
-  options: { dedupeKey: string; customMessage?: string; packageName?: string | null },
-) {
-  const formattedAmt = `₦${paymentCheckout.amountNgn.toLocaleString("en-NG")}`;
-  const bookingRef = booking.reference || booking.id.slice(0, 8);
-  const pilgrimName = booking.fullName?.trim() || "";
-  const regConfig = await getRegistrationConfig().catch(() => null);
-  const useTwilioTemplate =
-    !options.customMessage &&
-    session.channel === "whatsapp" &&
-    regConfig &&
-    resolveWhatsAppProvider(regConfig) === "twilio" &&
-    Boolean(regConfig.twilioPaymentContentSid);
-  const twilioContent = useTwilioTemplate && regConfig
-    ? {
-        contentSid: regConfig.twilioPaymentContentSid,
-        variables: {
-          "1": bookingRef,
-          "2": formattedAmt,
-          "3": paymentCheckout.checkoutUrl,
-        },
-      }
-    : undefined;
-
-  const greeting = pilgrimName ? `Assalamu Alaikum ${pilgrimName},` : "Assalamu Alaikum,";
-  const detailsLines = [
-    `• Booking Ref: ${bookingRef}`,
-    ...(options.packageName ? [`• Package: ${options.packageName}`] : []),
-    `• Full Amount Due: ${formattedAmt}`,
-  ].join("\n");
-  const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
-
-  const payText = session.channel === "telegram"
-    ? `${greeting}\n\nYour FlyRaudah registration is approved and ready for full payment:\n\n${detailsLines}${noteBlock}\n\nTap the button below to complete your secure Paystack payment. Your confirmed receipt will arrive right here in Telegram immediately.`
-    : `${greeting}\n\nYour FlyRaudah registration is approved and ready for full payment:\n\n${detailsLines}${noteBlock}\n\nComplete your secure payment via Paystack:\n${paymentCheckout.checkoutUrl}\n\nYour confirmed receipt will arrive right here automatically once payment is completed.`;
-
-  await enqueueReply(
-    session.channel,
-    session.channelUserId,
-    {
-      text: payText,
-      buttons: session.channel === "telegram"
-        ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} (Full Payment)`, url: paymentCheckout.checkoutUrl }]
-        : undefined,
-      ...(twilioContent ? { twilioContent } : {}),
-    },
-    options.dedupeKey,
-    session.id,
-  );
 }
 
 async function enqueueOutcome(session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string }, id: string, status: string, reference: string) {

@@ -15,12 +15,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   CheckCircle2, XCircle, Clock, Bot, ChevronDown, ChevronUp,
   MessageCircle, Send, RefreshCw, ShieldAlert, Crop as CropIcon, Check, RotateCcw,
-  Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye, Lock, Sparkles,
+  Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye, Lock, Sparkles, Wallet,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { uploadFile } from "@/lib/upload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
+import WalletApprovals from "@/components/booking/WalletApprovals";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
@@ -40,7 +41,30 @@ interface BookingPaymentSummary {
   balanceNgn: number;
   packageId: string;
   packageName?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  agentCode?: string | null;
+  registeredByStaffId?: string | null;
+  walletRequested?: boolean;
   isArchived?: boolean;
+}
+
+interface WalletApprovalSummary {
+  status: "none" | "requested" | "approved" | "expired" | "spent";
+  approvalId: string | null;
+  expiresAt: string | null;
+  amount: number | null;
+  canCurrentStaffCharge: boolean;
+}
+
+interface AgentOption {
+  id: string;
+  businessName?: string | null;
+  companyName?: string | null;
+  agentCode?: string | null;
+  status?: string | null;
+  commissionRate?: string | number | null;
+  commissionType?: string | null;
 }
 
 interface ActivePaymentLinkSummary {
@@ -77,6 +101,7 @@ interface AiSubmission {
   packageName?: string | null;
   booking?: BookingPaymentSummary | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
+  walletApproval?: WalletApprovalSummary | null;
 }
 
 interface AiSubmissionDetail {
@@ -92,6 +117,8 @@ interface AiSubmissionDetail {
   };
   booking?: BookingPaymentSummary | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
+  walletApproval?: WalletApprovalSummary | null;
+  canCurrentStaffRequestWallet?: boolean;
   passportImageUrl: string | null;
   audit: Array<{ id: string; event: string; actor: string; metadata?: any; createdAt: string }>;
 }
@@ -123,31 +150,93 @@ const FIELD_LABELS: Record<string, string> = {
   passportExpiry: "Passport Expiry", packageId: "Package",
 };
 
-function getActorBadge(s: AiSubmission): { label: string; cls: string; Icon: typeof UserIcon } {
+interface AttributionBadge {
+  label: string;
+  cls: string;
+  Icon: typeof UserIcon;
+}
+
+function formatAgentLabel(agent: AgentOption): string {
+  const name = (agent.businessName || agent.companyName || "Unnamed Agent").trim();
+  return agent.agentCode ? `${name} (${agent.agentCode})` : name;
+}
+
+function formatNotifiedChannels(channels?: string[]): string {
+  const cleaned = (channels || [])
+    .map((c) => c.trim().toLowerCase())
+    .filter(Boolean)
+    .map((c) => {
+      if (c === "whatsapp") return "WhatsApp";
+      if (c === "telegram") return "Telegram";
+      if (c === "portal" || c === "agent_portal" || c === "in_app") return "Agent Portal";
+      if (c === "email") return "Email";
+      return c.charAt(0).toUpperCase() + c.slice(1);
+    });
+  const unique = Array.from(new Set(["Agent Portal", ...cleaned]));
+  if (unique.length === 1) return "their Agent Portal (and WhatsApp/Telegram if linked)";
+  if (unique.length === 2) return `their ${unique[0]} and ${unique[1]}`;
+  return `their ${unique.slice(0, -1).join(", ")}, and ${unique[unique.length - 1]}`;
+}
+
+function getAttributionBadges(
+  s: AiSubmission,
+  bookingOverride?: BookingPaymentSummary | null,
+  agentNameOverride?: string | null,
+): AttributionBadge[] {
   const snap = s.snapshot || {};
+  const rev = s.reviewData || {};
+  const booking = bookingOverride ?? s.booking ?? null;
   const role = String(s.actorRole || snap.actorRole || "user").toLowerCase();
-  const agentName = String(s.agentName || snap.agentName || "").trim();
   const actorName = String(s.actorName || snap.actorName || "").trim();
+  const explicitlyCleared = !booking && typeof rev.agentId === "string" && rev.agentId.trim() === "";
+  const resolvedAgentName =
+    agentNameOverride !== undefined && agentNameOverride !== null
+      ? agentNameOverride.trim()
+      : explicitlyCleared
+        ? ""
+        : String(booking?.agentName || s.agentName || rev.agentName || snap.agentName || "").trim();
 
   if (role === "agent") {
-    return {
-      label: `Agent: ${agentName || actorName || "Partner"}`,
-      cls: "bg-purple-50 text-purple-700 border-purple-200",
-      Icon: Briefcase,
-    };
+    return [
+      {
+        label: `Agent: ${resolvedAgentName || actorName || "Partner"}`,
+        cls: "bg-purple-50 text-purple-700 border-purple-200",
+        Icon: Briefcase,
+      },
+    ];
   }
   if (role === "staff") {
-    return {
-      label: `Staff: ${actorName || "Team"}`,
-      cls: "bg-[#EEF0FF] text-[#2D3199] border-[#C7CCF5]",
-      Icon: ShieldCheck,
-    };
+    const badges: AttributionBadge[] = [
+      {
+        label: `Staff: ${actorName || "Team"}`,
+        cls: "bg-[#EEF0FF] text-[#2D3199] border-[#C7CCF5]",
+        Icon: ShieldCheck,
+      },
+    ];
+    if (resolvedAgentName) {
+      badges.push({
+        label: `For Agent: ${resolvedAgentName}`,
+        cls: "bg-purple-50 text-purple-700 border-purple-200",
+        Icon: Briefcase,
+      });
+    }
+    return badges;
   }
-  return {
-    label: "Pilgrim",
-    cls: "bg-slate-50 text-slate-600 border-slate-200",
-    Icon: UserIcon,
-  };
+  const badges: AttributionBadge[] = [
+    {
+      label: "Pilgrim",
+      cls: "bg-slate-50 text-slate-600 border-slate-200",
+      Icon: UserIcon,
+    },
+  ];
+  if (resolvedAgentName) {
+    badges.push({
+      label: `For Agent: ${resolvedAgentName}`,
+      cls: "bg-purple-50 text-purple-700 border-purple-200",
+      Icon: Briefcase,
+    });
+  }
+  return badges;
 }
 
 /* ── Passport Auto-Crop Helpers ────────────────────────────────────────── */
@@ -276,6 +365,34 @@ async function fetchPackages(): Promise<{ packages: PackageOption[] }> {
   return r.json();
 }
 
+async function fetchActiveAgents(): Promise<{ agents: AgentOption[] }> {
+  try {
+    const r = await fetch("/api/admin/agents-list", { credentials: "include" });
+    if (!r.ok) return { agents: [] };
+    const data = await r.json().catch(() => ({}));
+    return { agents: Array.isArray(data?.agents) ? data.agents : [] };
+  } catch {
+    return { agents: [] };
+  }
+}
+
+async function requestAgentWalletApproval(
+  id: string,
+): Promise<{ requested: boolean; notifiedChannels?: string[] }> {
+  const res = await fetch(
+    `/api/admin/ai-registrations/${encodeURIComponent(id)}/request-wallet-approval`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Could not request agent wallet approval");
+  return data;
+}
+
 const updateSubmission = (id: string, data: Record<string, unknown>) =>
   updateAiRegistration(id, data as AiRegistrationReviewFields);
 
@@ -365,6 +482,9 @@ export default function AdminAiRegistrations() {
   const [rejectReason, setRejectReason] = useState("");
   const [editedFields, setEditedFields] = useState<Record<string, string>>({});
   const [selectedPackageId, setSelectedPackageId] = useState("");
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [agentSelectionTouched, setAgentSelectionTouched] = useState(false);
+  const [approvalPaymentMode, setApprovalPaymentMode] = useState<"paystack" | "wallet">("paystack");
   const [duplicateOverrideReason, setDuplicateOverrideReason] = useState("");
   const [mode, setMode] = useState<"review" | "confirm_crop" | "reject" | "approved_done">("review");
   const [approvedOutcome, setApprovedOutcome] = useState<{
@@ -375,6 +495,9 @@ export default function AdminAiRegistrations() {
     booking: BookingPaymentSummary;
     paymentCheckout: ActivePaymentLinkSummary | null;
     paymentCheckoutError?: string | null;
+    walletApprovalRequested?: boolean;
+    walletNotifiedChannels?: string[];
+    walletPaid?: boolean;
   } | null>(null);
 
   // Dedicated Paystack Payment Link modal state (for Approved submissions — strictly full payment)
@@ -412,6 +535,14 @@ export default function AdminAiRegistrations() {
     queryFn: fetchPackages,
     enabled: !!reviewingId,
   });
+
+  const { data: agentsData } = useQuery({
+    queryKey: ["admin-agents-list-for-ai-registration"],
+    queryFn: fetchActiveAgents,
+    enabled: !!reviewingId,
+    retry: false,
+  });
+  const activeAgents = (agentsData?.agents || []).filter((a) => !a.status || a.status === "active");
 
   const { data: stats } = useQuery({
     queryKey: ["ai-registration-stats"],
@@ -467,6 +598,9 @@ export default function AdminAiRegistrations() {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
+      if (result.walletApprovalRequested) {
+        qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+      }
       const b = result.booking;
       const totalPrice = Number(b?.totalPrice || 0);
       const amountPaid = Number(b?.amountPaid || 0);
@@ -474,6 +608,16 @@ export default function AdminAiRegistrations() {
       const channel = (detail?.session?.channel === "whatsapp" ? "whatsapp" : "telegram") as "whatsapp" | "telegram";
       const pilgrimName = String(mergedData.fullName || detail?.submission?.displayName || "Pilgrim");
       const phone = String(mergedData.phone || detail?.session?.phone || "");
+      const resolvedBookingAgentId = b?.agentId || effectiveAgentId || null;
+      const matchedAgent = resolvedBookingAgentId
+        ? activeAgents.find((a) => a.id === resolvedBookingAgentId)
+        : undefined;
+      const resolvedBookingAgentName =
+        b?.agentName ||
+        matchedAgent?.businessName ||
+        matchedAgent?.companyName ||
+        (resolvedBookingAgentId ? selectedAgentDisplayName : null) ||
+        null;
       setApprovedOutcome({
         submissionId: variables.id,
         pilgrimName,
@@ -488,16 +632,26 @@ export default function AdminAiRegistrations() {
           balanceNgn,
           packageId: b?.packageId || "",
           packageName: b?.packageName || packages.find((p) => p.id === b?.packageId)?.name || null,
+          agentId: resolvedBookingAgentId,
+          agentName: resolvedBookingAgentName,
+          agentCode: b?.agentCode || matchedAgent?.agentCode || null,
+          registeredByStaffId: b?.registeredByStaffId || null,
+          walletRequested: Boolean(b?.walletRequested || result.walletApprovalRequested),
         },
         paymentCheckout: result.paymentCheckout || null,
         paymentCheckoutError: result.paymentCheckoutError || null,
+        walletApprovalRequested: Boolean(result.walletApprovalRequested),
+        walletNotifiedChannels: Array.isArray(result.walletNotifiedChannels) ? result.walletNotifiedChannels : undefined,
+        walletPaid: false,
       });
       setMode("approved_done");
-      const payNote = result.paymentCheckout
-        ? ` Paystack payment link sent in ${channel === "whatsapp" ? "WhatsApp" : "Telegram"}.`
-        : result.paymentCheckoutError
-          ? ` (${result.paymentCheckoutError})`
-          : "";
+      const payNote = result.walletApprovalRequested
+        ? " Agent wallet approval requested."
+        : result.paymentCheckout
+          ? ` Paystack payment link sent in ${channel === "whatsapp" ? "WhatsApp" : "Telegram"}.`
+          : result.paymentCheckoutError
+            ? ` (${result.paymentCheckoutError})`
+            : "";
       toast({
         title: "Registration approved",
         description: `Booking ${b?.reference || ""} created.${payNote}`,
@@ -506,6 +660,26 @@ export default function AdminAiRegistrations() {
     onError: (e: any) => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
       toast({ title: "Approval failed", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const requestWalletApprovalMutation = useMutation({
+    mutationFn: (id: string) => requestAgentWalletApproval(id),
+    onSuccess: (result, id) => {
+      qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", id] });
+      qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+      toast({
+        title: "Agent wallet approval requested",
+        description: `The agent was notified via ${formatNotifiedChannels(result.notifiedChannels)}.`,
+      });
+    },
+    onError: (e: any) => {
+      toast({
+        title: "Wallet approval request failed",
+        description: e?.message || "Could not request agent wallet approval",
+        variant: "destructive",
+      });
     },
   });
 
@@ -520,6 +694,7 @@ export default function AdminAiRegistrations() {
     onSuccess: (result, variables) => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
+      qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
       setGeneratedLink(result.paymentCheckout);
       setPayRegenerate(false);
       const channelLabel = result.channel === "whatsapp" ? "WhatsApp" : "Telegram";
@@ -533,9 +708,15 @@ export default function AdminAiRegistrations() {
           prev
             ? {
                 ...prev,
-                booking: result.booking,
+                booking: {
+                  ...prev.booking,
+                  ...result.booking,
+                  agentName: result.booking.agentName ?? prev.booking.agentName,
+                  agentCode: result.booking.agentCode ?? prev.booking.agentCode,
+                },
                 paymentCheckout: result.paymentCheckout,
                 paymentCheckoutError: null,
+                walletApprovalRequested: false,
               }
             : prev,
         );
@@ -620,6 +801,9 @@ export default function AdminAiRegistrations() {
     setRejectReason("");
     setEditedFields({});
     setSelectedPackageId("");
+    setSelectedAgentId("");
+    setAgentSelectionTouched(false);
+    setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
     setApprovedOutcome(null);
     setMode("review");
@@ -630,6 +814,9 @@ export default function AdminAiRegistrations() {
     setReviewingId(id);
     setEditedFields({});
     setSelectedPackageId("");
+    setSelectedAgentId("");
+    setAgentSelectionTouched(false);
+    setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
     setApprovedOutcome(null);
     setMode("review");
@@ -679,6 +866,35 @@ export default function AdminAiRegistrations() {
   const mergedData = detail
     ? { ...(detail.submission.snapshot || {}), ...(detail.submission.reviewData || {}), ...editedFields }
     : {};
+
+  const rawReviewAgentId = detail?.submission?.reviewData?.agentId;
+  const reviewClearedAgent = typeof rawReviewAgentId === "string" && rawReviewAgentId.trim() === "";
+  const initialAgentId =
+    typeof rawReviewAgentId === "string"
+      ? rawReviewAgentId.trim()
+      : String(detail?.submission?.agentId || detail?.submission?.snapshot?.agentId || "").trim();
+  const effectiveAgentId = agentSelectionTouched ? selectedAgentId : initialAgentId;
+  const agentExplicitlyCleared = agentSelectionTouched ? !selectedAgentId : reviewClearedAgent;
+  const selectedAgentObj = effectiveAgentId
+    ? activeAgents.find((a) => a.id === effectiveAgentId)
+    : undefined;
+  const chatAgentFallbackName = String(
+    detail?.submission?.agentName ||
+      detail?.submission?.reviewData?.agentName ||
+      detail?.submission?.snapshot?.agentName ||
+      "",
+  ).trim();
+  const selectedAgentDisplayName = effectiveAgentId
+    ? String(
+        selectedAgentObj?.businessName ||
+          selectedAgentObj?.companyName ||
+          (!agentSelectionTouched ? chatAgentFallbackName : "") ||
+          "",
+      ).trim()
+    : "";
+  const chatAgentFallbackLabel = chatAgentFallbackName || "Assigned Travel Agent";
+  const canRequestWalletOnApproval = Boolean(effectiveAgentId) && Boolean(detail?.canCurrentStaffRequestWallet);
+  const wantsWalletOnApproval = canRequestWalletOnApproval && approvalPaymentMode === "wallet";
 
   function handleSaveEdits() {
     if (!reviewingId || Object.keys(editedFields).length === 0) return;
@@ -734,6 +950,8 @@ export default function AdminAiRegistrations() {
       data: {
         ...editedFields,
         packageId,
+        agentId: effectiveAgentId || (agentExplicitlyCleared ? "" : undefined),
+        requestWalletApproval: wantsWalletOnApproval ? true : undefined,
         duplicateOverrideReason: duplicateOverrideReason || undefined,
         profilePhotoUrl: photoUrl || undefined,
       },
@@ -909,14 +1127,19 @@ export default function AdminAiRegistrations() {
             const cfg = STATUS_CONFIG[s.status] || STATUS_CONFIG.pending_review;
             const Icon = cfg.icon;
             const dupCfg = s.duplicateStatus ? DUPLICATE_CONFIG[s.duplicateStatus] : null;
-            const actorBadge = getActorBadge(s);
-            const ActorIcon = actorBadge.Icon;
+            const attributionBadges = getAttributionBadges(s);
             const isOpen = expanded === s.id;
             const name = s.reviewData?.fullName || s.snapshot?.fullName || s.displayName || "Unknown";
             const booking = s.booking;
+            const walletApproval = s.walletApproval ?? null;
             const isPaid = Boolean(booking && booking.balanceNgn <= 0);
             const isPartiallyPaid = Boolean(booking && booking.amountPaid > 0 && booking.balanceNgn > 0);
             const canSendPayLink = s.status === "approved" && Boolean(booking && !booking.isArchived && booking.status !== "cancelled" && booking.balanceNgn > 0);
+            const isUnpaidAgentBooking = canSendPayLink && Boolean(booking?.agentId || s.agentId);
+            const canChargeWallet =
+              isUnpaidAgentBooking &&
+              walletApproval?.status === "approved" &&
+              walletApproval.canCurrentStaffCharge;
             return (
               <div key={s.id} className="bg-white rounded-2xl border border-[#DCE3F0] overflow-hidden">
                 <div className="flex items-center gap-4 px-5 py-4 cursor-pointer hover:bg-[#F8FAFF]" onClick={() => setExpanded(isOpen ? null : s.id)}>
@@ -926,10 +1149,15 @@ export default function AdminAiRegistrations() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                       <span className="font-black text-[#0F172A] text-sm">{name}</span>
-                      <span className={`inline-flex items-center gap-1 text-[10px] border px-2 py-0.5 rounded-full font-bold ${actorBadge.cls}`}>
-                        <ActorIcon className="w-2.5 h-2.5" />
-                        {actorBadge.label}
-                      </span>
+                      {attributionBadges.map((badge) => {
+                        const BadgeIcon = badge.Icon;
+                        return (
+                          <span key={badge.label} className={`inline-flex items-center gap-1 text-[10px] border px-2 py-0.5 rounded-full font-bold ${badge.cls}`}>
+                            <BadgeIcon className="w-2.5 h-2.5" />
+                            {badge.label}
+                          </span>
+                        );
+                      })}
                       {s.snapshot?.bulkId && (
                         <span className="text-[10px] border px-2 py-0.5 rounded-full text-indigo-700" title={`Group ${s.snapshot.bulkId}`}>
                           Group {String(s.snapshot.bulkId).slice(0, 8)} · {s.snapshot.bulkIndex}/{s.snapshot.bulkSize}
@@ -958,6 +1186,18 @@ export default function AdminAiRegistrations() {
                               : `Awaiting Full Payment · ${formatNgn(booking.balanceNgn)}`}
                         </span>
                       )}
+                      {isUnpaidAgentBooking && walletApproval?.status === "requested" && (
+                        <span className="inline-flex items-center gap-1 text-[10px] border px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-700 border-amber-200">
+                          <Clock className="w-2.5 h-2.5" />
+                          Wallet Approval Pending
+                        </span>
+                      )}
+                      {isUnpaidAgentBooking && walletApproval?.status === "approved" && (
+                        <span className="inline-flex items-center gap-1 text-[10px] border px-2 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-700 border-emerald-200">
+                          <Wallet className="w-2.5 h-2.5" />
+                          Wallet Approved · Charge Now
+                        </span>
+                      )}
                       {dupCfg && s.status === "pending_review" && (
                         <span className={`text-[10px] border px-2 py-0.5 rounded-full font-bold ${dupCfg.cls}`}>{dupCfg.label}</span>
                       )}
@@ -969,7 +1209,7 @@ export default function AdminAiRegistrations() {
                       {" "}· {formatDistanceToNow(new Date(s.createdAt), { addSuffix: true })}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
+                  <div className="flex items-center gap-2 flex-shrink-0 flex-wrap justify-end">
                     {s.status === "pending_review" && (
                       <Button
                         size="sm"
@@ -977,6 +1217,16 @@ export default function AdminAiRegistrations() {
                         className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl text-xs h-8 px-3"
                       >
                         Review
+                      </Button>
+                    )}
+                    {canChargeWallet && (
+                      <Button
+                        size="sm"
+                        onClick={(e) => { e.stopPropagation(); openReview(s.id); }}
+                        className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl text-xs h-8 px-3 gap-1.5 shadow-sm"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        Charge Wallet
                       </Button>
                     )}
                     {canSendPayLink && (
@@ -1021,34 +1271,51 @@ export default function AdminAiRegistrations() {
                       ))}
                     {s.status === "approved" && booking && (
                       <div className="mt-3 pt-3 border-t border-[#DCE3F0] flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs text-[#475569] space-x-3">
+                        <div className="text-xs text-[#475569] flex flex-wrap gap-x-3 gap-y-1">
                           <span>Booking: <strong className="text-[#0F172A]">{booking.reference}</strong></span>
+                          {(booking.agentName || s.agentName) && (
+                            <span>
+                              Agent: <strong className="text-purple-700">{booking.agentName || s.agentName}</strong>
+                              {booking.agentCode ? ` (${booking.agentCode})` : ""}
+                            </span>
+                          )}
                           <span>Total: <strong className="text-[#0F172A]">{formatNgn(booking.totalPrice)}</strong></span>
                           <span>Paid: <strong className="text-emerald-700">{formatNgn(booking.amountPaid)}</strong></span>
                           <span>Balance: <strong className="text-[#0F172A]">{formatNgn(booking.balanceNgn)}</strong></span>
                         </div>
-                        {s.activePaymentLink?.checkoutUrl && !s.activePaymentLink.expired && (
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {canChargeWallet && (
                             <Button
                               size="sm"
-                              variant="outline"
-                              className="h-7 text-xs rounded-lg gap-1"
-                              onClick={() => copyLinkToClipboard(s.activePaymentLink!.checkoutUrl)}
+                              className="h-7 text-xs rounded-lg bg-[#2D3199] hover:bg-[#1C1F66] text-white gap-1"
+                              onClick={() => openReview(s.id)}
                             >
-                              <Copy className="w-3 h-3" />
-                              {copiedUrl === s.activePaymentLink.checkoutUrl ? "Copied" : "Copy Paystack Link"}
+                              <Wallet className="w-3 h-3" /> Charge Wallet
                             </Button>
-                            {canSendPayLink && (
+                          )}
+                          {s.activePaymentLink?.checkoutUrl && !s.activePaymentLink.expired && (
+                            <>
                               <Button
                                 size="sm"
-                                className="h-7 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                                onClick={() => openPaymentModal(s)}
+                                variant="outline"
+                                className="h-7 text-xs rounded-lg gap-1"
+                                onClick={() => copyLinkToClipboard(s.activePaymentLink!.checkoutUrl)}
                               >
-                                <Send className="w-3 h-3" /> Send to {s.channel === "whatsapp" ? "WhatsApp" : "Telegram"}
+                                <Copy className="w-3 h-3" />
+                                {copiedUrl === s.activePaymentLink.checkoutUrl ? "Copied" : "Copy Paystack Link"}
                               </Button>
-                            )}
-                          </div>
-                        )}
+                              {canSendPayLink && (
+                                <Button
+                                  size="sm"
+                                  className="h-7 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                                  onClick={() => openPaymentModal(s)}
+                                >
+                                  <Send className="w-3 h-3" /> Send to {s.channel === "whatsapp" ? "WhatsApp" : "Telegram"}
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </div>
                     )}
                     {s.status === "rejected" && s.rejectionReason && (
@@ -1098,16 +1365,27 @@ export default function AdminAiRegistrations() {
                       ? "Rejected AI Registration"
                       : "Review AI Registration"}
               </DialogTitle>
-              {detail?.submission && (() => {
-                const badge = getActorBadge(detail.submission);
-                const BadgeIcon = badge.Icon;
-                return (
-                  <span className={`inline-flex items-center gap-1 text-[11px] border px-2.5 py-0.5 rounded-full font-bold ${badge.cls}`}>
-                    <BadgeIcon className="w-3 h-3" />
-                    {badge.label}
-                  </span>
-                );
-              })()}
+              {detail?.submission &&
+                getAttributionBadges(
+                  detail.submission,
+                  mode === "approved_done" ? approvedOutcome?.booking : detail.booking,
+                  detail.submission.status === "pending_review"
+                    ? agentSelectionTouched
+                      ? selectedAgentDisplayName
+                      : selectedAgentDisplayName || undefined
+                    : undefined,
+                ).map((badge) => {
+                  const BadgeIcon = badge.Icon;
+                  return (
+                    <span
+                      key={badge.label}
+                      className={`inline-flex items-center gap-1 text-[11px] border px-2.5 py-0.5 rounded-full font-bold ${badge.cls}`}
+                    >
+                      <BadgeIcon className="w-3 h-3" />
+                      {badge.label}
+                    </span>
+                  );
+                })}
             </div>
           </DialogHeader>
 
@@ -1120,17 +1398,122 @@ export default function AdminAiRegistrations() {
                     Booking {approvedOutcome.booking.reference} Created
                   </div>
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-white text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
-                    <Lock className="w-2.5 h-2.5" /> Full Payment
+                    {approvedOutcome.walletPaid ? (
+                      <>
+                        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" /> Paid via Wallet
+                      </>
+                    ) : approvedOutcome.walletApprovalRequested && !approvedOutcome.paymentCheckout ? (
+                      <>
+                        <Wallet className="w-2.5 h-2.5 text-[#2D3199]" /> Agent Wallet Approval
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-2.5 h-2.5" /> Full Payment
+                      </>
+                    )}
                   </span>
                 </div>
                 <p className="text-xs text-emerald-900/90">
                   <strong>{approvedOutcome.pilgrimName}</strong>
-                  {approvedOutcome.booking.packageName ? ` · ${approvedOutcome.booking.packageName}` : ""} · Full amount due:{" "}
-                  <strong>{formatNgn(approvedOutcome.booking.balanceNgn)}</strong>.
+                  {approvedOutcome.booking.packageName ? ` · ${approvedOutcome.booking.packageName}` : ""}
+                  {approvedOutcome.booking.agentName ? ` · Agent: ${approvedOutcome.booking.agentName}` : ""} ·{" "}
+                  {approvedOutcome.walletPaid ? (
+                    <strong>Paid in Full ({formatNgn(approvedOutcome.booking.totalPrice)})</strong>
+                  ) : (
+                    <>
+                      Full amount due: <strong>{formatNgn(approvedOutcome.booking.balanceNgn)}</strong>.
+                    </>
+                  )}
                 </p>
               </div>
 
-              {approvedOutcome.paymentCheckout ? (
+              {approvedOutcome.walletPaid ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex items-start gap-2.5 text-xs text-emerald-900">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-emerald-900">Agent Wallet Payment Verified</p>
+                    <p className="mt-0.5 text-emerald-800">
+                      Booking <strong>{approvedOutcome.booking.reference}</strong> has been paid in full from the agent&apos;s wallet.
+                    </p>
+                  </div>
+                </div>
+              ) : approvedOutcome.walletApprovalRequested && !approvedOutcome.paymentCheckout ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-[#EEF0FF]/90 via-indigo-50/70 to-emerald-50/60 p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-sm font-black text-[#1C1F66] flex items-center gap-1.5">
+                        🏦 Agent Wallet Approval Requested
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                        <Clock className="w-2.5 h-2.5" /> Awaiting Agent Approval
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#334155] leading-relaxed">
+                      <strong>{approvedOutcome.booking.agentName || "The Travel Agent"}</strong> was notified via{" "}
+                      {formatNotifiedChannels(approvedOutcome.walletNotifiedChannels)} to review &amp; approve{" "}
+                      <strong className="text-[#0F172A]">{formatNgn(approvedOutcome.booking.balanceNgn)}</strong> for booking{" "}
+                      <strong className="text-[#0F172A]">{approvedOutcome.booking.reference}</strong>. Once approved, click{" "}
+                      <strong>Charge wallet</strong> below to complete full payment in one click.
+                    </p>
+                  </div>
+
+                  {approvedOutcome.booking.id && (
+                    <WalletApprovals
+                      bookingIds={[approvedOutcome.booking.id]}
+                      onPaid={() => {
+                        qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+                        qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
+                        qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", approvedOutcome.submissionId] });
+                        qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+                        setApprovedOutcome((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                walletPaid: true,
+                                booking: {
+                                  ...prev.booking,
+                                  amountPaid: prev.booking.totalPrice,
+                                  balanceNgn: 0,
+                                  status: "confirmed",
+                                },
+                              }
+                            : prev,
+                        );
+                        toast({
+                          title: "Agent wallet charged",
+                          description: `Booking ${approvedOutcome.booking.reference} is now paid in full.`,
+                        });
+                      }}
+                    />
+                  )}
+
+                  {approvedOutcome.booking.balanceNgn > 0 && (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 flex-wrap">
+                      <span className="text-xs text-[#64748B]">
+                        Prefer to collect via card or bank transfer instead?
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={paymentLinkMutation.isPending}
+                        onClick={() =>
+                          paymentLinkMutation.mutate({
+                            id: approvedOutcome.submissionId,
+                            payload: { sendToChat: true },
+                          })
+                        }
+                        className="rounded-xl text-xs gap-1.5 bg-white border-[#DCE3F0]"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        {paymentLinkMutation.isPending
+                          ? "Generating Paystack Link…"
+                          : "Switch to Paystack Link Instead"}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : approvedOutcome.paymentCheckout ? (
                 <div className="rounded-xl border border-[#DCE3F0] bg-[#F8FAFF] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
@@ -1244,6 +1627,37 @@ export default function AdminAiRegistrations() {
           ) : !detail ? (
             <div className="py-8 text-center text-sm text-[#64748B]">Loading…</div>
           ) : detail.submission.status !== "pending_review" ? (
+            (() => {
+              const detailWalletApproval = detail.walletApproval ?? detail.submission.walletApproval ?? null;
+              const isUnpaidActiveBooking = Boolean(
+                detail.booking &&
+                  detail.booking.balanceNgn > 0 &&
+                  !detail.booking.isArchived &&
+                  detail.booking.status !== "cancelled",
+              );
+              const isUnpaidAgentBooking = isUnpaidActiveBooking && Boolean(detail.booking?.agentId);
+              const canCurrentStaffManageWallet = Boolean(
+                detail.canCurrentStaffRequestWallet || detailWalletApproval?.canCurrentStaffCharge,
+              );
+              const hasWalletApprovalState = Boolean(
+                detail.booking?.walletRequested ||
+                  (detailWalletApproval && detailWalletApproval.status !== "none"),
+              );
+              const showInteractiveWalletApprovals =
+                isUnpaidAgentBooking &&
+                canCurrentStaffManageWallet &&
+                Boolean(detail.booking?.walletRequested || detailWalletApproval?.status === "approved");
+              const showReadOnlyWalletStatus =
+                isUnpaidAgentBooking &&
+                !canCurrentStaffManageWallet &&
+                hasWalletApprovalState;
+              const showRequestWalletButton =
+                isUnpaidAgentBooking &&
+                Boolean(detail.canCurrentStaffRequestWallet) &&
+                !detail.booking?.walletRequested &&
+                detailWalletApproval?.status !== "approved";
+
+              return (
             <div className="space-y-4 mt-2">
               {detail.booking && (
                 <div className="rounded-xl border border-[#DCE3F0] bg-[#F8FAFF] p-4 space-y-3">
@@ -1251,18 +1665,38 @@ export default function AdminAiRegistrations() {
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wider text-[#64748B]">Linked Booking</p>
                       <p className="text-base font-black text-[#0F172A]">{detail.booking.reference}</p>
+                      {detail.booking.agentName && (
+                        <p className="text-xs text-purple-700 font-semibold mt-0.5">
+                          Agent: {detail.booking.agentName}
+                          {detail.booking.agentCode ? ` (${detail.booking.agentCode})` : ""}
+                        </p>
+                      )}
                     </div>
-                    <span
-                      className={`text-xs border px-2.5 py-1 rounded-full font-bold ${
-                        detail.booking.balanceNgn <= 0
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                          : "bg-sky-50 text-sky-700 border-sky-200"
-                      }`}
-                    >
-                      {detail.booking.balanceNgn <= 0
-                        ? "Paid in Full"
-                        : `Balance: ${formatNgn(detail.booking.balanceNgn)}`}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      <span
+                        className={`text-xs border px-2.5 py-1 rounded-full font-bold ${
+                          detail.booking.balanceNgn <= 0
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-sky-50 text-sky-700 border-sky-200"
+                        }`}
+                      >
+                        {detail.booking.balanceNgn <= 0
+                          ? "Paid in Full"
+                          : `Balance: ${formatNgn(detail.booking.balanceNgn)}`}
+                      </span>
+                      {isUnpaidAgentBooking && detailWalletApproval?.status === "requested" && (
+                        <span className="inline-flex items-center gap-1 text-xs border px-2.5 py-1 rounded-full font-bold bg-amber-50 text-amber-700 border-amber-200">
+                          <Clock className="w-3 h-3" />
+                          Wallet Approval Pending
+                        </span>
+                      )}
+                      {isUnpaidAgentBooking && detailWalletApproval?.status === "approved" && (
+                        <span className="inline-flex items-center gap-1 text-xs border px-2.5 py-1 rounded-full font-bold bg-emerald-50 text-emerald-700 border-emerald-200">
+                          <Wallet className="w-3 h-3" />
+                          {detailWalletApproval.canCurrentStaffCharge ? "Wallet Approved · Charge Now" : "Wallet Approved"}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-xs">
                     <div className="rounded-lg bg-white border border-[#E2E8F0] p-2.5">
@@ -1278,7 +1712,7 @@ export default function AdminAiRegistrations() {
                       <p className="font-bold text-[#0F172A] mt-0.5">{formatNgn(detail.booking.balanceNgn)}</p>
                     </div>
                   </div>
-                  {detail.booking.balanceNgn > 0 && !detail.booking.isArchived && detail.booking.status !== "cancelled" && (
+                  {isUnpaidActiveBooking && (
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Button
                         type="button"
@@ -1291,6 +1725,7 @@ export default function AdminAiRegistrations() {
                             phone: detail.session.phone,
                             booking: detail.booking,
                             activePaymentLink: detail.activePaymentLink,
+                            walletApproval: detailWalletApproval,
                           };
                           closeDialog();
                           openPaymentModal(subForPay);
@@ -1300,6 +1735,20 @@ export default function AdminAiRegistrations() {
                         <CreditCard className="w-3.5 h-3.5" />
                         Generate / Send Paystack Payment Link
                       </Button>
+                      {showRequestWalletButton && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={requestWalletApprovalMutation.isPending}
+                          onClick={() => requestWalletApprovalMutation.mutate(detail.submission.id)}
+                          className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl text-xs gap-1.5"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          {requestWalletApprovalMutation.isPending
+                            ? "Requesting Approval…"
+                            : "Request Agent Wallet Approval"}
+                        </Button>
+                      )}
                       {detail.activePaymentLink?.checkoutUrl && !detail.activePaymentLink.expired && (
                         <Button
                           type="button"
@@ -1316,6 +1765,95 @@ export default function AdminAiRegistrations() {
                   )}
                 </div>
               )}
+
+              {showInteractiveWalletApprovals && detail.booking && (
+                <div className="space-y-2">
+                  {detailWalletApproval?.status === "expired" && detail.canCurrentStaffRequestWallet && (
+                    <div className="flex items-center justify-between gap-2 flex-wrap rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                      <span>The previous agent wallet approval expired before payment was charged.</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={requestWalletApprovalMutation.isPending}
+                        onClick={() => requestWalletApprovalMutation.mutate(detail.submission.id)}
+                        className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl text-xs h-7 px-3 gap-1"
+                      >
+                        <Wallet className="w-3 h-3" />
+                        {requestWalletApprovalMutation.isPending ? "Requesting…" : "Request Agent Wallet Approval"}
+                      </Button>
+                    </div>
+                  )}
+                  <WalletApprovals
+                    bookingIds={[detail.booking.id]}
+                    onPaid={() => {
+                      qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+                      qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
+                      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", detail.submission.id] });
+                      qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+                      toast({
+                        title: "Agent wallet charged",
+                        description: `Booking ${detail.booking!.reference} is now paid in full.`,
+                      });
+                    }}
+                  />
+                </div>
+              )}
+
+              {showReadOnlyWalletStatus && detail.booking && (() => {
+                const status =
+                  detailWalletApproval?.status && detailWalletApproval.status !== "none"
+                    ? detailWalletApproval.status
+                    : "requested";
+                const statusPill =
+                  status === "approved"
+                    ? { label: "Wallet Approved", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" }
+                    : status === "expired"
+                      ? { label: "Approval Expired", cls: "bg-slate-100 text-slate-700 border-slate-200" }
+                      : status === "spent"
+                        ? { label: "Wallet Charged", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" }
+                        : { label: "Wallet Approval Pending", cls: "bg-amber-50 text-amber-700 border-amber-200" };
+                const approvalAmount = detailWalletApproval?.amount ?? detail.booking.balanceNgn;
+                return (
+                  <div className="rounded-xl border border-indigo-100 bg-white p-4 space-y-2 shadow-sm">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-indigo-950 font-bold text-sm">
+                        <ShieldCheck className="w-4 h-4 text-[#2D3199] shrink-0" />
+                        <span>Agent Wallet Approval Status</span>
+                      </div>
+                      <span className={`inline-flex items-center gap-1 text-[11px] border px-2.5 py-0.5 rounded-full font-bold ${statusPill.cls}`}>
+                        <Wallet className="w-3 h-3" />
+                        {statusPill.label}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#334155]">
+                      <span>
+                        Agent:{" "}
+                        <strong className="text-[#0F172A]">
+                          {detail.booking.agentName || detail.submission.agentName || "Travel Agent"}
+                          {detail.booking.agentCode ? ` (${detail.booking.agentCode})` : ""}
+                        </strong>
+                      </span>
+                      <span>
+                        Amount: <strong className="text-[#0F172A]">{formatNgn(approvalAmount)}</strong>
+                      </span>
+                      {detailWalletApproval?.expiresAt && status === "approved" && (
+                        <span className="text-[#64748B]">
+                          Expires{" "}
+                          {new Date(detailWalletApproval.expiresAt).toLocaleString("en-GB", {
+                            timeZone: "Africa/Lagos",
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}{" "}
+                          WAT
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      Only the staff member who registered this booking with Payments permission can manage or charge this Agent Wallet approval.
+                    </p>
+                  </div>
+                );
+              })()}
 
               {detail.passportImageUrl && (
                 <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
@@ -1340,6 +1878,15 @@ export default function AdminAiRegistrations() {
                     </span>
                   </div>
                 ))}
+                {(detail.booking?.agentName || detail.submission.agentName) && (
+                  <div className="grid grid-cols-3 gap-3 text-sm">
+                    <span className="text-[#64748B] font-semibold text-xs">Travel Agent</span>
+                    <span className="col-span-2 text-[#0F172A] text-xs font-medium">
+                      {detail.booking?.agentName || detail.submission.agentName}
+                      {detail.booking?.agentCode ? ` (${detail.booking.agentCode})` : ""}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {detail.submission.status === "rejected" && detail.submission.rejectionReason && (
@@ -1365,6 +1912,8 @@ export default function AdminAiRegistrations() {
                 </details>
               )}
             </div>
+              );
+            })()
           ) : (
             <div className="space-y-4 mt-2">
               {detail.submission.duplicateStatus && detail.submission.duplicateStatus !== "no_duplicate_detected" && (
@@ -1560,12 +2109,115 @@ export default function AdminAiRegistrations() {
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="grid grid-cols-3 gap-3 items-center text-sm">
+                  <label className="text-[#64748B] font-semibold text-xs">Travel Agent (Optional)</label>
+                  <Select
+                    value={effectiveAgentId || "__none__"}
+                    onValueChange={(val) => {
+                      const nextId = val === "__none__" ? "" : val;
+                      setAgentSelectionTouched(true);
+                      setSelectedAgentId(nextId);
+                      setEditedFields((f) => ({ ...f, agentId: nextId }));
+                      if (!nextId) setApprovalPaymentMode("paystack");
+                    }}
+                  >
+                    <SelectTrigger className="col-span-2 h-8 text-sm rounded-lg">
+                      <SelectValue placeholder="None — Direct Pilgrim" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">None — Direct Pilgrim</SelectItem>
+                      {effectiveAgentId && !activeAgents.some((a) => a.id === effectiveAgentId) && (
+                        <SelectItem value={effectiveAgentId}>
+                          {chatAgentFallbackLabel}
+                        </SelectItem>
+                      )}
+                      {activeAgents.map((a) => (
+                        <SelectItem key={a.id} value={a.id}>
+                          {formatAgentLabel(a)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 {Object.keys(editedFields).length > 0 && (
                   <Button size="sm" variant="outline" onClick={handleSaveEdits} disabled={save.isPending} className="rounded-xl text-xs h-7">
                     Save Edits
                   </Button>
                 )}
               </div>
+
+              {canRequestWalletOnApproval && (
+                <div className="rounded-xl border border-[#DCE3F0] bg-[#F8FAFF] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                      Payment Method on Approval
+                    </p>
+                    {selectedAgentDisplayName && (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-full">
+                        <Briefcase className="w-2.5 h-2.5" />
+                        {selectedAgentDisplayName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setApprovalPaymentMode("paystack")}
+                      className={`text-left rounded-xl border p-3 transition-all ${
+                        approvalPaymentMode === "paystack"
+                          ? "border-[#2D3199] bg-white ring-2 ring-[#2D3199]/15 shadow-sm"
+                          : "border-[#DCE3F0] bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0F172A]">
+                          💳 Auto-send Paystack Full Payment Link
+                        </span>
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            approvalPaymentMode === "paystack"
+                              ? "border-[#2D3199] bg-[#2D3199] text-white"
+                              : "border-[#CBD5E1]"
+                          }`}
+                        >
+                          {approvalPaymentMode === "paystack" && <Check className="w-2.5 h-2.5" />}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
+                        Sends the full-amount Paystack link right into {detail.session.channel === "whatsapp" ? "WhatsApp" : "Telegram"}.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setApprovalPaymentMode("wallet")}
+                      className={`text-left rounded-xl border p-3 transition-all ${
+                        approvalPaymentMode === "wallet"
+                          ? "border-[#2D3199] bg-[#EEF0FF]/60 ring-2 ring-[#2D3199]/15 shadow-sm"
+                          : "border-[#DCE3F0] bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0F172A]">
+                          🏦 Request Agent Wallet Approval
+                        </span>
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            approvalPaymentMode === "wallet"
+                              ? "border-[#2D3199] bg-[#2D3199] text-white"
+                              : "border-[#CBD5E1]"
+                          }`}
+                        >
+                          {approvalPaymentMode === "wallet" && <Check className="w-2.5 h-2.5" />}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
+                        Sends an instant approval request to the Agent&apos;s Portal &amp; linked WhatsApp/Telegram so you can deduct the full balance from their wallet once approved (skips Paystack checkout).
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {duplicateConfirmed && (
                 <div>
@@ -1652,10 +2304,26 @@ export default function AdminAiRegistrations() {
                   <Button
                     onClick={handleApproveClick}
                     disabled={approve.isPending || save.isPending || retry.isPending || reject.isPending || isUploadingCrop || (duplicateConfirmed && duplicateOverrideReason.trim().length < 5)}
-                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                    className={`flex-1 text-white rounded-xl ${
+                      wantsWalletOnApproval
+                        ? "bg-[#2D3199] hover:bg-[#1C1F66]"
+                        : "bg-emerald-600 hover:bg-emerald-700"
+                    }`}
                   >
-                    <Send className="w-4 h-4 mr-1.5" />
-                    {activePhotoUrl ? "Approve & Create Booking" : detail.passportImageUrl ? "Crop & Approve Booking" : "Approve & Create Booking"}
+                    {wantsWalletOnApproval ? (
+                      <Wallet className="w-4 h-4 mr-1.5" />
+                    ) : (
+                      <Send className="w-4 h-4 mr-1.5" />
+                    )}
+                    {activePhotoUrl
+                      ? wantsWalletOnApproval
+                        ? "Approve & Request Wallet"
+                        : "Approve & Create Booking"
+                      : detail.passportImageUrl
+                        ? "Crop & Approve Booking"
+                        : wantsWalletOnApproval
+                          ? "Approve & Request Wallet"
+                          : "Approve & Create Booking"}
                   </Button>
                 </div>
               )}
@@ -1764,6 +2432,12 @@ export default function AdminAiRegistrations() {
                           <MessageCircle className="w-2.5 h-2.5" />
                           {channelLabel}
                         </span>
+                        {(booking?.agentName || paymentModalSub.agentName) && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-purple-400/20 text-purple-100 border border-purple-300/30">
+                            <Briefcase className="w-2.5 h-2.5" />
+                            For Agent: {booking?.agentName || paymentModalSub.agentName}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-white/75 mt-0.5">
                         {pilgrimPhone || "No phone"}

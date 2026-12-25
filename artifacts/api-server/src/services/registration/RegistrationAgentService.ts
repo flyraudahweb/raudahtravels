@@ -7,13 +7,18 @@ import {
   aiRegistrationSessionsTable,
   aiRegistrationSubmissionsTable,
   aiRegistrationAuditTable,
+  agentsTable,
+  agentWalletsTable,
   bookingsTable,
+  packagesTable,
   profilesTable,
+  staffPermissionsTable,
   notificationsTable,
   userActivityTable,
+  walletApprovalsTable,
   type AiRegistrationSession,
 } from "@workspace/db";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { isR2Configured, uploadToR2 } from "../../lib/r2";
 import { extractPassport } from "../passport/PassportExtractionService";
@@ -26,13 +31,35 @@ import {
   linkByAgentCode,
   unlinkChannel,
   getRecentActorSubmissions,
+  findActiveAgents,
+  findActiveAgentByQuery,
+  type ActiveAgentSummary,
   type ResolvedChannelActor,
 } from "./ChannelIdentityService";
-import { getRegistrationConfig, resolveWhatsAppProvider } from "./config";
-import { createChannelPaystackCheckout } from "../payments/channelPaystack";
-import { enqueueReply } from "../channels/ChannelQueue";
+import {
+  ChannelPaystackError,
+  createChannelPaystackCheckout,
+  createChannelPaystackPaymentLink,
+} from "../payments/channelPaystack";
+import {
+  enqueueChannelPaymentLink,
+  quoteAgentPackagePrice,
+} from "../payments/channelNotifications";
+import {
+  WalletApprovalError,
+  approvalSnapshot,
+  requestedWallet,
+  requestBookingWalletApproval,
+  listWalletApprovalsForActor,
+  approveWalletBooking,
+  revokeWalletBooking,
+  declineWalletBooking,
+  chargeApprovedWalletBooking,
+} from "../payments/walletApprovals";
+import { logger } from "../../lib/logger";
 import type { NormalizedInboundMessage, OutboundReply } from "../channels/ChannelAdapter";
 import {
+  TRANSIENT_UI_KEYS,
   getOrCreateSession,
   recordMessage,
   mergeCollectedData,
@@ -60,15 +87,95 @@ export interface AgentTurnResult {
 }
 
 const PACKAGE_PAGE_SIZE = 5;
-const TRANSIENT_UI_KEYS = new Set(["quickChoices", "packagePage", "lastFeedback", "awaitingBulkCount"]);
+const AGENT_PAGE_SIZE = 5;
 
 const LINK_CODE_RE = /^(?:\/start\s+|\/link\s+)?(LINK-[A-Z0-9]{4,12})$/i;
 const AGENT_CMD_RE = /^\/agent(?:\s+([A-Za-z0-9_-]{2,40}))?$/i;
 const PKG_DEEPLINK_RE = /^(?:\/start|register)\s+pkg_([A-Za-z0-9_-]+)$/i;
+const FOR_AGENT_CMD_RE = /^\/?for_agent(?:\s+(.+))?$/i;
+const EDIT_AGENT_CMD_RE = /^(?:edit|change)\s+agent$/i;
+const INLINE_AGENT_CMD_RE = /^(?:actually\s+)?agent\s*(?:is|:|=)\s*(.+)$/i;
+const DIRECT_CMD_RE = /^\/?direct$/i;
+const SELECT_AGENT_CB_RE = /^select_agent:([A-Za-z0-9_-]+)$/i;
+
+const PAY_PAYSTACK_CB_RE = /^pay_paystack:([A-Za-z0-9_-]+)$/i;
+const PAY_LINK_CMD_RE = /^\/?pay_link(?:\s+([A-Za-z0-9_-]+))?$/i;
+const REQ_WALLET_CB_RE = /^req_wallet:([A-Za-z0-9_-]+)$/i;
+const REQ_WALLET_CMD_RE = /^\/?request_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const WA_APP_CB_RE = /^wa_app:([A-Za-z0-9_-]+)(?::([0-9a-f]{16}))?$/i;
+const APPROVE_WALLET_CMD_RE = /^\/?approve_wallet(?:\s+([A-Za-z0-9_-]+))?(?:\s+(15m|1h|6h|24h))?$/i;
+const WA_DEC_CB_RE = /^wa_dec:([A-Za-z0-9_-]+)$/i;
+const DECLINE_WALLET_CMD_RE = /^\/?decline_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const REVOKE_WALLET_CMD_RE = /^\/?revoke_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const PAY_WAL_CB_RE = /^pay_wal:([A-Za-z0-9_-]+)$/i;
+const PAY_WALLET_CMD_RE = /^\/?pay_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const APPROVALS_CMD_RE = /^\/?approvals$/i;
 
 function formatNaira(price: string | number | null | undefined): string {
   const n = Number(price || 0);
   return Number.isFinite(n) && n > 0 ? `₦${n.toLocaleString("en-NG")}` : "Price on request";
+}
+
+function formatExpiryTime(value: Date | string | null | undefined): string {
+  if (!value) return "soon";
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "soon";
+  return d.toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit", hour12: true });
+}
+
+function agentDisplayName(agent: { businessName: string; companyName?: string | null }): string {
+  return agent.businessName?.trim() || agent.companyName?.trim() || "Travel Agent";
+}
+
+function agentLabel(name: string, code?: string | null): string {
+  return code ? `${name} (${code})` : name;
+}
+
+function bulkCarryoverAgentPatch(data: Record<string, unknown>): Record<string, unknown> {
+  if (typeof data.agentId === "string" && data.agentId.trim()) {
+    return {
+      agentId: data.agentId.trim(),
+      ...(typeof data.agentName === "string" && data.agentName ? { agentName: data.agentName } : {}),
+      ...(typeof data.agentCode === "string" && data.agentCode ? { agentCode: data.agentCode } : {}),
+    };
+  }
+  return {};
+}
+
+function effectiveAgentIdFor(
+  data: Record<string, unknown>,
+  actor: ResolvedChannelActor,
+): string | undefined {
+  if (typeof data.agentId === "string" && data.agentId.trim()) {
+    return data.agentId.trim();
+  }
+  if (actor.actorRole === "agent" && actor.agentId) {
+    return actor.agentId;
+  }
+  return undefined;
+}
+
+function hasStartedDraft(session: AiRegistrationSession): boolean {
+  if (session.status !== "collecting") return false;
+  const data = (session.collectedData as Record<string, any>) || {};
+  return Boolean(data.fullName || data.phone || session.passportImageR2Key || data.bulkId);
+}
+
+async function findBookingByIdOrRef(idOrRef: string) {
+  const clean = idOrRef.trim();
+  if (!clean) return null;
+  const [byId] = await rootDb
+    .select()
+    .from(bookingsTable)
+    .where(eq(bookingsTable.id, clean))
+    .limit(1);
+  if (byId) return byId;
+  const [byRef] = await rootDb
+    .select()
+    .from(bookingsTable)
+    .where(sql`UPPER(${bookingsTable.reference}) = UPPER(${clean})`)
+    .limit(1);
+  return byRef ?? null;
 }
 
 function cleanSnapshotData(data: Record<string, unknown>): Record<string, unknown> {
@@ -92,11 +199,19 @@ function actorMetadataPatch(actor: ResolvedChannelActor): Record<string, unknown
       agentCode: undefined,
     };
   }
+  // Never stamp/clear agentId for staff so Staff-selected agency persists across turns
+  if (actor.actorRole === "staff") {
+    return {
+      actorRole: actor.actorRole,
+      actorProfileId: actor.profileId,
+      actorName: actor.profileName,
+    };
+  }
   return {
     actorRole: actor.actorRole,
     actorProfileId: actor.profileId,
     actorName: actor.profileName,
-    ...(actor.agentId
+    ...(actor.actorRole === "agent" && actor.agentId
       ? { agentId: actor.agentId, agentName: actor.agentName, agentCode: actor.agentCode }
       : { agentId: undefined, agentName: undefined, agentCode: undefined }),
   };
@@ -113,6 +228,16 @@ async function syncActorToSession(
       return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
     }
     return session;
+  }
+  if (actor.actorRole === "staff") {
+    if (
+      data.actorRole === actor.actorRole &&
+      data.actorProfileId === actor.profileId &&
+      data.actorName === actor.profileName
+    ) {
+      return session;
+    }
+    return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
   }
   if (
     data.actorRole === actor.actorRole &&
@@ -176,7 +301,7 @@ async function persistQuickChoices(
   choices: QuickChoice[] | undefined,
   clearFeedback = false,
 ): Promise<AiRegistrationSession> {
-  if (!["collecting", "pending_review", "approved", "cancelled"].includes(session.status)) {
+  if (!["collecting", "pending_review", "approved", "cancelled", "expired"].includes(session.status)) {
     return session;
   }
   const data = (session.collectedData as Record<string, unknown>) || {};
@@ -217,6 +342,28 @@ function menuButtonsForRole(
   actor: ResolvedChannelActor,
   includeAsk = true,
 ): Array<{ id: string; label: string }> {
+  if (actor.actorRole === "staff") {
+    const fourth = actor.canChargeApprovedWallet
+      ? { id: "/approvals", label: channel === "whatsapp" ? "Wallet Approvals" : "🏦 Wallet Approvals" }
+      : { id: "/my", label: channel === "whatsapp" ? "My Recent" : "📋 My Recent Registrations" };
+    if (channel === "whatsapp") {
+      return [
+        { id: "/single", label: "1 Pilgrim (Direct)" },
+        { id: "/for_agent", label: "For Travel Agent" },
+        { id: "/bulk", label: "Group (2–20)" },
+        fourth,
+      ];
+    }
+    return [
+      { id: "/single", label: "👤 1 Pilgrim (Direct)" },
+      { id: "/for_agent", label: "🏢 For Travel Agent" },
+      { id: "/bulk", label: "👥 Group (2–20)" },
+      fourth,
+      ...(actor.canChargeApprovedWallet ? [{ id: "/my", label: "📋 My Recent Registrations" }] : []),
+      { id: "/help", label: "ℹ️ How it works / Help" },
+    ];
+  }
+
   const isAgent = actor.actorRole === "agent";
   if (channel === "whatsapp") {
     const btns: Array<{ id: string; label: string }> = [
@@ -235,6 +382,9 @@ function menuButtonsForRole(
     { id: "/bulk", label: isAgent ? "👥 Register Group (2–20 / Custom)" : "👥 Group / Family (2–20 or Custom)" },
   ];
   if (actor.isLinked) {
+    if (isAgent) {
+      btns.push({ id: "/approvals", label: "🏦 Wallet Approvals" });
+    }
     btns.push({ id: "/my", label: "📋 My Recent Registrations" });
   }
   if (includeAsk) {
@@ -314,6 +464,28 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
     "Quick commands:",
     "• /new or /start — Start a new pilgrim registration (register as many as you need)",
     "• /bulk 3 — Register a group (2–20 pilgrims)",
+    ...(actor.actorRole === "staff"
+      ? [
+          "• /for_agent [code or name] — Register on behalf of a Travel Agent",
+          "• /direct — Switch back to Direct Pilgrim mode",
+          "• /pay_link <REF> — Send full-amount Paystack link for a booking",
+          ...(actor.canChargeApprovedWallet
+            ? [
+                "• /request_wallet <REF> — Request Agent Wallet approval for a booking",
+                "• /approvals — View approved Agent Wallet bookings ready to charge",
+                "• /pay_wallet <REF> — Charge an approved Agent Wallet booking",
+              ]
+            : []),
+        ]
+      : []),
+    ...(actor.actorRole === "agent"
+      ? [
+          "• /approvals — View pending & active Agent Wallet approval requests",
+          "• /approve_wallet <REF> [1h|6h|24h] — Approve a wallet debit request",
+          "• /decline_wallet <REF> — Decline a wallet approval request",
+          "• /revoke_wallet <REF> — Revoke an unused wallet approval",
+        ]
+      : []),
     "• /my — View your recent registrations & booking references",
     "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
     "• /status — See what details you've entered so far",
@@ -325,7 +497,9 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
       : ["• /agent YOUR_CODE — Connect your Travel Agent account on WhatsApp"]),
     "• /help — Show this guide anytime",
     "",
-    "Tip: Send 'name: ...', 'phone: ...', or 'edit package' anytime to update details.",
+    actor.actorRole === "staff"
+      ? "Tip: Send 'name: ...', 'phone: ...', 'edit package', or 'edit agent' anytime to update details."
+      : "Tip: Send 'name: ...', 'phone: ...', or 'edit package' anytime to update details.",
   ];
   return lines.join("\n");
 }
@@ -339,8 +513,10 @@ function schedulePostCommitPaystackLink(
     fullName: string | null;
     totalPrice: string;
     amountPaid: string;
+    packageId?: string | null;
   },
   session: { id: string; channel: AiChannel; channelUserId: string },
+  packageName?: string | null,
 ) {
   const run = async (attempt = 0) => {
     try {
@@ -355,6 +531,7 @@ function schedulePostCommitPaystackLink(
           fullName: true,
           totalPrice: true,
           amountPaid: true,
+          packageId: true,
         },
       });
       if (!committed) {
@@ -363,52 +540,52 @@ function schedulePostCommitPaystackLink(
             const retryTimer = setTimeout(() => void run(attempt + 1), 150);
             retryTimer.unref();
           });
+        } else {
+          logger.warn(
+            { bookingId: booking.id, sessionId: session.id },
+            "Post-commit Paystack link skipped: booking not visible after retries",
+          );
         }
         return;
       }
 
       const checkout = await createChannelPaystackCheckout(committed);
-      if (!checkout) return;
+      if (!checkout) {
+        logger.warn(
+          { bookingId: committed.id, reference: committed.reference },
+          "Post-commit Paystack checkout unavailable for instant booking",
+        );
+        return;
+      }
 
-      const formattedAmt = `₦${checkout.amountNgn.toLocaleString("en-NG")}`;
-      const refLabel = committed.reference || committed.id.slice(0, 8);
-      const config = await getRegistrationConfig().catch(() => null);
-      const twilioContent =
-        session.channel === "whatsapp" &&
-        config &&
-        resolveWhatsAppProvider(config) === "twilio" &&
-        config.twilioPaymentContentSid
-          ? {
-              contentSid: config.twilioPaymentContentSid,
-              variables: {
-                "1": refLabel,
-                "2": formattedAmt,
-                "3": checkout.checkoutUrl,
-              },
-            }
-          : undefined;
+      let resolvedPackageName = packageName ?? null;
+      if (!resolvedPackageName && committed.packageId) {
+        const pkgRow = await rootDb.query.packagesTable.findFirst({
+          where: eq(packagesTable.id, committed.packageId),
+          columns: { name: true },
+        });
+        resolvedPackageName = pkgRow?.name ?? null;
+      }
 
-      const payText =
-        session.channel === "telegram"
-          ? `Ready to complete payment for booking ${refLabel} (${formattedAmt})?\n\nTap the button below to open Paystack checkout. Your confirmation receipt will arrive right here in Telegram automatically.`
-          : `Ready to complete payment for booking ${refLabel} (${formattedAmt})?\n\nPay securely via Paystack:\n${checkout.checkoutUrl}\n\nYour confirmation receipt will arrive here automatically once paid.`;
-
-      await enqueueReply(
-        session.channel,
-        session.channelUserId,
+      await enqueueChannelPaymentLink(
+        session,
         {
-          text: payText,
-          buttons:
-            session.channel === "telegram"
-              ? [{ id: "paystack_checkout", label: `💳 Pay ${formattedAmt} with Paystack`, url: checkout.checkoutUrl }]
-              : undefined,
-          ...(twilioContent ? { twilioContent } : {}),
+          id: committed.id,
+          reference: committed.reference,
+          fullName: committed.fullName,
         },
-        `paystack_link:${committed.id}`,
-        session.id,
+        checkout,
+        {
+          dedupeKey: `paystack_link:${committed.id}`,
+          packageName: resolvedPackageName,
+        },
+        rootDb,
       );
-    } catch {
-      // Never crash or surface unhandled errors if Paystack is temporarily unavailable
+    } catch (err) {
+      logger.warn(
+        { err, bookingId: booking.id, sessionId: session.id },
+        "Failed to enqueue post-commit Paystack link for instant booking",
+      );
     }
   };
   runOutsideTransaction(() => {
@@ -448,17 +625,34 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     effectiveCmd = await resolveTerminalFallbackQuickChoice(session, rawText);
   }
 
+  const isWalletOrPaymentCommand =
+    (msg.type === "text" || msg.type === "button") &&
+    (PAY_PAYSTACK_CB_RE.test(effectiveCmd) ||
+      PAY_LINK_CMD_RE.test(effectiveCmd) ||
+      REQ_WALLET_CB_RE.test(effectiveCmd) ||
+      REQ_WALLET_CMD_RE.test(effectiveCmd) ||
+      WA_APP_CB_RE.test(effectiveCmd) ||
+      APPROVE_WALLET_CMD_RE.test(effectiveCmd) ||
+      WA_DEC_CB_RE.test(effectiveCmd) ||
+      DECLINE_WALLET_CMD_RE.test(effectiveCmd) ||
+      REVOKE_WALLET_CMD_RE.test(effectiveCmd) ||
+      PAY_WAL_CB_RE.test(effectiveCmd) ||
+      PAY_WALLET_CMD_RE.test(effectiveCmd) ||
+      APPROVALS_CMD_RE.test(effectiveCmd));
+
   const isIdentityOrMetaCommand =
     (msg.type === "text" || msg.type === "button") &&
     (LINK_CODE_RE.test(effectiveCmd) ||
       AGENT_CMD_RE.test(effectiveCmd) ||
-      /^\/?(logout|unlink|whoami|my|recent|help)$/i.test(effectiveCmd));
+      /^\/?(logout|unlink|whoami|my|recent|help)$/i.test(effectiveCmd) ||
+      isWalletOrPaymentCommand);
 
   const wantsNewFromSubmitted =
     session.status === "pending_review" &&
     !isIdentityOrMetaCommand &&
     (/^\/?(start|new|single|new registration|register (?:another|1)(?:\s+pilgrim)?)$/i.test(effectiveCmd) ||
       /^\/bulk(?:_custom|\s|$)/i.test(effectiveCmd) ||
+      (actor.actorRole === "staff" && (FOR_AGENT_CMD_RE.test(effectiveCmd) || DIRECT_CMD_RE.test(effectiveCmd))) ||
       PKG_DEEPLINK_RE.test(effectiveCmd) ||
       ((msg.type === "image" || msg.type === "document") && Boolean(msg.mediaBase64)));
 
@@ -627,7 +821,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     // 1c. /logout or /unlink
     if (/^\/?(logout|unlink)$/i.test(trimmedCmd)) {
       const removed = await unlinkChannel(msg.channel, msg.channelUserId);
-      actor = { isLinked: false, actorRole: "user", canDirectBook: false };
+      actor = { isLinked: false, actorRole: "user", canDirectBook: false, canChargeApprovedWallet: false };
       session = await syncActorToSession(session, actor);
       const buttons = menuButtonsForRole(msg.channel, actor, false);
       session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
@@ -658,6 +852,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
               `• Role: Staff (${actor.profileRole || "staff"})`,
               `• Name: ${actor.profileName || "—"}`,
               `• Direct Booking: ${actor.canDirectBook ? "Enabled ⚡" : "Review queue only"}`,
+              `• Agent Wallet Approvals: ${actor.canChargeApprovedWallet ? "Enabled 🏦" : "Paystack links only"}`,
               "",
               "Send /unlink anytime to disconnect.",
             ]
@@ -765,6 +960,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await mergeCollectedData(session.id, {
         packageId: pkg.id,
         awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
         packagePage: undefined,
         quickChoices: undefined,
         lastFeedback: undefined,
@@ -780,6 +978,76 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           suppressButtonMenu: built.reply?.suppressButtonMenu,
         },
       };
+    }
+
+    // 1h. Staff Paystack payment link action (pay_paystack:<bookingId> or /pay_link <REF>)
+    const payPaystackMatch = trimmedCmd.match(PAY_PAYSTACK_CB_RE);
+    const payLinkCmdMatch = trimmedCmd.match(PAY_LINK_CMD_RE);
+    if (payPaystackMatch || payLinkCmdMatch) {
+      return handleStaffPaystackAction(
+        session,
+        actor,
+        payPaystackMatch?.[1] ?? payLinkCmdMatch?.[1],
+      );
+    }
+
+    // 1i. Staff Request Agent Wallet Approval (req_wallet:<bookingId> or /request_wallet <REF>)
+    const reqWalletMatch = trimmedCmd.match(REQ_WALLET_CB_RE);
+    const reqWalletCmdMatch = trimmedCmd.match(REQ_WALLET_CMD_RE);
+    if (reqWalletMatch || reqWalletCmdMatch) {
+      return handleStaffRequestWalletAction(
+        session,
+        actor,
+        reqWalletMatch?.[1] ?? reqWalletCmdMatch?.[1],
+      );
+    }
+
+    // 1j. Agent Approve Wallet Booking (wa_app:<bookingId>:<snap16> or /approve_wallet <REF> [15m|1h|6h|24h])
+    const waAppMatch = trimmedCmd.match(WA_APP_CB_RE);
+    const approveWalletMatch = trimmedCmd.match(APPROVE_WALLET_CMD_RE);
+    if (waAppMatch || approveWalletMatch) {
+      return handleAgentApproveWalletAction(
+        session,
+        actor,
+        waAppMatch?.[1] ?? approveWalletMatch?.[1],
+        approveWalletMatch?.[2],
+        waAppMatch?.[2],
+        Boolean(waAppMatch),
+      );
+    }
+
+    // 1k. Agent Decline Wallet Booking (wa_dec:<bookingId> or /decline_wallet <REF>)
+    const waDecMatch = trimmedCmd.match(WA_DEC_CB_RE);
+    const declineWalletMatch = trimmedCmd.match(DECLINE_WALLET_CMD_RE);
+    if (waDecMatch || declineWalletMatch) {
+      return handleAgentDeclineWalletAction(
+        session,
+        actor,
+        waDecMatch?.[1] ?? declineWalletMatch?.[1],
+      );
+    }
+
+    // 1l. Agent Revoke Wallet Approval (/revoke_wallet <REF>)
+    const revokeWalletMatch = trimmedCmd.match(REVOKE_WALLET_CMD_RE);
+    if (revokeWalletMatch) {
+      return handleAgentRevokeWalletAction(session, actor, revokeWalletMatch[1]);
+    }
+
+    // 1m. Staff Charge Approved Agent Wallet (pay_wal:<approvalId> or /pay_wallet <REF>)
+    const payWalMatch = trimmedCmd.match(PAY_WAL_CB_RE);
+    const payWalletCmdMatch = trimmedCmd.match(PAY_WALLET_CMD_RE);
+    if (payWalMatch || payWalletCmdMatch) {
+      return handleStaffChargeWalletAction(
+        session,
+        actor,
+        payWalMatch ? payWalMatch[1] : payWalletCmdMatch?.[1],
+        Boolean(payWalMatch),
+      );
+    }
+
+    // 1n. List Wallet Approvals (/approvals — for BOTH linked Agents and authorized Staff)
+    if (APPROVALS_CMD_RE.test(trimmedCmd)) {
+      return handleListWalletApprovalsAction(session, actor);
     }
   }
 
@@ -798,6 +1066,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       `• Full Name: ${d.fullName || "Not set yet"}`,
       `• Phone: ${d.phone || "Not set yet"}`,
       `• Package: ${selectedPkg}`,
+      ...(d.agentId
+        ? [`• Agency: ${agentLabel(String(d.agentName || d.agentId), typeof d.agentCode === "string" ? d.agentCode : undefined)}`]
+        : []),
       `• Passport Photo: ${session.passportImageR2Key ? "Uploaded" : "Not uploaded yet"}`,
       `• Passport No.: ${d.passportNumber || "Pending OCR / review"}`,
     ];
@@ -841,7 +1112,101 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     activeData.fullName || activeData.phone || session.passportImageR2Key || activeData.bulkId,
   );
 
-  /* ── 3. Flow Control Commands (/single, /bulk, /back, /start, /new, /cancel) ── */
+  /* ── 3. Flow Control & Staff Agent Selection Commands ────────────────────── */
+
+  if (msg.type === "text" || msg.type === "button") {
+    // 3a. Staff /for_agent [code-or-name], "agent: <code-or-name>", "edit agent"
+    const forAgentMatch = trimmedCmd.match(FOR_AGENT_CMD_RE);
+    const editAgentMatch = trimmedCmd.match(EDIT_AGENT_CMD_RE);
+    const inlineAgentMatch = trimmedCmd.match(INLINE_AGENT_CMD_RE);
+    if (forAgentMatch || editAgentMatch || inlineAgentMatch) {
+      if (actor.actorRole !== "staff" || !actor.profileId) {
+        return {
+          session,
+          deduped: false,
+          reply: {
+            text: "Only linked Staff members can register on behalf of a Travel Agent. Travel Agents can link their account via Agent Portal → Connect WhatsApp / Telegram (or /agent YOUR_CODE on WhatsApp).",
+          },
+        };
+      }
+      const queryArg = (forAgentMatch?.[1] ?? inlineAgentMatch?.[1] ?? "").trim();
+      if (queryArg) {
+        const found = await findActiveAgentByQuery(queryArg, actor.profileId);
+        if (found.match) {
+          return applySelectedAgent(session, actor, found.match);
+        }
+        if (found.matches.length > 1) {
+          return renderAgentShortlist(session, actor, found.matches, queryArg);
+        }
+        return renderAgentNoMatch(session, queryArg);
+      }
+      return renderAgentPicker(session, actor, { page: 0 });
+    }
+
+    // 3b. Staff /direct — switch back to Direct Pilgrim mode
+    if (DIRECT_CMD_RE.test(trimmedCmd)) {
+      if (actor.actorRole !== "staff" || !actor.profileId) {
+        return {
+          session,
+          deduped: false,
+          reply: {
+            text: "Only linked Staff members can toggle between Travel Agent and Direct Pilgrim mode.",
+          },
+        };
+      }
+      return handleSwitchToDirect(session, actor);
+    }
+
+    // 3c. Staff Agent Selection callbacks (select_agent:<id>, agent_next, agent_prev)
+    const selectAgentMatch = trimmedCmd.match(SELECT_AGENT_CB_RE);
+    if (selectAgentMatch && actor.actorRole === "staff" && actor.profileId) {
+      const requestedAgentId = selectAgentMatch[1];
+      const [agentRow] = await db
+        .select({
+          id: agentsTable.id,
+          userId: agentsTable.userId,
+          businessName: agentsTable.businessName,
+          companyName: agentsTable.companyName,
+          agentCode: agentsTable.agentCode,
+        })
+        .from(agentsTable)
+        .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+        .where(
+          and(
+            eq(agentsTable.id, requestedAgentId),
+            eq(agentsTable.status, "active"),
+            eq(profilesTable.accountStatus, "active"),
+            eq(profilesTable.role, "agent"),
+            ne(agentsTable.userId, actor.profileId),
+          ),
+        )
+        .limit(1);
+      if (!agentRow) {
+        return renderAgentPicker(session, actor, {
+          page: Number(activeData.agentPage) || 0,
+          query: typeof activeData.agentSearchQuery === "string" ? activeData.agentSearchQuery : undefined,
+          notice: "That Travel Agent is no longer active. Please pick another from the list below:",
+        });
+      }
+      return applySelectedAgent(session, actor, agentRow);
+    }
+
+    if (/^agent_next$/i.test(trimmedCmd) && actor.actorRole === "staff" && activeData.awaitingAgentSelect) {
+      const curPage = Number.isInteger(Number(activeData.agentPage)) ? Number(activeData.agentPage) : 0;
+      return renderAgentPicker(session, actor, {
+        page: curPage + 1,
+        query: typeof activeData.agentSearchQuery === "string" ? activeData.agentSearchQuery : undefined,
+      });
+    }
+
+    if (/^agent_prev$/i.test(trimmedCmd) && actor.actorRole === "staff" && activeData.awaitingAgentSelect) {
+      const curPage = Number.isInteger(Number(activeData.agentPage)) ? Number(activeData.agentPage) : 0;
+      return renderAgentPicker(session, actor, {
+        page: Math.max(0, curPage - 1),
+        query: typeof activeData.agentSearchQuery === "string" ? activeData.agentSearchQuery : undefined,
+      });
+    }
+  }
 
   if (/^\/?(single|1\s*pilgrim|1\s*client)$/i.test(trimmedCmd)) {
     if (activeData.bulkId && (activeData.fullName || session.passportImageR2Key || Number(activeData.bulkIndex) > 1)) {
@@ -856,9 +1221,17 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         },
       };
     }
-    if (activeData.awaitingBulkCount || activeData.bulkId || activeData.quickChoices) {
+    if (
+      activeData.awaitingBulkCount ||
+      activeData.awaitingAgentSelect ||
+      activeData.bulkId ||
+      activeData.quickChoices
+    ) {
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
         bulkId: undefined,
         bulkSize: undefined,
         bulkIndex: undefined,
@@ -866,13 +1239,17 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         lastFeedback: undefined,
       });
     }
-    const label = actor.actorRole === "agent" ? "Single Client Registration" : "Single Pilgrim Registration";
+    const baseLabel = actor.actorRole === "agent" ? "Single Client Registration" : "Single Pilgrim Registration";
+    const agencyHeader =
+      actor.actorRole === "staff" && activeData.agentId
+        ? ` (For ${agentLabel(String(activeData.agentName || "Agency"), typeof activeData.agentCode === "string" ? activeData.agentCode : undefined)})`
+        : "";
     return {
       session,
       deduped: false,
       reply: {
         text: [
-          `${label} — Step 1 of 4`,
+          `${baseLabel}${agencyHeader} — Step 1 of 4`,
           "",
           "Send a clear photo of the passport data page right now (we'll read the name & details automatically!) — OR type the pilgrim's full name.",
         ].join("\n"),
@@ -893,7 +1270,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         },
       };
     }
-    session = await mergeCollectedData(session.id, { awaitingBulkCount: true, quickChoices: undefined });
+    session = await mergeCollectedData(session.id, {
+      awaitingBulkCount: true,
+      awaitingAgentSelect: undefined,
+      agentSearchQuery: undefined,
+      agentPage: undefined,
+      quickChoices: undefined,
+    });
     return {
       session,
       deduped: false,
@@ -924,7 +1307,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     const match = trimmedCmd.match(/^\/bulk\s+(\d+)$/i);
     const count = Number(match?.[1]);
     if (!Number.isInteger(count) || count < 2 || count > 20) {
-      session = await mergeCollectedData(session.id, { awaitingBulkCount: true, quickChoices: undefined });
+      session = await mergeCollectedData(session.id, {
+        awaitingBulkCount: true,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
+        quickChoices: undefined,
+      });
       return {
         session,
         deduped: false,
@@ -962,51 +1351,68 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     }
     session = await mergeCollectedData(session.id, {
       awaitingBulkCount: undefined,
+      awaitingAgentSelect: undefined,
+      agentSearchQuery: undefined,
+      agentPage: undefined,
       quickChoices: undefined,
       lastFeedback: undefined,
       bulkId: randomUUID(),
       bulkSize: count,
       bulkIndex: 1,
     });
+    const agencySuffix =
+      actor.actorRole === "staff" && activeData.agentId
+        ? ` for ${agentLabel(String(activeData.agentName || "Agency"), typeof activeData.agentCode === "string" ? activeData.agentCode : undefined)}`
+        : "";
     return {
       session,
       deduped: false,
       reply: {
-        text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
+        text: `Group registration started for ${count} pilgrims${agencySuffix}.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
       },
     };
   }
 
   if (/^\/?back$/i.test(trimmedCmd)) {
     let stepped = session;
-    switch (session.currentStep) {
-      case "awaiting_confirmation":
-      case "awaiting_passport_image":
-        stepped = await mergeCollectedData(session.id, {
-          packageId: undefined,
-          confirmed: false,
-          packagePage: 0,
-          quickChoices: undefined,
-          lastFeedback: undefined,
-        });
-        break;
-      case "awaiting_package":
-        stepped = await mergeCollectedData(session.id, {
-          phone: undefined,
-          packagePage: undefined,
-          quickChoices: undefined,
-          lastFeedback: undefined,
-        });
-        break;
-      case "awaiting_contact":
-        stepped = await mergeCollectedData(session.id, {
-          fullName: undefined,
-          quickChoices: undefined,
-          lastFeedback: undefined,
-        });
-        break;
-      default:
-        break;
+    if (activeData.awaitingAgentSelect) {
+      stepped = await mergeCollectedData(session.id, {
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
+        quickChoices: undefined,
+        lastFeedback: undefined,
+      });
+    } else {
+      switch (session.currentStep) {
+        case "awaiting_confirmation":
+        case "awaiting_passport_image":
+          stepped = await mergeCollectedData(session.id, {
+            packageId: undefined,
+            confirmed: false,
+            packagePage: 0,
+            quickChoices: undefined,
+            lastFeedback: undefined,
+          });
+          break;
+        case "awaiting_package":
+          stepped = await mergeCollectedData(session.id, {
+            phone: undefined,
+            packagePage: undefined,
+            quickChoices: undefined,
+            lastFeedback: undefined,
+          });
+          break;
+        case "awaiting_contact":
+          stepped = await mergeCollectedData(session.id, {
+            fullName: undefined,
+            quickChoices: undefined,
+            lastFeedback: undefined,
+          });
+          break;
+        default:
+          break;
+      }
     }
     const built = await buildReplyWithChoices(stepped, actor);
     stepped = await persistQuickChoices(stepped, built.quickChoices, built.hadFeedback);
@@ -1052,8 +1458,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         },
       };
     }
-    if (activeData.awaitingBulkCount) {
-      session = await mergeCollectedData(session.id, { awaitingBulkCount: undefined });
+    if (activeData.awaitingBulkCount || activeData.awaitingAgentSelect) {
+      session = await mergeCollectedData(session.id, {
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
+      });
     }
     const built = await buildReplyWithChoices(session, actor, true);
     session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
@@ -1082,12 +1493,64 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   let current = session;
 
   if ((msg.type === "image" || msg.type === "document") && msg.mediaBase64) {
-    if ((current.collectedData as Record<string, any>)?.awaitingBulkCount) {
-      current = await mergeCollectedData(current.id, { awaitingBulkCount: undefined });
+    const curImgData = (current.collectedData as Record<string, any>) || {};
+    if (curImgData.awaitingBulkCount || curImgData.awaitingAgentSelect) {
+      current = await mergeCollectedData(current.id, {
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        agentSearchQuery: undefined,
+        agentPage: undefined,
+      });
     }
     current = await handlePassportImage(current, msg.mediaBase64, msg.mediaMimeType, msg.channelMessageId);
   } else if ((msg.type === "text" || msg.type === "button") && trimmedCmd) {
     const curData = (current.collectedData as Record<string, any>) || {};
+
+    // Handle active Travel Agent selection BEFORE Company Q&A so agency names are never hijacked!
+    if (curData.awaitingAgentSelect) {
+      if (actor.actorRole !== "staff" || !actor.profileId) {
+        current = await mergeCollectedData(current.id, {
+          awaitingAgentSelect: undefined,
+          agentSearchQuery: undefined,
+          agentPage: undefined,
+        });
+      } else if (!trimmedCmd.startsWith("/")) {
+        if (trimmedCmd === "0") {
+          return handleSwitchToDirect(current, actor);
+        }
+        if (/^n$/i.test(trimmedCmd)) {
+          const curPage = Number.isInteger(Number(curData.agentPage)) ? Number(curData.agentPage) : 0;
+          return renderAgentPicker(current, actor, {
+            page: curPage + 1,
+            query: typeof curData.agentSearchQuery === "string" ? curData.agentSearchQuery : undefined,
+          });
+        }
+        if (/^p$/i.test(trimmedCmd)) {
+          const curPage = Number.isInteger(Number(curData.agentPage)) ? Number(curData.agentPage) : 0;
+          return renderAgentPicker(current, actor, {
+            page: Math.max(0, curPage - 1),
+            query: typeof curData.agentSearchQuery === "string" ? curData.agentSearchQuery : undefined,
+          });
+        }
+        if (/^[1-9]\d*$/.test(trimmedCmd)) {
+          return {
+            session: current,
+            deduped: false,
+            reply: {
+              text: "Please pick a number from the Travel Agent list above, reply 0 for Direct Pilgrim, or type an Agent Code / agency name to search.",
+            },
+          };
+        }
+        const found = await findActiveAgentByQuery(trimmedCmd, actor.profileId);
+        if (found.match) {
+          return applySelectedAgent(current, actor, found.match);
+        }
+        if (found.matches.length > 1) {
+          return renderAgentShortlist(current, actor, found.matches, trimmedCmd);
+        }
+        return renderAgentNoMatch(current, trimmedCmd);
+      }
+    }
 
     // Handle numeric group size input when user opened Custom / Group count
     if (curData.awaitingBulkCount && !hasStartedCurrent) {
@@ -1113,11 +1576,15 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
             bulkSize: count,
             bulkIndex: 1,
           });
+          const agencySuffix =
+            actor.actorRole === "staff" && curData.agentId
+              ? ` for ${agentLabel(String(curData.agentName || "Agency"), typeof curData.agentCode === "string" ? curData.agentCode : undefined)}`
+              : "";
           return {
             session: current,
             deduped: false,
             reply: {
-              text: `Group registration started for ${count} pilgrims.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
+              text: `Group registration started for ${count} pilgrims${agencySuffix}.\nWe'll reuse the phone number and package, and each pilgrim will be reviewed separately.\n\nPilgrim 1 of ${count}: Send their passport photo or type their full name.`,
             },
           };
         }
@@ -1220,6 +1687,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        ...bulkCarryoverAgentPatch(data),
         bulkId: data.bulkId,
         bulkSize: data.bulkSize,
         bulkIndex: data.bulkIndex + 1,
@@ -1239,6 +1707,1212 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   const built = await buildReplyWithChoices(current, actor);
   current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback);
   return { session: current, deduped: false, reply: built.reply };
+}
+
+/* ── Staff Travel Agent Picker Helpers ────────────────────────────────────── */
+
+async function applySelectedAgent(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  agent: ActiveAgentSummary,
+): Promise<AgentTurnResult> {
+  const displayName = agentDisplayName(agent);
+  const label = agentLabel(displayName, agent.agentCode);
+  const midDraft = hasStartedDraft(session);
+
+  const updated = await mergeCollectedData(session.id, {
+    agentId: agent.id,
+    agentName: displayName,
+    agentCode: agent.agentCode ?? undefined,
+    awaitingAgentSelect: undefined,
+    agentSearchQuery: undefined,
+    agentPage: undefined,
+    quickChoices: undefined,
+    lastFeedback: undefined,
+    confirmed: false,
+  });
+
+  if (midDraft) {
+    const built = await buildReplyWithChoices(updated, actor);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: `✅ Agency Selected: ${label}\n\n${built.reply?.text || "Continue below."}`,
+        buttons: built.reply?.buttons,
+        suppressButtonMenu: built.reply?.suppressButtonMenu,
+      },
+    };
+  }
+
+  const buttons =
+    session.channel === "whatsapp"
+      ? [
+          { id: "/single", label: "1 Pilgrim" },
+          { id: "/bulk", label: "Group (2–20)" },
+          { id: "/for_agent", label: "Change Agent" },
+        ]
+      : [
+          { id: "/single", label: "👤 1 Pilgrim" },
+          { id: "/bulk", label: "👥 Group (2–20)" },
+          { id: "/for_agent", label: "🔄 Change Agent" },
+        ];
+  const saved = await persistQuickChoices(updated, quickChoicesFromButtons(buttons));
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: [
+        `✅ Agency Selected: ${label}`,
+        "",
+        "Agency rates & attribution will apply to this registration.",
+        "Send a pilgrim's passport photo (or type their full name) right now, or choose an option below:",
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
+async function handleSwitchToDirect(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+): Promise<AgentTurnResult> {
+  const midDraft = hasStartedDraft(session);
+  const updated = await mergeCollectedData(session.id, {
+    agentId: undefined,
+    agentName: undefined,
+    agentCode: undefined,
+    awaitingAgentSelect: undefined,
+    agentSearchQuery: undefined,
+    agentPage: undefined,
+    quickChoices: undefined,
+    lastFeedback: undefined,
+    confirmed: false,
+  });
+
+  if (midDraft) {
+    const built = await buildReplyWithChoices(updated, actor);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: `✅ Switched to Direct Pilgrim mode (no Travel Agent).\n\n${built.reply?.text || "Continue below."}`,
+        buttons: built.reply?.buttons,
+        suppressButtonMenu: built.reply?.suppressButtonMenu,
+      },
+    };
+  }
+
+  const buttons = menuButtonsForRole(session.channel, actor, false);
+  const saved = await persistQuickChoices(updated, quickChoicesFromButtons(buttons));
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: "✅ Switched to Direct Pilgrim mode (no Travel Agent attached).\n\nSend a pilgrim's passport photo or type their full name to begin, or choose an option below:",
+      buttons,
+    },
+  };
+}
+
+async function renderAgentPicker(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  options: { page?: number; query?: string; notice?: string } = {},
+): Promise<AgentTurnResult> {
+  const result = await findActiveAgents({
+    query: options.query,
+    page: options.page ?? 0,
+    pageSize: AGENT_PAGE_SIZE,
+    excludeProfileId: actor.profileId,
+  });
+
+  if (result.total === 0) {
+    const updated = await mergeCollectedData(session.id, {
+      awaitingAgentSelect: undefined,
+      agentSearchQuery: undefined,
+      agentPage: undefined,
+    });
+    const buttons = menuButtonsForRole(session.channel, actor, false);
+    const saved = await persistQuickChoices(updated, quickChoicesFromButtons(buttons));
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: options.query
+          ? `No active Travel Agents matched "${options.query}". Send /for_agent to view all active agencies or choose below:`
+          : "There are no active Travel Agents available right now. You can continue in Direct Pilgrim mode.",
+        buttons,
+      },
+    };
+  }
+
+  const updated = await mergeCollectedData(session.id, {
+    awaitingAgentSelect: true,
+    agentPage: result.page,
+    agentSearchQuery: options.query || undefined,
+    awaitingBulkCount: undefined,
+    lastFeedback: undefined,
+  });
+
+  const listLines = result.agents.map(
+    (a, idx) => `${idx + 1}. ${agentLabel(agentDisplayName(a), a.agentCode)}`,
+  );
+  listLines.push("0. Switch to Direct Pilgrim");
+
+  const quickChoices: QuickChoice[] = result.agents.map((a, idx) => ({
+    key: String(idx + 1),
+    action: `select_agent:${a.id}`,
+  }));
+  quickChoices.push({ key: "0", action: "/direct" });
+
+  const navHints: string[] = [];
+  const navButtons: Array<{ id: string; label: string }> = [];
+  if (result.page > 0) {
+    navHints.push("Reply P for previous");
+    quickChoices.push({ key: "p", action: "agent_prev" });
+    navButtons.push({ id: "agent_prev", label: "⬅️ Previous" });
+  }
+  if (result.page + 1 < result.totalPages) {
+    navHints.push("Reply N for next");
+    quickChoices.push({ key: "n", action: "agent_next" });
+    navButtons.push({ id: "agent_next", label: "Next ➡️" });
+  }
+
+  const pageTag = result.totalPages > 1 ? ` (Page ${result.page + 1} of ${result.totalPages})` : "";
+  const lines = [
+    ...(options.notice ? [options.notice, ""] : []),
+    `Select a Travel Agent${pageTag} — reply with a number, or type an Agent Code / agency name to search:`,
+    "",
+    ...listLines,
+    ...(navHints.length ? ["", navHints.join(" · ")] : []),
+  ];
+
+  const buttons =
+    session.channel === "telegram"
+      ? [
+          ...result.agents.map((a) => ({
+            id: `select_agent:${a.id}`,
+            label: agentLabel(agentDisplayName(a), a.agentCode).slice(0, 36),
+          })),
+          ...navButtons,
+          { id: "/direct", label: "👤 Switch to Direct Pilgrim" },
+        ]
+      : undefined;
+
+  const saved = await persistQuickChoices(updated, quickChoices);
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: lines.join("\n"),
+      buttons,
+      suppressButtonMenu: true,
+    },
+  };
+}
+
+async function renderAgentShortlist(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  matches: ActiveAgentSummary[],
+  query: string,
+): Promise<AgentTurnResult> {
+  const updated = await mergeCollectedData(session.id, {
+    awaitingAgentSelect: true,
+    agentPage: 0,
+    agentSearchQuery: query,
+    awaitingBulkCount: undefined,
+    lastFeedback: undefined,
+  });
+
+  const listLines = matches.map(
+    (a, idx) => `${idx + 1}. ${agentLabel(agentDisplayName(a), a.agentCode)}`,
+  );
+  listLines.push("0. Switch to Direct Pilgrim");
+
+  const quickChoices: QuickChoice[] = matches.map((a, idx) => ({
+    key: String(idx + 1),
+    action: `select_agent:${a.id}`,
+  }));
+  quickChoices.push({ key: "0", action: "/direct" });
+
+  const buttons =
+    session.channel === "telegram"
+      ? [
+          ...matches.map((a) => ({
+            id: `select_agent:${a.id}`,
+            label: agentLabel(agentDisplayName(a), a.agentCode).slice(0, 36),
+          })),
+          { id: "/direct", label: "👤 Switch to Direct Pilgrim" },
+        ]
+      : undefined;
+
+  const saved = await persistQuickChoices(updated, quickChoices);
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: [
+        `Multiple Travel Agents matched "${query}". Pick one by number (or refine your search):`,
+        "",
+        ...listLines,
+      ].join("\n"),
+      buttons,
+      suppressButtonMenu: true,
+    },
+  };
+}
+
+async function renderAgentNoMatch(
+  session: AiRegistrationSession,
+  query: string,
+): Promise<AgentTurnResult> {
+  const updated = await mergeCollectedData(session.id, {
+    awaitingAgentSelect: true,
+    agentPage: 0,
+    agentSearchQuery: undefined,
+    awaitingBulkCount: undefined,
+    lastFeedback: undefined,
+  });
+  const quickChoices: QuickChoice[] = [{ key: "0", action: "/direct" }];
+  const saved = await persistQuickChoices(updated, quickChoices);
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: [
+        `No active Travel Agent matched "${query}".`,
+        "",
+        "Reply with an Agent Code (e.g. AGT-001) or agency name to search again, send /for_agent to browse all active agents, or reply 0 for Direct Pilgrim.",
+      ].join("\n"),
+      buttons:
+        session.channel === "telegram"
+          ? [
+              { id: "/for_agent", label: "📋 Browse All Agents" },
+              { id: "/direct", label: "👤 Switch to Direct Pilgrim" },
+            ]
+          : undefined,
+      suppressButtonMenu: true,
+    },
+  };
+}
+
+/* ── Section-1 Wallet & Payment Action Handlers ───────────────────────────── */
+
+async function handleStaffPaystackAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "staff" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only linked Staff members can generate Paystack payment links via this command." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /pay_link RDH-XXXX." },
+    };
+  }
+
+  const booking = await findBookingByIdOrRef(target);
+  if (!booking) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: `Booking "${target}" was not found. Double-check the reference and try again.` },
+    };
+  }
+  let canSendPayLink =
+    actor.profileRole === "admin" ||
+    actor.profileRole === "super_admin" ||
+    booking.registeredByStaffId === actor.profileId;
+  if (!canSendPayLink && actor.profileRole === "staff") {
+    const grant = await db.query.staffPermissionsTable.findFirst({
+      where: and(
+        eq(staffPermissionsTable.userId, actor.profileId),
+        inArray(staffPermissionsTable.permission, ["payments", "ai_registrations"]),
+      ),
+    });
+    canSendPayLink = Boolean(grant);
+  }
+  if (!canSendPayLink) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "You do not have permission to manage payment links for this booking." },
+    };
+  }
+
+  try {
+    // Initialize Paystack checkout FIRST so any active Agent Wallet Approval stays intact if Paystack is disabled/fails
+    const checkout = await runOutsideTransaction(() => createChannelPaystackPaymentLink(booking));
+
+    // Only AFTER Paystack succeeds: lock bookings FOR UPDATE FIRST, clear walletRequested, then revoke open wallet_approvals
+    await runOutsideTransaction(async () => {
+      await rootDb.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(bookingsTable)
+          .where(eq(bookingsTable.id, booking.id))
+          .for("update");
+        if (!locked) return;
+        const freshCustomData =
+          locked.customData && typeof locked.customData === "object" && !Array.isArray(locked.customData)
+            ? (locked.customData as Record<string, unknown>)
+            : {};
+        if (freshCustomData.walletRequested === true) {
+          await tx
+            .update(bookingsTable)
+            .set({
+              customData: { ...freshCustomData, walletRequested: false },
+              updatedAt: new Date(),
+            })
+            .where(eq(bookingsTable.id, locked.id));
+        }
+        await tx
+          .update(walletApprovalsTable)
+          .set({ revokedAt: sql`clock_timestamp()` })
+          .where(
+            and(
+              eq(walletApprovalsTable.bookingId, locked.id),
+              isNull(walletApprovalsTable.spentAt),
+              isNull(walletApprovalsTable.revokedAt),
+            ),
+          );
+      });
+    });
+
+    const [pkgRow, bookingSession] = await Promise.all([
+      booking.packageId
+        ? rootDb.query.packagesTable.findFirst({
+            where: eq(packagesTable.id, booking.packageId),
+            columns: { name: true },
+          })
+        : Promise.resolve(null),
+      booking.aiSessionId
+        ? rootDb.query.aiRegistrationSessionsTable.findFirst({
+            where: eq(aiRegistrationSessionsTable.id, booking.aiSessionId),
+            columns: { id: true, channel: true, channelUserId: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const packageName = pkgRow?.name ?? null;
+    // Only enqueue to a DIFFERENT already-committed bookingSession chat (staff already receives the inline reply below)
+    const isDifferentCommittedSession = Boolean(
+      bookingSession &&
+        (bookingSession.channel !== session.channel ||
+          bookingSession.channelUserId !== session.channelUserId),
+    );
+    if (isDifferentCommittedSession && bookingSession) {
+      try {
+        await enqueueChannelPaymentLink(
+          {
+            id: bookingSession.id,
+            channel: bookingSession.channel,
+            channelUserId: bookingSession.channelUserId,
+          },
+          { id: booking.id, reference: booking.reference, fullName: booking.fullName },
+          checkout,
+          {
+            dedupeKey: `paystack_link:${booking.id}:${checkout.reference}:${randomUUID().slice(0, 8)}`,
+            packageName,
+          },
+          rootDb,
+        );
+      } catch (err) {
+        logger.warn({ err, bookingId: booking.id }, "Failed to enqueue Paystack channel payment link");
+      }
+    }
+
+    await recordAudit(session.id, undefined, "payment_link_sent", `staff:${actor.profileId}`, {
+      bookingId: booking.id,
+      reference: checkout.reference,
+      amountNgn: checkout.amountNgn,
+    }).catch(() => {});
+
+    const refLabel = booking.reference || booking.id.slice(0, 8);
+    const formattedAmt = formatNaira(checkout.amountNgn);
+    const isMidDraft = hasStartedDraft(session);
+    const buttons: Array<{ id: string; label: string; url?: string }> | undefined =
+      session.channel === "telegram"
+        ? [
+            { id: "paystack_checkout", label: `💳 Pay ${formattedAmt} (Full Payment)`, url: checkout.checkoutUrl },
+            ...(!isMidDraft ? [{ id: "/new", label: "➕ Register Another" }] : []),
+          ]
+        : !isMidDraft
+          ? [{ id: "/new", label: "Register Another" }]
+          : undefined;
+
+    const updatedSession = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+
+    return {
+      session: updatedSession,
+      deduped: false,
+      reply: {
+        text: [
+          "💳 Paystack Payment Link Ready!",
+          `• Booking Ref: ${refLabel}`,
+          `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
+          ...(packageName ? [`• Package: ${packageName}`] : []),
+          `• Full Amount: ${formattedAmt}`,
+          "",
+          checkout.checkoutUrl,
+        ].join("\n"),
+        buttons,
+      },
+    };
+  } catch (err) {
+    if (err instanceof ChannelPaystackError) {
+      return {
+        session,
+        deduped: false,
+        reply: { text: `⚠️ ${err.message}` },
+      };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Staff Paystack link generation failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not generate a Paystack link right now. Please try again shortly." },
+    };
+  }
+}
+
+async function handleStaffRequestWalletAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "staff" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only linked Staff members can request Agent Wallet approval." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /request_wallet RDH-XXXX." },
+    };
+  }
+
+  const booking = await findBookingByIdOrRef(target);
+  if (!actor.canChargeApprovedWallet) {
+    const isMidDraft = hasStartedDraft(session);
+    const buttons =
+      booking && !isMidDraft
+        ? [{ id: `pay_paystack:${booking.id}`, label: "Send Paystack Link" }]
+        : undefined;
+    const saved = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: "You need both Register Pilgrim and Payments permissions to request Agent Wallet approval. Tap 1 for a Paystack link instead.",
+        buttons,
+      },
+    };
+  }
+
+  if (!booking) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: `Booking "${target}" was not found. Double-check the reference and try again.` },
+    };
+  }
+
+  try {
+    const result = await runOutsideTransaction(() =>
+      requestBookingWalletApproval({
+        bookingId: booking.id,
+        staffProfileId: actor.profileId!,
+        staffRole: actor.profileRole || "staff",
+      }),
+    );
+
+    const agentRow = booking.agentId
+      ? await rootDb.query.agentsTable.findFirst({
+          where: eq(agentsTable.id, booking.agentId),
+          columns: { businessName: true, companyName: true, agentCode: true },
+        })
+      : null;
+
+    const agentName = agentRow ? agentDisplayName(agentRow) : "Travel Agent";
+    const refLabel = result.booking.reference || booking.id.slice(0, 8);
+    const amountNgn = Math.max(0, Number(result.booking.totalPrice || 0) - Number(result.booking.amountPaid || 0));
+    const channels = result.notifiedChannels || [];
+    const deliveryLine = channels.length
+      ? `Notified in ${channels.map((c) => (c === "whatsapp" ? "WhatsApp" : c === "telegram" ? "Telegram" : c)).join(" & ")} + Agent Portal.`
+      : "Waiting in Agent Portal → Wallet.";
+
+    const isMidDraft = hasStartedDraft(session);
+    const buttons = !isMidDraft
+      ? [
+          { id: `pay_paystack:${booking.id}`, label: session.channel === "whatsapp" ? "Switch to Paystack Link" : "💳 Switch to Paystack Link" },
+          { id: "/approvals", label: session.channel === "whatsapp" ? "Wallet Approvals" : "🏦 Wallet Approvals" },
+          { id: "/new", label: session.channel === "whatsapp" ? "Register Another" : "➕ Register Another" },
+        ]
+      : undefined;
+    const saved = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: [
+          `🏦 Agent Wallet Approval Requested for ${agentName} (${refLabel} · ${formatNaira(amountNgn)}).`,
+          deliveryLine,
+          "We'll alert you right here the moment they approve!",
+        ].join("\n"),
+        buttons,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      const isMidDraft = hasStartedDraft(session);
+      const buttons = !isMidDraft
+        ? [{ id: `pay_paystack:${booking.id}`, label: "Send Paystack Link Instead" }]
+        : undefined;
+      const saved = !isMidDraft
+        ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+        : session;
+      return {
+        session: saved,
+        deduped: false,
+        reply: { text: `⚠️ ${err.message}`, buttons },
+      };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Staff request wallet approval failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not send the Agent Wallet approval request right now. Please try again." },
+    };
+  }
+}
+
+async function renderAgentWalletReviewPrompt(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  booking: typeof bookingsTable.$inferSelect,
+  warningHeader?: string,
+): Promise<AgentTurnResult> {
+  const balanceNgn = Math.max(0, Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100);
+  if (!requestedWallet(booking) || balanceNgn <= 0) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "There is no active Agent Wallet approval request for this booking." },
+    };
+  }
+
+  const liveSnapshot = approvalSnapshot(booking);
+  const [pkgRow, staffRow, walletRow] = await Promise.all([
+    booking.packageId
+      ? rootDb.query.packagesTable.findFirst({
+          where: eq(packagesTable.id, booking.packageId),
+          columns: { name: true },
+        })
+      : Promise.resolve(null),
+    booking.registeredByStaffId
+      ? rootDb.query.profilesTable.findFirst({
+          where: eq(profilesTable.id, booking.registeredByStaffId),
+          columns: { fullName: true },
+        })
+      : Promise.resolve(null),
+    booking.agentId
+      ? rootDb.query.agentWalletsTable.findFirst({
+          where: eq(agentWalletsTable.agentId, booking.agentId),
+          columns: { balance: true },
+        })
+      : Promise.resolve(null),
+  ]);
+
+  await recordAudit(session.id, undefined, "wallet_approval_requested", `agent:${actor.profileId}`, {
+    bookingId: booking.id,
+    snapshot: liveSnapshot,
+    staffId: booking.registeredByStaffId,
+    agentId: booking.agentId,
+    amount: balanceNgn,
+    channel: session.channel,
+    channelUserId: session.channelUserId,
+  });
+
+  const snap16 = liveSnapshot.slice(0, 16);
+  const refLabel = booking.reference || booking.id.slice(0, 8);
+  const walletBal = walletRow ? Number(walletRow.balance || 0) : 0;
+  const lowBalNote =
+    walletBal < balanceNgn
+      ? `⚠️ Note: Your current wallet balance (${formatNaira(walletBal)}) is below ${formatNaira(balanceNgn)}. Please fund your wallet before staff charges.`
+      : "";
+
+  const isMidDraft = hasStartedDraft(session);
+  const buttons =
+    session.channel === "telegram"
+      ? [
+          { id: `wa_app:${booking.id}:${snap16}`, label: `✅ Approve ${formatNaira(balanceNgn)} (1 hr)` },
+          { id: `wa_dec:${booking.id}`, label: "❌ Decline" },
+        ]
+      : !isMidDraft
+        ? [
+            { id: `wa_app:${booking.id}:${snap16}`, label: `Approve ${formatNaira(balanceNgn)} (1 hr)` },
+            { id: `wa_dec:${booking.id}`, label: "Decline" },
+          ]
+        : undefined;
+
+  const saved = !isMidDraft
+    ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+    : session;
+
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: [
+        ...(warningHeader ? [warningHeader, ""] : []),
+        "🏦 Review Agent Wallet Debit Request",
+        `• Booking Ref: ${refLabel}`,
+        `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
+        ...(booking.passportNumber ? [`• Passport No.: ${booking.passportNumber}`] : []),
+        ...(pkgRow?.name ? [`• Package: ${pkgRow.name}`] : []),
+        ...(staffRow?.fullName ? [`• Registered by Staff: ${staffRow.fullName}`] : []),
+        `• Full Amount to Debit: ${formatNaira(balanceNgn)}`,
+        `• Current Wallet Balance: ${formatNaira(walletBal)}`,
+        ...(lowBalNote ? ["", lowBalNote] : []),
+        "",
+        session.channel === "telegram"
+          ? "Tap below to approve for 1 hour or decline."
+          : `Reply /approve_wallet ${refLabel} to confirm approval for 1 hour, or /decline_wallet ${refLabel} to decline.`,
+      ].join("\n"),
+      buttons,
+    },
+  };
+}
+
+async function handleAgentApproveWalletAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+  durationToken?: string,
+  expectedSnapPrefix?: string,
+  isButtonCallback = false,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "agent" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only a linked Travel Agent account can approve wallet debit requests." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please include the booking reference, e.g. /approve_wallet RDH-XXXX (or send /approvals to list pending requests)." },
+    };
+  }
+
+  const durationMap: Record<string, { minutes: number; label: string }> = {
+    "15m": { minutes: 15, label: "15 min" },
+    "1h": { minutes: 60, label: "1 hr" },
+    "6h": { minutes: 360, label: "6 hrs" },
+    "24h": { minutes: 1440, label: "24 hrs" },
+  };
+  const { minutes, label: durationLabel } = durationMap[(durationToken || "1h").toLowerCase()] ?? {
+    minutes: 60,
+    label: "1 hr",
+  };
+
+  const booking = await findBookingByIdOrRef(target);
+  if (!booking) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: `Booking "${target}" was not found. Send /approvals to see your pending wallet requests.` },
+    };
+  }
+  if (!actor.agentId || booking.agentId !== actor.agentId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "That booking is not linked to your Travel Agency." },
+    };
+  }
+
+  // Look up the exact 64-char snapshot previously delivered to THIS chat (TOCTOU protection)
+  const [auditRow] = await db
+    .select()
+    .from(aiRegistrationAuditTable)
+    .where(
+      and(
+        eq(aiRegistrationAuditTable.event, "wallet_approval_requested"),
+        sql`${aiRegistrationAuditTable.metadata}->>'bookingId' = ${booking.id}`,
+        sql`${aiRegistrationAuditTable.metadata}->>'snapshot' IS NOT NULL`,
+        sql`${aiRegistrationAuditTable.metadata}->>'channel' = ${session.channel}`,
+        sql`${aiRegistrationAuditTable.metadata}->>'channelUserId' = ${session.channelUserId}`,
+      ),
+    )
+    .orderBy(desc(aiRegistrationAuditTable.createdAt))
+    .limit(1);
+
+  const rawSnap = (auditRow?.metadata as Record<string, unknown> | null)?.snapshot;
+  const capturedSnapshot =
+    typeof rawSnap === "string" && /^[0-9a-f]{64}$/i.test(rawSnap) ? rawSnap : null;
+
+  if (!capturedSnapshot) {
+    return renderAgentWalletReviewPrompt(session, actor, booking);
+  }
+
+  // For callback buttons (`wa_app:<bookingId>:<snap16>`), require exact 16-hex snapshot prefix match
+  if (isButtonCallback) {
+    const cleanPrefix = expectedSnapPrefix?.trim().toLowerCase() ?? "";
+    if (!cleanPrefix || !capturedSnapshot.toLowerCase().startsWith(cleanPrefix)) {
+      return renderAgentWalletReviewPrompt(
+        session,
+        actor,
+        booking,
+        cleanPrefix
+          ? "⚠️ This approval button is outdated because booking details changed. Please review the latest details below:"
+          : undefined,
+      );
+    }
+  }
+
+  try {
+    const approved = await runOutsideTransaction(() =>
+      approveWalletBooking({
+        bookingId: booking.id,
+        actorProfileId: actor.profileId!,
+        snapshot: capturedSnapshot,
+        minutes,
+      }),
+    );
+    const refLabel = approved.booking.reference || booking.id.slice(0, 8);
+    const pilgrimLabel = approved.booking.fullName || booking.fullName || "Pilgrim";
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `✅ Approved ${formatNaira(approved.amount)} for ${pilgrimLabel} (${refLabel}) · Valid for ${durationLabel} · Send /revoke_wallet ${refLabel} anytime before staff charges.`,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      if (/changed/i.test(err.message)) {
+        const fresh = await findBookingByIdOrRef(booking.id);
+        if (fresh && requestedWallet(fresh) && Number(fresh.totalPrice) > Number(fresh.amountPaid)) {
+          return renderAgentWalletReviewPrompt(
+            session,
+            actor,
+            fresh,
+            "⚠️ Booking details changed since the request was sent. Please review the latest details before approving:",
+          );
+        }
+      }
+      return {
+        session,
+        deduped: false,
+        reply: { text: `⚠️ ${err.message}` },
+      };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Agent wallet approval failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not complete the wallet approval right now. Please try again." },
+    };
+  }
+}
+
+async function handleAgentDeclineWalletAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "agent" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only a linked Travel Agent account can decline wallet debit requests." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /decline_wallet RDH-XXXX." },
+    };
+  }
+  const booking = await findBookingByIdOrRef(target);
+  if (!booking || !actor.agentId || booking.agentId !== actor.agentId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "That booking was not found on your Travel Agency account." },
+    };
+  }
+  try {
+    await runOutsideTransaction(() =>
+      declineWalletBooking({
+        bookingId: booking.id,
+        actorProfileId: actor.profileId!,
+      }),
+    );
+    const refLabel = booking.reference || booking.id.slice(0, 8);
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `❌ Declined wallet approval for ${booking.fullName || "Pilgrim"} (${refLabel}). Staff has been notified and can send a Paystack link instead.`,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      return { session, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Agent decline wallet approval failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not decline that wallet request right now. Please try again." },
+    };
+  }
+}
+
+async function handleAgentRevokeWalletAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  bookingRefOrId?: string,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "agent" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only a linked Travel Agent account can revoke wallet approvals." },
+    };
+  }
+  const target = bookingRefOrId?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /revoke_wallet RDH-XXXX." },
+    };
+  }
+  const booking = await findBookingByIdOrRef(target);
+  if (!booking || !actor.agentId || booking.agentId !== actor.agentId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "That booking was not found on your Travel Agency account." },
+    };
+  }
+  try {
+    await runOutsideTransaction(() =>
+      revokeWalletBooking({
+        bookingId: booking.id,
+        actorProfileId: actor.profileId!,
+      }),
+    );
+    const refLabel = booking.reference || booking.id.slice(0, 8);
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: `↩️ Wallet approval revoked for ${booking.fullName || "Pilgrim"} (${refLabel}). Staff can no longer charge your wallet for this booking.`,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      return { session, deduped: false, reply: { text: `⚠️ ${err.message}` } };
+    }
+    logger.warn({ err, bookingId: booking.id }, "Agent revoke wallet approval failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not revoke that wallet approval right now. Please try again." },
+    };
+  }
+}
+
+async function handleStaffChargeWalletAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  approvalIdOrRef?: string,
+  isApprovalId = false,
+): Promise<AgentTurnResult> {
+  if (actor.actorRole !== "staff" || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Only linked Staff members can charge approved Agent wallets." },
+    };
+  }
+  if (!actor.canChargeApprovedWallet) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "You need both Register Pilgrim and Payments permissions to charge an approved Agent Wallet." },
+    };
+  }
+  const target = approvalIdOrRef?.trim();
+  if (!target) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Please specify a booking reference, e.g. /pay_wallet RDH-XXXX (or send /approvals to view ready bookings)." },
+    };
+  }
+
+  let bookingId: string | undefined;
+  let approvalId: string | undefined;
+
+  if (isApprovalId) {
+    const [row] = await rootDb
+      .select({ id: walletApprovalsTable.id, bookingId: walletApprovalsTable.bookingId })
+      .from(walletApprovalsTable)
+      .where(eq(walletApprovalsTable.id, target))
+      .limit(1);
+    if (!row) {
+      return {
+        session,
+        deduped: false,
+        reply: { text: "⚠️ That wallet approval was not found or has expired. Send /approvals to check active approvals." },
+      };
+    }
+    bookingId = row.bookingId;
+    approvalId = row.id;
+  } else {
+    const items = await runOutsideTransaction(() =>
+      listWalletApprovalsForActor({ id: actor.profileId!, role: actor.profileRole || "staff" }),
+    );
+    const matched = items.find(
+      (item) =>
+        item.approvalId &&
+        ((item.reference && item.reference.toUpperCase() === target.toUpperCase()) ||
+          item.bookingId === target),
+    );
+    if (!matched || !matched.approvalId) {
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: `⚠️ No active Agent wallet approval found for ${target}. Ask the agent to approve first, or send /approvals to view ready bookings.`,
+        },
+      };
+    }
+    bookingId = matched.bookingId;
+    approvalId = matched.approvalId;
+  }
+
+  try {
+    const charged = await runOutsideTransaction(() =>
+      chargeApprovedWalletBooking({
+        bookingId: bookingId!,
+        staffProfileId: actor.profileId!,
+        staffRole: actor.profileRole || "staff",
+        approvalId: approvalId!,
+      }),
+    );
+
+    const amountPaid = Number(charged.payment.amount || 0);
+    const refLabel = charged.booking.reference || bookingId!.slice(0, 8);
+    const statusWord = charged.booking.status === "confirmed" ? "CONFIRMED" : String(charged.booking.status || "CONFIRMED").toUpperCase();
+
+    const isMidDraft = hasStartedDraft(session);
+    const buttons = !isMidDraft ? menuButtonsForRole(session.channel, actor, false) : undefined;
+    const saved = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: [
+          `✅ Wallet Charged! ${formatNaira(amountPaid)} deducted from ${charged.agentName}'s wallet. Booking ${refLabel} is now ${statusWord}. ${charged.replayed ? "(Already processed — no duplicate debit.)" : "Receipts sent!"}`,
+          ...(charged.booking.fullName ? [`• Pilgrim: ${charged.booking.fullName}`] : []),
+        ].join("\n"),
+        buttons,
+      },
+    };
+  } catch (err) {
+    if (err instanceof WalletApprovalError) {
+      return {
+        session,
+        deduped: false,
+        reply: { text: `⚠️ ${err.message}` },
+      };
+    }
+    logger.warn({ err, bookingId, approvalId }, "Staff charge approved wallet failed");
+    return {
+      session,
+      deduped: false,
+      reply: { text: "⚠️ Could not charge the Agent wallet right now. Please try again." },
+    };
+  }
+}
+
+async function handleListWalletApprovalsAction(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+): Promise<AgentTurnResult> {
+  if (!actor.isLinked || !actor.profileId) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Wallet approvals are available for linked Travel Agents and authorized Staff accounts." },
+    };
+  }
+  if (actor.actorRole === "staff" && !actor.canChargeApprovedWallet) {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "You need both Register Pilgrim and Payments permissions to manage Agent Wallet approvals." },
+    };
+  }
+  if (actor.actorRole !== "agent" && actor.actorRole !== "staff") {
+    return {
+      session,
+      deduped: false,
+      reply: { text: "Wallet approvals are available for linked Travel Agents and authorized Staff accounts." },
+    };
+  }
+
+  const items = await runOutsideTransaction(() =>
+    listWalletApprovalsForActor({ id: actor.profileId!, role: actor.profileRole! }),
+  );
+  const isMidDraft = hasStartedDraft(session);
+
+  if (actor.actorRole === "agent") {
+    if (!items.length) {
+      const buttons = !isMidDraft ? menuButtonsForRole(session.channel, actor, false) : undefined;
+      const saved = !isMidDraft
+        ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+        : session;
+      return {
+        session: saved,
+        deduped: false,
+        reply: {
+          text: "You have no pending or active Agent Wallet approval requests right now.",
+          buttons,
+        },
+      };
+    }
+
+    const shown = items.slice(0, 10);
+    const lines = [
+      "🏦 Your Agent Wallet Approval Requests:",
+      "",
+      ...shown.map((item, idx) => {
+        const ref = item.reference || item.bookingId.slice(0, 8);
+        const statusLine = item.approvalId
+          ? `✅ Approved (expires ${formatExpiryTime(item.expiresAt)}) — /revoke_wallet ${ref}`
+          : `⏳ Pending — /approve_wallet ${ref} · /decline_wallet ${ref}`;
+        return `${idx + 1}. ${item.name || "Pilgrim"} (${ref}) · ${item.packageName} · ${formatNaira(item.amount)} · Staff: ${item.staff}\n   ${statusLine}`;
+      }),
+    ];
+
+    const pendingItems = shown.filter((i) => !i.approvalId).slice(0, 3);
+    const buttons =
+      session.channel === "telegram" && pendingItems.length
+        ? pendingItems.map((item) => ({
+            id: `wa_app:${item.bookingId}:${item.snapshot.slice(0, 16)}`,
+            label: `✅ Approve ${item.reference || item.bookingId.slice(0, 8)} (${formatNaira(item.amount)})`,
+          }))
+        : undefined;
+
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: lines.join("\n"),
+        buttons,
+      },
+    };
+  }
+
+  // Staff view: Agent-approved bookings ready to charge
+  const ready = items.filter((i) => Boolean(i.approvalId));
+  if (!ready.length) {
+    const buttons = !isMidDraft ? menuButtonsForRole(session.channel, actor, false) : undefined;
+    const saved = !isMidDraft
+      ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
+      : session;
+    return {
+      session: saved,
+      deduped: false,
+      reply: {
+        text: "No Agent-approved wallet bookings are ready to charge right now.",
+        buttons,
+      },
+    };
+  }
+
+  const shown = ready.slice(0, 5);
+  const lines = [
+    "🏦 Agent-Approved Wallet Bookings Ready to Charge:",
+    "",
+    ...shown.map((item, idx) => {
+      const ref = item.reference || item.bookingId.slice(0, 8);
+      return `${idx + 1}. ${item.name || "Pilgrim"} (${ref}) · ${item.business} · ${item.packageName} · ${formatNaira(item.amount)} — /pay_wallet ${ref}`;
+    }),
+    "",
+    session.channel === "telegram"
+      ? "Tap a booking below to charge the Agent's wallet now."
+      : !isMidDraft
+        ? "Reply with a number (e.g. 1) or send /pay_wallet <REF> to charge now."
+        : "Send /pay_wallet <REF> to charge now.",
+  ];
+
+  const tgButtons =
+    session.channel === "telegram"
+      ? shown.map((item) => ({
+          id: `pay_wal:${item.approvalId}`,
+          label: `💳 Charge ${item.reference || item.bookingId.slice(0, 8)} (${formatNaira(item.amount)})`,
+        }))
+      : undefined;
+
+  const waChoices: QuickChoice[] | undefined =
+    session.channel === "whatsapp" && !isMidDraft
+      ? shown.map((item, idx) => ({
+          key: String(idx + 1),
+          action: `pay_wal:${item.approvalId}`,
+        }))
+      : undefined;
+
+  const saved = !isMidDraft ? await persistQuickChoices(session, waChoices) : session;
+  return {
+    session: saved,
+    deduped: false,
+    reply: {
+      text: lines.join("\n"),
+      buttons: tgButtons,
+      suppressButtonMenu: session.channel === "whatsapp" ? true : undefined,
+    },
+  };
 }
 
 /* ── Verified Staff Instant Direct Booking ────────────────────────────────── */
@@ -1262,6 +2936,7 @@ async function handleStaffInstantBook(
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        ...bulkCarryoverAgentPatch(sData),
         bulkId: sData.bulkId,
         bulkSize: sData.bulkSize,
         bulkIndex: sData.bulkIndex + 1,
@@ -1332,12 +3007,46 @@ async function handleStaffInstantBook(
     return fallbackToReview("a confirmed duplicate was detected and requires manual override");
   }
 
+  const selectedAgentId =
+    typeof data.agentId === "string" && data.agentId.trim() ? data.agentId.trim() : undefined;
+  let resolvedAgentLabel: string | undefined;
+  if (selectedAgentId) {
+    const [agentRow] = await db
+      .select({
+        id: agentsTable.id,
+        userId: agentsTable.userId,
+        businessName: agentsTable.businessName,
+        companyName: agentsTable.companyName,
+        agentCode: agentsTable.agentCode,
+        status: agentsTable.status,
+        ownerAccountStatus: profilesTable.accountStatus,
+        ownerRole: profilesTable.role,
+      })
+      .from(agentsTable)
+      .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+      .where(eq(agentsTable.id, selectedAgentId))
+      .limit(1);
+    if (
+      !agentRow ||
+      agentRow.status !== "active" ||
+      agentRow.ownerAccountStatus !== "active" ||
+      agentRow.ownerRole !== "agent"
+    ) {
+      return fallbackToReview("the selected travel agency is no longer active");
+    }
+    if (agentRow.userId === actor.profileId) {
+      return fallbackToReview("staff cannot book on behalf of their own agency account");
+    }
+    resolvedAgentLabel = agentLabel(agentDisplayName(agentRow), agentRow.agentCode);
+  }
+
   const submissionId = randomUUID();
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId!,
+      agentId: selectedAgentId,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       registeredByStaffId: actor.profileId,
       reviewedById: actor.profileId,
@@ -1399,7 +3108,12 @@ async function handleStaffInstantBook(
     submissionId,
     event: "instant_booking_created",
     actor: `staff:${actor.profileId}`,
-    metadata: { bookingId: booking.id, reference: booking.reference, duplicateStatus: duplicate.status },
+    metadata: {
+      bookingId: booking.id,
+      reference: booking.reference,
+      duplicateStatus: duplicate.status,
+      ...(selectedAgentId ? { agentId: selectedAgentId } : {}),
+    },
   });
   await db.insert(userActivityTable).values({
     id: randomUUID(),
@@ -1408,9 +3122,6 @@ async function handleStaffInstantBook(
     bookingId: booking.id,
   });
 
-  // Trigger Paystack link generation safely AFTER the registrationTransaction commits
-  schedulePostCommitPaystackLink(booking, approvedSession);
-
   const pkg = (await availablePackages()).find((p) => p.id === fields.packageId);
   const dupNote =
     duplicate.status === "possible_duplicate"
@@ -1418,10 +3129,78 @@ async function handleStaffInstantBook(
       : "";
 
   const bulkData = data as Record<string, any>;
+
+  // Direct Pilgrim: auto-send Paystack checkout link post-commit (100% backward compatible!)
+  if (!selectedAgentId) {
+    schedulePostCommitPaystackLink(booking, approvedSession, pkg?.name ?? null);
+
+    if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
+      const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
+      const nextSession = await mergeCollectedData(next.id, {
+        ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        bulkId: bulkData.bulkId,
+        bulkSize: bulkData.bulkSize,
+        bulkIndex: bulkData.bulkIndex + 1,
+        phone: bulkData.phone,
+        packageId: bulkData.packageId,
+      });
+      return {
+        session: nextSession,
+        deduped: false,
+        reply: {
+          text: [
+            `⚡ Pilgrim ${bulkData.bulkIndex} Booked!`,
+            `• Pilgrim: ${booking.fullName || fields.fullName}`,
+            `• Booking Ref: ${booking.reference}`,
+            ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
+            dupNote,
+            "",
+            `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
+          ]
+            .filter((l) => l !== undefined)
+            .join("\n"),
+        },
+      };
+    }
+
+    const buttons = menuButtonsForRole(msg.channel, actor, false);
+    const approvedWithMenu = await persistQuickChoices(approvedSession, quickChoicesFromButtons(buttons));
+    return {
+      session: approvedWithMenu,
+      deduped: false,
+      reply: {
+        text: [
+          "⚡ Booking Created Immediately!",
+          `• Pilgrim: ${booking.fullName || fields.fullName}`,
+          `• Booking Ref: ${booking.reference}`,
+          ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
+          ...(dupNote ? [dupNote] : []),
+          "",
+          "If online payment is enabled, a Paystack checkout link will follow right here.",
+        ].join("\n"),
+        buttons,
+      },
+    };
+  }
+
+  // Staff-for-Agent: Do NOT auto-init Paystack (prevents 409 collision with Agent Wallet Approval)
+  const netAmountNgn = Math.max(
+    0,
+    Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
+  );
+  const formattedNet = formatNaira(netAmountNgn);
+  const agencyDisplay =
+    resolvedAgentLabel ||
+    agentLabel(
+      typeof data.agentName === "string" && data.agentName ? data.agentName : selectedAgentId,
+      typeof data.agentCode === "string" ? data.agentCode : undefined,
+    );
+
   if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
     const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
     const nextSession = await mergeCollectedData(next.id, {
       ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+      ...bulkCarryoverAgentPatch(bulkData),
       bulkId: bulkData.bulkId,
       bulkSize: bulkData.bulkSize,
       bulkIndex: bulkData.bulkIndex + 1,
@@ -1436,33 +3215,91 @@ async function handleStaffInstantBook(
           `⚡ Pilgrim ${bulkData.bulkIndex} Booked!`,
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
-          ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
-          dupNote,
+          `• Agency: ${agencyDisplay}`,
+          ...(pkg ? [`• Package: ${pkg.name}`] : []),
+          `• Net Amount Due: ${formattedNet}`,
+          ...(dupNote ? [dupNote] : []),
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
-        ]
-          .filter((l) => l !== undefined)
-          .join("\n"),
+        ].join("\n"),
       },
     };
   }
 
-  const buttons = menuButtonsForRole(msg.channel, actor, false);
-  const approvedWithMenu = await persistQuickChoices(approvedSession, quickChoicesFromButtons(buttons));
+  // Single pilgrim or final pilgrim N of N in a Staff-for-Agent bulk batch
+  let batchSummaryLines: string[] = [];
+  if (typeof bulkData.bulkId === "string" && bulkData.bulkId) {
+    const batchBookings = await db
+      .select({
+        reference: bookingsTable.reference,
+        fullName: bookingsTable.fullName,
+        totalPrice: bookingsTable.totalPrice,
+        amountPaid: bookingsTable.amountPaid,
+      })
+      .from(bookingsTable)
+      .where(eq(bookingsTable.batchId, bulkData.bulkId))
+      .orderBy(asc(bookingsTable.createdAt));
+
+    if (batchBookings.length > 1) {
+      batchSummaryLines = [
+        "",
+        `All ${batchBookings.length} Booked Pilgrims in Group:`,
+        ...batchBookings.map((b, idx) => {
+          const bal = Math.max(0, Number(b.totalPrice || 0) - Number(b.amountPaid || 0));
+          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatNaira(bal)})`;
+        }),
+        actor.canChargeApprovedWallet
+          ? "Pay any ref anytime with /pay_link <REF> or /request_wallet <REF>."
+          : "Send a Paystack link for any ref anytime with /pay_link <REF>.",
+      ];
+    }
+  }
+
+  const paymentButtons: Array<{ id: string; label: string }> = [
+    {
+      id: `pay_paystack:${booking.id}`,
+      label:
+        session.channel === "whatsapp"
+          ? `Send Paystack Link (Full ${formattedNet})`
+          : `💳 Send Paystack Link (Full ${formattedNet})`,
+    },
+  ];
+  if (actor.canChargeApprovedWallet) {
+    paymentButtons.push({
+      id: `req_wallet:${booking.id}`,
+      label:
+        session.channel === "whatsapp"
+          ? `Request Agent Wallet Approval (${formattedNet})`
+          : `🏦 Request Agent Wallet Approval (${formattedNet})`,
+    });
+  }
+  paymentButtons.push({
+    id: "/new",
+    label: session.channel === "whatsapp" ? "Register Another" : "➕ Register Another",
+  });
+
+  const approvedWithPaymentChoices = await persistQuickChoices(
+    approvedSession,
+    quickChoicesFromButtons(paymentButtons),
+  );
+
   return {
-    session: approvedWithMenu,
+    session: approvedWithPaymentChoices,
     deduped: false,
     reply: {
       text: [
-        "⚡ Booking Created Immediately!",
-        `• Pilgrim: ${booking.fullName || fields.fullName}`,
+        "⚡ Agency Booking Created!",
         `• Booking Ref: ${booking.reference}`,
-        ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
+        `• Pilgrim: ${booking.fullName || fields.fullName}`,
+        ...(pkg ? [`• Package: ${pkg.name}`] : []),
+        `• Agency: ${agencyDisplay}`,
+        `• Net Amount Due: ${formattedNet}`,
         ...(dupNote ? [dupNote] : []),
+        ...batchSummaryLines,
         "",
-        "If online payment is enabled, a Paystack checkout link will follow right here.",
+        "How would you like to collect payment?",
       ].join("\n"),
-      buttons,
+      buttons: paymentButtons,
     },
   };
 }
@@ -1479,7 +3316,9 @@ async function buildReplyWithChoices(
     const isAgent = data.actorRole === "agent" || actor.actorRole === "agent";
     const agencyNote = isAgent
       ? ` — linked to ${data.agentName || actor.agentName || "your agency"} for commission attribution`
-      : "";
+      : actor.actorRole === "staff" && data.agentId
+        ? ` — attributed to ${agentLabel(String(data.agentName || "Agency"), typeof data.agentCode === "string" ? data.agentCode : undefined)}`
+        : "";
     const buttons = menuButtonsForRole(session.channel, actor, true);
     const reply: OutboundReply = {
       text: data.bulkId
@@ -1499,9 +3338,12 @@ async function buildReplyWithChoices(
     case "awaiting_name": {
       if (showWelcomeGuide && !data.bulkId) {
         const buttons = menuButtonsForRole(session.channel, actor, true);
-        const cmdHint = actor.isLinked
-          ? "Commands: /new · /bulk · /my · /whoami · /status · /help · /unlink"
-          : "Commands: /new · /bulk · /ask · /my · /status · /help";
+        const cmdHint =
+          actor.actorRole === "staff"
+            ? "Commands: /new · /for_agent · /bulk · /approvals · /my · /whoami · /help · /unlink"
+            : actor.isLinked
+              ? "Commands: /new · /bulk · /approvals · /my · /whoami · /status · /help · /unlink"
+              : "Commands: /new · /bulk · /ask · /my · /status · /help";
         const reply: OutboundReply = {
           text: [
             roleGreetingTitle(actor),
@@ -1556,8 +3398,30 @@ async function buildReplyWithChoices(
       const requestedPage = Number.isInteger(Number(data.packagePage)) ? Number(data.packagePage) : 0;
       const page = Math.max(0, Math.min(totalPages - 1, requestedPage));
       const options = allPkgs.slice(page * PACKAGE_PAGE_SIZE, (page + 1) * PACKAGE_PAGE_SIZE);
+      const effectiveAgentId = effectiveAgentIdFor(data, actor);
 
-      const listLines = options.map((p, idx) => `${idx + 1}. ${p.name} — ${formatNaira(p.price)}`);
+      const quotedOptions = await Promise.all(
+        options.map(async (p) => {
+          const basePrice = Number(p.price || 0);
+          if (effectiveAgentId && Number.isFinite(basePrice) && basePrice > 0) {
+            const quote = await quoteAgentPackagePrice(effectiveAgentId, p.id, basePrice).catch(() => null);
+            if (quote && quote.netPrice < quote.basePrice) {
+              return {
+                pkg: p,
+                displayPrice: `${formatNaira(quote.netPrice)} (Agency rate; std ${formatNaira(quote.basePrice)})`,
+                shortPrice: formatNaira(quote.netPrice),
+              };
+            }
+          }
+          return {
+            pkg: p,
+            displayPrice: formatNaira(p.price),
+            shortPrice: formatNaira(p.price),
+          };
+        }),
+      );
+
+      const listLines = quotedOptions.map((item, idx) => `${idx + 1}. ${item.pkg.name} — ${item.displayPrice}`);
       listLines.push("0. Let staff choose package");
 
       const navHints: string[] = [];
@@ -1580,8 +3444,13 @@ async function buildReplyWithChoices(
       }
 
       const pageTag = totalPages > 1 ? ` (Page ${page + 1} of ${totalPages})` : "";
+      const agencyLine =
+        actor.actorRole === "staff" && data.agentId
+          ? `Agency: ${agentLabel(String(data.agentName || "Selected Agency"), typeof data.agentCode === "string" ? data.agentCode : undefined)}`
+          : "";
       const promptLines = [
         `${feedbackPrefix}Step 3 of 4${bulkTag}${pageTag} — Choose a package by number (or let our staff assign one):`,
+        ...(agencyLine ? [agencyLine] : []),
         "",
         ...listLines,
         ...(navHints.length ? ["", navHints.join(" · ")] : []),
@@ -1590,9 +3459,9 @@ async function buildReplyWithChoices(
       const buttons =
         session.channel === "telegram"
           ? [
-              ...options.map((p) => ({
-                id: p.id,
-                label: `${p.name.slice(0, 24)} (${formatNaira(p.price)})`,
+              ...quotedOptions.map((item) => ({
+                id: item.pkg.id,
+                label: `${item.pkg.name.slice(0, 22)} (${item.shortPrice})`,
               })),
               ...navButtons,
               { id: "staff", label: "Let staff choose package" },
@@ -1626,10 +3495,24 @@ async function buildReplyWithChoices(
     }
 
     case "awaiting_confirmation": {
+      const effectiveAgentId = effectiveAgentIdFor(data, actor);
       let packageDisplay = "To be assigned by staff";
       if (data.packageId && data.packageId !== "staff_assign") {
         const pkg = (await availablePackages()).find((p) => p.id === data.packageId);
-        packageDisplay = pkg ? `${pkg.name} — ${formatNaira(pkg.price)}` : String(data.packageId);
+        if (pkg) {
+          const basePrice = Number(pkg.price || 0);
+          if (effectiveAgentId && Number.isFinite(basePrice) && basePrice > 0) {
+            const quote = await quoteAgentPackagePrice(effectiveAgentId, pkg.id, basePrice).catch(() => null);
+            packageDisplay =
+              quote && quote.netPrice < quote.basePrice
+                ? `${pkg.name} — ${formatNaira(quote.netPrice)} (Agency rate; std ${formatNaira(quote.basePrice)})`
+                : `${pkg.name} — ${formatNaira(pkg.price)}`;
+          } else {
+            packageDisplay = `${pkg.name} — ${formatNaira(pkg.price)}`;
+          }
+        } else {
+          packageDisplay = String(data.packageId);
+        }
       }
 
       const summaryLines = [
@@ -1648,10 +3531,17 @@ async function buildReplyWithChoices(
         ...(actor.actorRole === "agent"
           ? [`• Agency: ${actor.agentName || actor.profileName}${actor.agentCode ? ` (${actor.agentCode})` : ""} (commission linked)`]
           : actor.actorRole === "staff"
-            ? [`• Staff: ${actor.profileName}`]
+            ? [
+                ...(data.agentId
+                  ? [`• Agency: ${agentLabel(String(data.agentName || data.agentId), typeof data.agentCode === "string" ? data.agentCode : undefined)}`]
+                  : []),
+                `• Staff: ${actor.profileName}`,
+              ]
             : []),
         "",
-        "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', or /back.",
+        actor.actorRole === "staff"
+          ? "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', 'edit agent', or /back."
+          : "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', or /back.",
       ];
 
       const buttons = actor.canDirectBook

@@ -9,7 +9,7 @@ import {
   agentsTable,
   staffPermissionsTable,
 } from "@workspace/db";
-import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { normalizePhone } from "./normalizers";
 import type { AiChannel } from "./ConversationService";
@@ -25,6 +25,15 @@ export interface ResolvedChannelActor {
   agentName?: string;
   agentCode?: string;
   canDirectBook: boolean;
+  canChargeApprovedWallet: boolean;
+}
+
+export interface ActiveAgentSummary {
+  id: string;
+  userId: string;
+  businessName: string;
+  companyName: string | null;
+  agentCode: string | null;
 }
 
 export interface RecentActorSubmission {
@@ -40,6 +49,7 @@ const UNLINKED_ACTOR: ResolvedChannelActor = {
   isLinked: false,
   actorRole: "user",
   canDirectBook: false,
+  canChargeApprovedWallet: false,
 };
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (256 % 32 === 0 -> unbiased)
@@ -97,16 +107,21 @@ async function buildActorFromProfile(
       profileName: profile.fullName,
       profileRole: profile.role,
       canDirectBook: true,
+      canChargeApprovedWallet: true,
     };
   }
 
   if (profile.role === "staff") {
-    const grant = await db.query.staffPermissionsTable.findFirst({
-      where: and(
-        eq(staffPermissionsTable.userId, profile.id),
-        inArray(staffPermissionsTable.permission, [...DIRECT_BOOK_PERMISSIONS]),
-      ),
-    });
+    const grants = await db
+      .select({ permission: staffPermissionsTable.permission })
+      .from(staffPermissionsTable)
+      .where(
+        and(
+          eq(staffPermissionsTable.userId, profile.id),
+          inArray(staffPermissionsTable.permission, [...DIRECT_BOOK_PERMISSIONS, "payments"]),
+        ),
+      );
+    const permSet = new Set(grants.map((g) => g.permission));
     return {
       isLinked: true,
       linkId,
@@ -114,7 +129,8 @@ async function buildActorFromProfile(
       profileId: profile.id,
       profileName: profile.fullName,
       profileRole: profile.role,
-      canDirectBook: Boolean(grant),
+      canDirectBook: permSet.has("register_pilgrim") || permSet.has("ai_registrations"),
+      canChargeApprovedWallet: permSet.has("register_pilgrim") && permSet.has("payments"),
     };
   }
 
@@ -134,6 +150,7 @@ async function buildActorFromProfile(
         agentName: agent.businessName || agent.companyName || profile.fullName,
         agentCode: agent.agentCode ?? undefined,
         canDirectBook: false,
+        canChargeApprovedWallet: false,
       };
     }
   }
@@ -146,6 +163,7 @@ async function buildActorFromProfile(
     profileName: profile.fullName,
     profileRole: profile.role,
     canDirectBook: false,
+    canChargeApprovedWallet: false,
   };
 }
 
@@ -409,6 +427,7 @@ export async function linkByAgentCode(
     agentName: agent.businessName || agent.companyName || profile.fullName,
     agentCode: agent.agentCode ?? undefined,
     canDirectBook: false,
+    canChargeApprovedWallet: false,
   };
 
   return { ok: true, actor };
@@ -529,4 +548,156 @@ export async function getRecentActorSubmissions(
       createdAt: row.submission.createdAt,
     };
   });
+}
+
+function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+/**
+ * List active Travel Agents (joined with active agent profiles) for Staff
+ * selection in WhatsApp/Telegram. Supports optional case-insensitive search
+ * and 0-indexed pagination.
+ */
+export async function findActiveAgents(
+  options: {
+    query?: string;
+    page?: number;
+    pageSize?: number;
+    excludeProfileId?: string;
+  } = {},
+): Promise<{
+  agents: ActiveAgentSummary[];
+  total: number;
+  page: number;
+  totalPages: number;
+}> {
+  const pageSize = Math.max(1, Math.min(20, Number.isInteger(options.pageSize) ? options.pageSize! : 5));
+  const conditions = [
+    eq(agentsTable.status, "active"),
+    eq(profilesTable.accountStatus, "active"),
+    eq(profilesTable.role, "agent"),
+  ];
+
+  if (options.excludeProfileId) {
+    conditions.push(ne(agentsTable.userId, options.excludeProfileId));
+  }
+
+  const trimmedQuery = options.query?.trim();
+  if (trimmedQuery) {
+    const pattern = `%${escapeIlikePattern(trimmedQuery)}%`;
+    conditions.push(
+      or(
+        ilike(agentsTable.agentCode, pattern),
+        ilike(agentsTable.businessName, pattern),
+        ilike(agentsTable.companyName, pattern),
+      )!,
+    );
+  }
+
+  const whereClause = and(...conditions);
+
+  const [countRow] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(agentsTable)
+    .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+    .where(whereClause);
+
+  const total = Number(countRow?.count ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const requestedPage = Number.isInteger(options.page) ? options.page! : 0;
+  const page = Math.max(0, Math.min(totalPages - 1, requestedPage));
+
+  if (total === 0) {
+    return { agents: [], total: 0, page: 0, totalPages: 1 };
+  }
+
+  const rows = await db
+    .select({
+      id: agentsTable.id,
+      userId: agentsTable.userId,
+      businessName: agentsTable.businessName,
+      companyName: agentsTable.companyName,
+      agentCode: agentsTable.agentCode,
+    })
+    .from(agentsTable)
+    .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+    .where(whereClause)
+    .orderBy(asc(agentsTable.businessName), asc(agentsTable.agentCode))
+    .limit(pageSize)
+    .offset(page * pageSize);
+
+  return {
+    agents: rows,
+    total,
+    page,
+    totalPages,
+  };
+}
+
+/**
+ * Look up an active Travel Agent by exact Agent Code (case-insensitive) first,
+ * falling back to a case-insensitive ILIKE search across code/business/company name.
+ */
+export async function findActiveAgentByQuery(
+  query: string,
+  excludeProfileId?: string,
+): Promise<{ match?: ActiveAgentSummary; matches: ActiveAgentSummary[] }> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { matches: [] };
+  }
+
+  const baseConditions = [
+    eq(agentsTable.status, "active"),
+    eq(profilesTable.accountStatus, "active"),
+    eq(profilesTable.role, "agent"),
+    ...(excludeProfileId ? [ne(agentsTable.userId, excludeProfileId)] : []),
+  ];
+
+  const [exact] = await db
+    .select({
+      id: agentsTable.id,
+      userId: agentsTable.userId,
+      businessName: agentsTable.businessName,
+      companyName: agentsTable.companyName,
+      agentCode: agentsTable.agentCode,
+    })
+    .from(agentsTable)
+    .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+    .where(and(...baseConditions, sql`UPPER(${agentsTable.agentCode}) = UPPER(${trimmed})`))
+    .limit(1);
+
+  if (exact) {
+    return { match: exact, matches: [exact] };
+  }
+
+  const pattern = `%${escapeIlikePattern(trimmed)}%`;
+  const matches = await db
+    .select({
+      id: agentsTable.id,
+      userId: agentsTable.userId,
+      businessName: agentsTable.businessName,
+      companyName: agentsTable.companyName,
+      agentCode: agentsTable.agentCode,
+    })
+    .from(agentsTable)
+    .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
+    .where(
+      and(
+        ...baseConditions,
+        or(
+          ilike(agentsTable.agentCode, pattern),
+          ilike(agentsTable.businessName, pattern),
+          ilike(agentsTable.companyName, pattern),
+        )!,
+      ),
+    )
+    .orderBy(asc(agentsTable.businessName), asc(agentsTable.agentCode))
+    .limit(5);
+
+  if (matches.length === 1) {
+    return { match: matches[0], matches };
+  }
+  return { matches };
 }

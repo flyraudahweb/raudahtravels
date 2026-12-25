@@ -21,6 +21,18 @@ export type AiSessionStep =
 
 const REQUIRED_FIELDS = ["fullName", "phone", "packageId"] as const;
 
+export const TRANSIENT_UI_KEYS = new Set([
+  "quickChoices",
+  "lastFeedback",
+  "packagePage",
+  "awaitingBulkCount",
+  "awaitingAgentSelect",
+  "agentSearchQuery",
+  "agentPage",
+  "pendingPaymentBookingId",
+  "pendingBatchId",
+]);
+
 async function newExpiry(): Promise<Date> {
   return new Date(Date.now() + (await getRegistrationConfig()).sessionTtlHours * 60 * 60 * 1000);
 }
@@ -156,9 +168,8 @@ export async function mergeCollectedData(
     .where(eq(aiRegistrationSessionsTable.id, sessionId))
     .returning();
 
-  const internalKeys = new Set(["quickChoices", "lastFeedback", "packagePage", "awaitingBulkCount"]);
   for (const field of Object.keys(patch)) {
-    if (!internalKeys.has(field)) {
+    if (!TRANSIENT_UI_KEYS.has(field)) {
       await recordAudit(sessionId, undefined, "field_corrected", actor, { field });
     }
   }

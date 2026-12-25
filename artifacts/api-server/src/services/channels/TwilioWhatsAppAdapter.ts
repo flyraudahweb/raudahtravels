@@ -178,6 +178,17 @@ function isAllowedTwilioRedirectUrl(url: URL): boolean {
   return false;
 }
 
+class TwilioSendError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code?: string | number,
+  ) {
+    super(message);
+    this.name = "TwilioSendError";
+  }
+}
+
 async function sendWithRetry(
   endpoint: string,
   authHeader: string,
@@ -208,7 +219,25 @@ async function sendWithRetry(
 
   const retryable = res.status === 429 || res.status >= 500;
   if (!retryable || attempt >= 3) {
-    throw new Error(`Twilio send failed: HTTP ${res.status}`);
+    let twilioCode: string | number | undefined;
+    try {
+      const errBody = (await res.json()) as { code?: unknown; message?: unknown } | null;
+      if (errBody) {
+        if (typeof errBody.code === "number" && Number.isInteger(errBody.code)) {
+          twilioCode = errBody.code;
+        } else if (typeof errBody.code === "string" && /^\d{1,10}$/.test(errBody.code.trim())) {
+          twilioCode = errBody.code.trim();
+        }
+      }
+    } catch {
+      // Ignore non-JSON error responses
+    }
+    const suffix = twilioCode !== undefined ? ` (code ${twilioCode})` : "";
+    throw new TwilioSendError(
+      `Twilio send failed: HTTP ${res.status}${suffix}`,
+      res.status,
+      twilioCode,
+    );
   }
 
   const delayMs = parseRetryAfterMs(
@@ -390,6 +419,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Messages.json`;
     const authHeader = `Basic ${Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64")}`;
 
+    let sentWithContentSid = false;
     if (reply.twilioContent?.contentSid) {
       const form = new URLSearchParams({
         From: from,
@@ -397,11 +427,15 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         ContentSid: reply.twilioContent.contentSid,
         ContentVariables: JSON.stringify(reply.twilioContent.variables ?? {}),
       });
-      await sendWithRetry(endpoint, authHeader, form);
-      return;
-    }
-
-    if (reply.template && config.twilioReviewContentSid) {
+      try {
+        await sendWithRetry(endpoint, authHeader, form);
+        sentWithContentSid = true;
+      } catch (err) {
+        if (!(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
+          throw err;
+        }
+      }
+    } else if (reply.template && config.twilioReviewContentSid) {
       const variables = Object.fromEntries(
         reply.template.parameters.map((value, idx) => [String(idx + 1), value]),
       );
@@ -411,9 +445,17 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         ContentSid: config.twilioReviewContentSid,
         ContentVariables: JSON.stringify(variables),
       });
-      await sendWithRetry(endpoint, authHeader, form);
-      return;
+      try {
+        await sendWithRetry(endpoint, authHeader, form);
+        sentWithContentSid = true;
+      } catch (err) {
+        if (!(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
+          throw err;
+        }
+      }
     }
+
+    if (sentWithContentSid) return;
 
     const formatted = formatTwilioBody(reply) || (reply.template?.parameters.join(" ") ?? "");
     const chunks = splitWhatsAppMessage(formatted, DEFAULT_WHATSAPP_MAX_LEN);

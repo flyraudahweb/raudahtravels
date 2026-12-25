@@ -76,11 +76,22 @@ export async function processNextJob(): Promise<boolean> {
   try {
     const processed = await registrationTransaction(async () => {
       // Preserve sender order, even when an earlier message is backing off.
+      // Inbound keeps strict HoL behind failed jobs until staff skip/retry;
+      // outbound only blocks behind pending jobs so a dead-lettered 24h-window
+      // outbound job never permanently blocks future links, approvals, or receipts.
       [job] = rowsOf<Job>(await db.execute(sql`SELECT j.* FROM ai_registration_jobs j
         WHERE j.status = 'pending' AND j.available_at <= now()
-        AND NOT EXISTS (SELECT 1 FROM ai_registration_jobs earlier WHERE earlier.status IN ('pending', 'failed')
-          AND earlier.channel = j.channel AND earlier.channel_user_id = j.channel_user_id
-          AND earlier.direction = j.direction AND earlier.sequence < j.sequence)
+        AND NOT EXISTS (
+          SELECT 1 FROM ai_registration_jobs earlier
+          WHERE earlier.channel = j.channel
+            AND earlier.channel_user_id = j.channel_user_id
+            AND earlier.direction = j.direction
+            AND earlier.sequence < j.sequence
+            AND (
+              (j.direction = 'inbound' AND earlier.status IN ('pending', 'failed'))
+              OR (j.direction = 'outbound' AND earlier.status = 'pending')
+            )
+        )
         ORDER BY j.sequence FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
       if (!job) return false;
       const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
