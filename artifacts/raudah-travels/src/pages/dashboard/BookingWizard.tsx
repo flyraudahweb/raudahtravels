@@ -1,3 +1,4 @@
+import { bookingSchedule, flightOrigin, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -142,11 +143,12 @@ export default function BookingWizard() {
   const [, params] = useRoute("/dashboard/book/:id");
   const packageId = params?.id || "";
   const { user } = useUser();
+  const [attempt, setAttempt] = useState(0);
   if (!user) return null;
-  return <PackageBookingForm key={user.id + ":" + packageId} packageId={packageId} />;
+  return <PackageBookingForm key={[user.id, packageId, attempt].join(":")} packageId={packageId} startNew={() => setAttempt(n => n + 1)} />;
 }
 
-function PackageBookingForm({ packageId }: { packageId: string }) {
+function PackageBookingForm({ packageId, startNew }: { packageId: string; startNew: () => void }) {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const { user } = useUser();
@@ -180,11 +182,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     queryFn: () => fetch("/api/public/settings").then(r => r.json()),
     staleTime: 60000,
   });
-  const childInfantPricing = (() => {
-    const raw = settingsData?.child_infant_pricing;
-    if (raw && typeof raw === "object") return raw as { childPrice?: number; infantPrice?: number };
-    return { childPrice: 1200000, infantPrice: 1200000 };
-  })();
+  const childInfantPricing = childPricing(settingsData?.child_infant_pricing);
   const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons, pkg?.name, pkg?.type);
 
   const createBooking = useCreateBooking();
@@ -192,7 +190,14 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   const [step, setStep] = useState(0);
 
   // Track a created booking ID so retrying Paystack reuses the same booking (no duplicates)
-  const createdBookingIdRef = useRef<string | null>(null);
+  const [savedBooking, setSavedBooking] = useState<{ id: string; reference?: string } | null>(() => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(checkoutStorageKey) ?? "null");
+      if (stored?.expiresAt > Date.now() && typeof stored.bookingId === "string" && /^[a-zA-Z0-9_-]+$/.test(stored.bookingId))
+        return { id: stored.bookingId, reference: typeof stored.reference === "string" ? stored.reference : undefined };
+    } catch { /* Storage is optional. */ }
+    return null;
+  });
   const checkoutIdRef = useRef<string | null>(null);
   const submitting = useRef(false);
   const scannedUploads = useRef(new Map<string, Promise<unknown>>());
@@ -229,8 +234,6 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
 
-  // Payment amount selection (for bank_transfer / cash only)
-
   const [aiFields, setAiFields] = useState<string[]>([]);
   const aiClass = (k: string) => aiFields.includes(k) ? "border-emerald-500 bg-emerald-50/50 shadow-[0_0_0_2px_rgba(16,185,129,0.3)] text-emerald-950 transition-all focus:border-emerald-600" : "";
   const childAiClass = (child: any, k: string) => child.aiFields?.includes(k) ? "border-emerald-500 bg-emerald-50/50 shadow-[0_0_0_2px_rgba(16,185,129,0.3)] text-emerald-950 transition-all focus:border-emerald-600" : "";
@@ -259,7 +262,10 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   const [departureCity, setDepartureCity] = useState("");
   const [requestedIds, setSelectedSpecialRequests] = useState<string[]>([]);
   const selectedSpecialRequests = requestedIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
-  const hasFlightSchedule = pkg?.type === "umrah" && Boolean(pkg.packageDates?.length);
+  const schedule = bookingSchedule(pkg);
+  const hasFlightSchedule = schedule.required;
+  const seatsLeft = pkg && pkg.maxCapacity > 0 ? Math.max(0, pkg.maxCapacity - pkg.currentBookings) : Infinity;
+  const groupTooLarge = pilgrimCount + childEntries.length > seatsLeft;
 
   useEffect(() => {
     if (!paystackScriptLoaded.current) {
@@ -272,14 +278,6 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   }, []);
 
   // ── Child/Infant helpers ──────────────────────────────────────────
-  function childCategory(dob: string): "child" | "infant" | undefined {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || !Number.isFinite(Date.parse(dob))) return undefined;
-    const today = new Date().toISOString().slice(0, 10);
-    const age = Number(today.slice(0, 4)) - Number(dob.slice(0, 4))
-      - (today.slice(5) < dob.slice(5) ? 1 : 0);
-    return age >= 0 && age < 12 ? (age < 2 ? "infant" : "child") : undefined;
-  }
-
   const getChildPrice = (type: "child" | "infant") => {
     const key = type === "infant" ? "infantPrice" : "childPrice";
     const overrides = pkg?.pricingOverrides as Record<string, unknown> | undefined;
@@ -322,14 +320,14 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   const handleNext = () => {
     // Step-level field validation
     if (step === 0) {
-      if (hasFlightSchedule && !packageDateId) {
+      if (!schedule.valid(packageDateId)) {
         toast({ title: "Flight Schedule Required", description: "Please select a flight schedule before proceeding.", variant: "destructive" });
         return;
       }
     }
     if (step === 1) {
-      const { valid, missingFields } = validateRequiredFields(cfg, passportForm,
-        ["passportNumber", "passportIssueDate", "passportCopyUrl"]);
+      const { valid, missingFields } = validateRequiredFields(cfg, { ...passportForm, profilePhotoUrl: personalForm.profilePhotoUrl },
+        ["passportNumber", "passportIssueDate", "passportCopyUrl", "visaNumber", "profilePhotoUrl"]);
       if (!valid) {
         setValidationErrors(missingFields.map(f => f.label));
         toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" });
@@ -338,7 +336,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
     }
     if (step === 2) {
       const { valid, missingFields } = validateRequiredFields(cfg, personalForm,
-        ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "placeOfBirth", "profilePhotoUrl"]);
+        ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "placeOfBirth", "maritalStatus", "partner"]);
       if (!valid) {
         setValidationErrors(missingFields.map(f => f.label));
         toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" });
@@ -354,7 +352,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
         return;
       }
 
-      const invalidChild = childEntries.find(c => !c.firstName || !c.lastName || !c.dateOfBirth || !c.gender || !c.passportNumber || !c.passportCopyUrl);
+      const invalidChild = childEntries.find(c => !c.firstName.trim() || !c.lastName.trim() || !c.dateOfBirth || !c.gender || !c.passportNumber || !c.passportCopyUrl);
       if (invalidChild) {
         toast({ title: "Child details missing", description: "Please ensure all added children/infants have their names, date of birth, gender, and passport details (including uploaded passport copy) filled.", variant: "destructive" });
         return;
@@ -383,11 +381,15 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
 
   const handleSubmit = async () => {
     if (!paystackEnabled || isFetching || !isOnline || processing || submitting.current) return;
+    if (!schedule.valid(packageDateId) || groupTooLarge) {
+      setStep(0);
+      toast({ title: "Review your departure and group size", description: "Availability has changed. Check your selections before continuing.", variant: "destructive" });
+      return;
+    }
     submitting.current = true;
     setProcessing(true);
     try {
-      let bookingId = createdBookingIdRef.current;
-      if (!bookingId) {
+      if (!savedBooking) {
         if (!checkoutIdRef.current) {
           try {
             const stored = JSON.parse(sessionStorage.getItem(checkoutStorageKey) ?? "null");
@@ -402,6 +404,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             }));
           } catch { /* The server can still deduplicate retries on this screen. */ }
         }
+        const origin = registrationDepartureCity(schedule.available, packageDateId, departureCity);
         const files = await travellerDocuments(passportForm.passportCopyUrl, personalForm.profilePhotoUrl);
         const children = await Promise.all(childEntries.map(async ({ id, type, ...child }) => ({
           ...child, ...await travellerDocuments(child.passportCopyUrl, child.profilePhotoUrl),
@@ -414,7 +417,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             packageId: pkg!.id,
             packageDateId: packageDateId || undefined,
             pilgrimCount: pilgrimCount,
-            pilgrimDetails: JSON.stringify({ ...passportForm, ...personalForm, ...files, ...contactForm, departureCity, roomType, fullName, specialRequestAddonIds: selectedSpecialRequests }),
+            pilgrimDetails: JSON.stringify({ ...passportForm, ...personalForm, ...files, ...contactForm, departureCity: origin, roomType, fullName, specialRequestAddonIds: selectedSpecialRequests }),
             notes: contactForm.specialRequests,
             specialRequests: contactForm.specialRequests,
             specialRequestAddonIds: selectedSpecialRequests,
@@ -446,16 +449,24 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
             city: contactForm.city || undefined,
             address: contactForm.address || undefined,
             roomPreference: roomType,
-            departureCity: departureCity || undefined,
+            departureCity: origin,
             checkoutId: checkoutIdRef.current,
             expectedTotal: fullAmount,
             children,
           } as Parameters<typeof createBooking.mutateAsync>[0]["data"],
         });
-        bookingId = booking.id;
-        createdBookingIdRef.current = bookingId;
+        const bookingId = booking.id;
+        if (!bookingId) throw new Error("Open My Bookings to check whether your booking was saved.");
+        const reference = (booking as { reference?: string }).reference;
+        setSavedBooking({ id: bookingId, reference });
+        try {
+          sessionStorage.setItem(checkoutStorageKey, JSON.stringify({
+            id: checkoutIdRef.current, bookingId, reference,
+            expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+          }));
+        } catch { /* The in-memory booking remains available. */ }
+        await handlePaystackPayment(bookingId);
       }
-      await handlePaystackPayment(bookingId);
     } catch (error) {
       toast({ title: "Booking needs attention", description: error instanceof Error ? error.message : "Open My Bookings before trying again.", variant: "destructive" });
       setProcessing(false);
@@ -548,7 +559,27 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
   if (!pkg && error && error.status !== 404) return <LoadError subject="this package" retry={refetch} />;
   if (!pkg) return <div className="text-center py-12 text-muted-foreground">Package not found.</div>;
 
-  const spacesLeft = pkg.maxCapacity - pkg.currentBookings;
+  if (savedBooking && !done) {
+    return (
+      <Card className="max-w-lg mx-auto">
+        <CardContent className="p-6 space-y-4">
+          <h1 className="text-xl font-bold text-primary">Booking saved</h1>
+          <p className="font-medium">{pkg.name}{savedBooking.reference && <span className="block text-sm text-muted-foreground">{savedBooking.reference}</span>}</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            {processing ? "Please finish your payment in Paystack." : "Check the saved details and balance before continuing payment. You can also find this booking in My Bookings."}
+          </p>
+          {!processing && <div className="flex flex-wrap gap-3">
+            <Button onClick={() => setLocation("/dashboard/bookings/" + encodeURIComponent(savedBooking.id) + "/pay")}>Review and pay</Button>
+            <Button variant="outline" onClick={() => setLocation("/dashboard/bookings")}>My Bookings</Button>
+            <Button variant="link" className="px-0" onClick={() => {
+              try { sessionStorage.removeItem(checkoutStorageKey); } catch { /* Storage is optional. */ }
+              startNew();
+            }}>Start a separate booking</Button>
+          </div>}
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (done) {
     const isPaid = paymentConfirmed;
@@ -606,7 +637,7 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
               <WifiOff className="w-4 h-4 text-amber-600 flex-shrink-0" />
               <div>
                 <p className="text-sm font-medium text-amber-800">No internet connection</p>
-                <p className="text-xs text-amber-600">Your progress is saved locally. It will be submitted when connection is restored.</p>
+                <p className="text-xs text-amber-600">Keep this page open. You can continue when your connection returns.</p>
               </div>
             </div>
           )}
@@ -676,22 +707,22 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                 <Select value={String(pilgrimCount)} onValueChange={(v) => setPilgrimCount(Number(v))}>
                   <SelectTrigger id="pilgrimCount"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {Array.from({ length: Math.min(10, spacesLeft) }, (_, i) => i + 1).map((n) => (
+                    {Array.from({ length: Math.min(10, seatsLeft) }, (_, i) => i + 1).map((n) => (
                       <SelectItem key={n} value={String(n)}>{n} pilgrim{n > 1 ? "s" : ""}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
               {hasFlightSchedule && (() => {
-                const dates = pkg.packageDates ?? [];
-                const origin = (route?: string | null) => (route || "").split("-")[0].trim();
-                const departureCities = [...new Set(dates.map(d => origin(d.outboundRoute)).filter(Boolean))];
-                const filteredDates = dates.filter(d => origin(d.outboundRoute) === departureCity);
+                const dates = schedule.available;
+                if (!dates.length) return <p role="alert" className="text-sm text-amber-800">No upcoming flights are available. Choose another package.</p>;
+                const departureCities = [...new Set(dates.map(d => flightOrigin(d)).filter(Boolean))];
+                const filteredDates = dates.filter(d => flightOrigin(d) === departureCity);
                 return (
                   <div className="space-y-3 mt-4 border-t pt-4">
                     <div>
                       <Label className="text-sm font-semibold text-primary">Departure City <span className="text-red-500">*</span></Label>
-                      <div className="flex gap-2 mt-1.5">
+                      <div className="flex flex-wrap gap-2 mt-1.5">
                         {departureCities.map((city: string) => (
                           <button key={city} type="button"
                             onClick={() => { setDepartureCity(departureCity === city ? "" : city); setPackageDateId(""); }}
@@ -1076,10 +1107,10 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
                     <p className="text-xs text-muted-foreground">Add children or infants to this booking</p>
                   </div>
                   <div className="flex gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={() => addChildEntry("child")}>
+                    <Button type="button" variant="outline" size="sm" disabled={childEntries.length >= 10 || pilgrimCount + childEntries.length >= seatsLeft} onClick={() => addChildEntry("child")}>
                       <UserPlus className="w-3.5 h-3.5 mr-1" /> Child
                     </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={() => addChildEntry("infant")}>
+                    <Button type="button" variant="outline" size="sm" disabled={childEntries.length >= 10 || pilgrimCount + childEntries.length >= seatsLeft} onClick={() => addChildEntry("infant")}>
                       <Baby className="w-3.5 h-3.5 mr-1" /> Infant
                     </Button>
                   </div>
@@ -1270,12 +1301,13 @@ function PackageBookingForm({ packageId }: { packageId: string }) {
         </CardContent>
       </Card>
 
+      {groupTooLarge && <p role="alert" className="text-sm text-amber-800">Only {seatsLeft} places remain. Reduce your group size or choose another package.</p>}
       <div className="flex justify-between">
         <Button variant="outline" onClick={() => setStep(s => s - 1)} disabled={step === 0 || processing}>
           <ChevronLeft className="w-4 h-4 mr-1" /> Back
         </Button>
         {step < STEPS.length - 1 ? (
-          <Button onClick={handleNext} className="bg-primary" disabled={!isOnline}>
+          <Button onClick={handleNext} className="bg-primary" disabled={!isOnline || (step === 3 && groupTooLarge) || (step === 0 && (pilgrimCount > seatsLeft || (schedule.required && !schedule.available.length)))}>
             {!isOnline ? "No Connection" : <>Continue <ChevronRight className="w-4 h-4 ml-1" /></>}
           </Button>
         ) : (

@@ -1,4 +1,5 @@
 import { agentCommission } from "../services/commissions/rates";
+import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { assistedPrice } from "../services/registration/pricing";
 import { changeAgentStatus } from "../services/agentStatus";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
@@ -533,6 +534,10 @@ router.post("/agent/register-client", async (req, res) => {
     if (!current) throw new Error("Your agency is unavailable. Refresh and check your access.");
     return current.agency;
   }
+  async function checkDeparture(tx: Transaction, type: string) {
+    if (packageDateId && !await departureAvailable(tx, packageId, type, packageDateId))
+      throw new Error(unavailableDeparture);
+  }
   async function validateParent(tx: Transaction) {
     if (!parentBookingId) return;
     const [parent] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
@@ -574,6 +579,7 @@ router.post("/agent/register-client", async (req, res) => {
           throw new Error("Package is not currently available");
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
           throw new Error("Package is fully booked — no more capacity available");
+        await checkDeparture(tx, pkg.type);
         let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
         const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
           where: and(
@@ -775,6 +781,7 @@ router.post("/agent/register-client", async (req, res) => {
         throw new Error("Package is fully booked — no more capacity available");
       }
 
+      await checkDeparture(tx, pkg.type);
       // SECURITY: Calculate price inside transaction for atomicity with discount
       let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({

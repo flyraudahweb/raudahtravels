@@ -1,3 +1,4 @@
+import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -263,12 +264,8 @@ router.post("/bookings", async (req, res) => {
           (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date()))
         throw new PackageBookingError("Package registration is closed");
 
-      const departure = packageDateId
-        ? await tx.query.packageDatesTable.findFirst({ where: eq(packageDatesTable.id, packageDateId) })
-        : undefined;
-      if (packageDateId && (!departure || departure.status !== "open" ||
-          (departure.packageId !== packageId && !(departure.packageId == null && pkg.type === "umrah"))))
-        throw new PackageBookingError("The selected departure is unavailable");
+      if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId))
+        throw new PackageBookingError(unavailableDeparture);
 
       const seats = pilgrimCount + children.length;
       if (pkg.capacity > 0 && pkg.currentBookings + seats > pkg.capacity)

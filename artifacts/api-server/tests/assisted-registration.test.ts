@@ -7,7 +7,7 @@ import WalletApprovals from "../../raudah-travels/src/components/booking/WalletA
 import AdminBookPilgrim from "../../raudah-travels/src/pages/admin/AdminBookPilgrim";
 import AgentClients from "../../raudah-travels/src/pages/agent/AgentClients";
 import { fetchAgentWallet } from "../../raudah-travels/src/lib/agent-wallet";
-import { childPricing, detectPilgrimType, registrationDepartureCity } from "../../raudah-travels/src/lib/package-registration";
+import { batchDetailsIssue, childPricing, detectPilgrimType, registrationDepartureCity } from "../../raudah-travels/src/lib/package-registration";
 
 vi.mock("wouter", () => ({
   useSearch: () => "?packageId=package1",
@@ -33,8 +33,8 @@ const schedule = [
   { id: "b", outboundRoute: "LAGOS - MEDINA" },
 ];
 const fields = ["passportExpiry", "passportIssuingAuthority", "civility", "placeOfBirth",
-  "ethnicGroup", "levelOfStudy", "underCover", "observation", "roomPreference"];
-const omitted = /Civility|Place of Birth|Ethnic Group|Level of Study|Under Cover|Observation|Issuing Authority|Expiration Date|Expiry Date|Room Preference|Bank Transfer|Cash|Mark as verified/i;
+  "ethnicGroup", "levelOfStudy", "underCover", "observation", "roomPreference", "occupation"];
+const omitted = /Profession|Occupation|Civility|Place of Birth|Ethnic Group|Level of Study|Under Cover|Observation|Issuing Authority|Expiration Date|Expiry Date|Room Preference|Bank Transfer|Cash|Mark as verified/i;
 let root: Root, client: QueryClient;
 const request = vi.fn();
 beforeEach(() => {
@@ -82,6 +82,14 @@ it("rejects wallet errors and malformed responses before they reach the shared c
   await expect(fetchAgentWallet()).resolves.toMatchObject({ balance: 0 });
 });
 
+it("points staff and agents to the incomplete traveller before submitting a batch", () => {
+  const required = (name: string) => ({ visible: true, required: name === "phone" });
+  const first = { firstName: "Test", lastName: "Person", phone: "1234" };
+  expect(batchDetailsIssue([first, { ...first, phone: "  " }], required)).toEqual({ index: 1, message: "Complete Phone Number" });
+  expect(batchDetailsIssue([first, { ...first, dateOfBirth: "2099-01-01" }], required)?.index).toBe(1);
+  expect(batchDetailsIssue([first], required)).toBeUndefined();
+});
+
 it("handles both legacy and current child pricing settings", () => {
   const fees = { childPrice: 0, infantPrice: 15000 };
   expect(childPricing(fees)).toEqual(fees);
@@ -93,7 +101,7 @@ it("resumes a family draft with the same parent and child registration IDs", asy
   const draft = JSON.stringify({
     registrationId: parent, step: 5, packageId: "package1", packageDateId: "a",
     pilgrim: { firstName: "Test", lastName: "Person", phone: "8000000000" },
-    childEntries: [{ id: child, type: "child", firstName: "Test", lastName: "Child" }],
+    childEntries: [{ id: child, type: "child", firstName: "Test", lastName: "Child", dateOfBirth: new Date(Date.now() - 4 * 365 * 86400000).toISOString().slice(0, 10) }],
   });
   request.mockImplementation(async (_url, opts) => {
     const { registrationId } = JSON.parse(opts.body);
@@ -107,6 +115,45 @@ it("resumes a family draft with the same parent and child registration IDs", asy
   const calls = request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim").map(([, options]) => JSON.parse(options.body));
   expect(calls.map(body => body.registrationId)).toEqual([parent, child, parent, child]);
   for (const row of [calls[1], calls[3]]) expect(row).toMatchObject({ batchId: parent, parentBookingId: parent });
+});
+
+it("prevents incomplete children from creating a partial family booking", async () => {
+  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 5, packageId: "package1", packageDateId: "a",
+    childEntries: [{ id: crypto.randomUUID(), firstName: "Test", lastName: "Child", type: "child", dateOfBirth: "1990-01-01" }],
+  }));
+  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: false }));
+  await click("Create Booking");
+  expect(document.body.textContent).toContain("Travelling with Children?");
+  expect(request.mock.calls.some(([url]) => url === "/api/admin/book-pilgrim")).toBe(false);
+});
+
+it("retries a partial family with stable booking IDs and withholds online checkout until complete", async () => {
+  const parent = crypto.randomUUID(), child = crypto.randomUUID();
+  localStorage.setItem("admin_pilgrim_draft:desk", JSON.stringify({
+    step: 5, registrationId: parent, packageId: "package1", packageDateId: "a",
+    pilgrim: { firstName: "Test", lastName: "Person" },
+    childEntries: [{ id: child, firstName: "Test", lastName: "Child", type: "child", dateOfBirth: new Date(Date.now() - 4 * 365 * 86400000).toISOString().slice(0, 10) }],
+  }));
+  let failed = false;
+  request.mockImplementation(async (url, opts) => {
+    if (url !== "/api/admin/book-pilgrim") return Response.json({ verified: true });
+    const id = JSON.parse(opts.body).registrationId;
+    if (id === child && !failed) {
+      failed = true;
+      return Response.json({ error: "Temporary problem" }, { status: 503 });
+    }
+    return Response.json({ reference: "REF", booking: { id } });
+  });
+  await render(h(AdminBookPilgrim, { staffId: "desk", canTakePayment: true }));
+  await click("Create Booking");
+  expect(document.body.textContent).not.toContain("Pay Online");
+  expect(request.mock.calls.some(([url]) => url.includes("paystack"))).toBe(false);
+  expect(localStorage.getItem("admin_pilgrim_draft:desk")).not.toBeNull();
+  await click("Retry family registration");
+  expect(localStorage.getItem("admin_pilgrim_draft:desk")).toBeNull();
+  expect(request.mock.calls.filter(([url]) => url === "/api/admin/book-pilgrim").map(([, opts]) => JSON.parse(opts.body).registrationId)).toEqual([parent, child, parent, child]);
+  expect(request.mock.calls.filter(([url]) => url.includes("paystack"))).toHaveLength(1);
 });
 
 it("classifies ages on the exact second and twelfth birthdays", () => {
@@ -272,7 +319,11 @@ it.each(["staff", "agent"])("registers each %s batch traveller once, without ope
   await click("Next →");
   await click("Continue to Payment →");
   expect(document.body.textContent).not.toMatch(omitted);
-  if (!staff) await click("Wallet");
+  if (!staff) {
+    await click("Wallet");
+    await click("← Back to Details");
+    await click("Continue to Payment →");
+  }
   await click(staff ? "Create 2 Bookings" : "Register 2 Clients");
   expect(document.body.textContent).toContain("REF-b");
   const payloads = request.mock.calls.filter(([url]) => url === path).map(([, options]) => JSON.parse(options.body));

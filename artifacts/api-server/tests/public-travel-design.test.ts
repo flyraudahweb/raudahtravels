@@ -117,6 +117,7 @@ const button = (text: string) =>
   )!;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  sessionStorage.clear();
   state.signedIn = false;
   state.error = false;
   state.loading = false;
@@ -301,12 +302,48 @@ it("collects package departure and room choices once and carries them into check
   expect(gateway.mock.calls[1][0]).toBe("/api/payments/paystack/verify");
   expect(container.textContent).toContain("Booking Confirmed!");
 });
+it("keeps cancelled checkout tied to the saved booking after refresh and clears details for a separate booking", async () => {
+  state.signedIn = true;
+  const resume = vi.fn((_access, options) => options.onCancel());
+  vi.stubGlobal("PaystackPop", class { resumeTransaction = resume; });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ accessCode: "token" })));
+  await render(h(BookingWizard));
+  for (let step = 0; step < 4; step++) await act(async () => button("Continue").click());
+  await act(async () => button("Pay Online · ₦2,400,000").click());
+  const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+    .find(b => b.textContent === "Continue to Paystack")!;
+  await act(async () => { confirm.click(); confirm.click(); });
+  expect(state.createBooking).toHaveBeenCalledTimes(1);
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(button("Review and pay")).toBeDefined();
+  expect(button("Back")).toBeUndefined();
+  await render(h(BookingWizard, { key: "refreshed" }));
+  expect(button("Review and pay")).toBeDefined();
+  await act(async () => button("Start a separate booking").click());
+  expect(container.textContent).toContain("Package Summary");
+  expect(state.createBooking).toHaveBeenCalledTimes(1);
+});
+
+it("excludes past and closed flights and keeps same-day departures selectable", async () => {
+  state.signedIn = true;
+  state.packages[0].packageDates = [
+    { id: "old", outbound: "2000-01-01", outboundRoute: "PAST-JED" },
+    { id: "closed", outbound: "2099-01-01", status: "closed", outboundRoute: "CLOSED-JED" },
+    { id: "today", outbound: new Date().toISOString().slice(0, 10), outboundRoute: "KANO-JED" },
+  ];
+  await render(h(BookingWizard));
+  expect(button("✈ KANO")).toBeDefined();
+  expect(button("✈ PAST")).toBeUndefined();
+  expect(button("✈ CLOSED")).toBeUndefined();
+});
+
 it("opens Paystack to pay an existing package balance and keeps historical payment records visible", async () => {
   state.signedIn = true;
-  state.savedBooking = { status: "pending", pilgrimCount: 1, totalPrice: 2400000, amountPaid: 500000, package: fixture() };
+  state.savedBooking = { status: "pending", pilgrimCount: 1, totalPrice: 2400000, amountPaid: 500000, package: fixture(), fullName: "Test Traveller", reference: "REF-123", packageDate: { outbound: "2031-01-01", outboundRoute: "KANO-JED" } };
   const gateway = vi.fn().mockResolvedValue(Response.json({ verified: true, reference: "RDH-existing" }));
   vi.stubGlobal("fetch", gateway);
   await render(h(DashboardPayExisting));
+  expect(container.textContent).toMatch(/Test Traveller.*REF-123.*KANO-JED.*2031/);
   expect(container.textContent).not.toContain("Bank Transfer");
   expect(container.textContent).not.toContain("Cash at Office");
   await act(async () => button("Pay Online · ₦1,900,000").click());

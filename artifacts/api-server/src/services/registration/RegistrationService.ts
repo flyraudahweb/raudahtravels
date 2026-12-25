@@ -1,8 +1,9 @@
 import { agentCommission } from "../commissions/rates";
+import { departureAvailable, unavailableDeparture } from "./departure";
 import { assistedPrice } from "./pricing";
 import { registrationDb as db, registrationTransaction } from "./database";
 import {
-  bookingsTable, packagesTable, profilesTable, visaApplicationsTable, packageDatesTable,
+  bookingsTable, packagesTable, profilesTable, visaApplicationsTable,
   paymentsTable, commissionsTable, agentsTable, agentPackageDiscountsTable,
 } from "@workspace/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -118,10 +119,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       throw new RegistrationError("Package is fully booked — no more capacity available", 409);
     }
 
-    if (input.packageDateId) {
-      const date = await tx.query.packageDatesTable.findFirst({ where: eq(packageDatesTable.id, input.packageDateId) });
-      if (!date || date.packageId !== input.packageId) throw new RegistrationError("Package date does not belong to package", 400);
-    }
+    if (input.packageDateId && !await departureAvailable(tx, input.packageId, pkgRow.type, input.packageDateId))
+      throw new RegistrationError(unavailableDeparture, 400);
     let price = await assistedPrice(tx, pkgRow.price, pkgRow.pricing_overrides, input.pilgrimType);
     let commissionAmount = 0;
     let agentRecord: any = null;

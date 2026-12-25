@@ -22,7 +22,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, bookingSchedule, flightOrigin, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -185,7 +185,7 @@ export default function AgentClients() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [regStep, setRegStep] = useState(1);
   const registrationCheckout = useRef<string | undefined>(undefined);
-  const batchRegistration = useRef<{ id: string; checkoutIds: string[] } | null>(null);
+  const batchRegistration = useRef<{ id: string; checkoutIds: Map<string, string> } | null>(null);
   const scannedUploads = useRef(new Map<string, Promise<unknown>>());
   const [savedOnlineBooking, setSavedOnlineBooking] = useState<string | null>(null);
   const openingPayment = useRef(false);
@@ -218,14 +218,19 @@ export default function AgentClients() {
   const req  = (name: string) => cfg(name).visible && cfg(name).required;
   const lbl  = (name: string, label: string) => <>{label}{req(name) && <span className="text-red-500 ml-0.5 font-black normal-case">*</span>}</>;
 
-  const { data, isLoading } = useQuery<{ clients: AgentClient[]; total: number }>({
+  const { data, isLoading, isError: clientsError, refetch: retryClients } = useQuery<{ clients: AgentClient[]; total: number }>({
     queryKey: ["agent-clients", page, search, statusFilter],
     queryFn: () => {
       const offset = (page - 1) * pageSize;
       const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
       if (search.trim()) params.set("search", search.trim());
       if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
-      return fetch(`/api/agent/clients?${params}`, { credentials: "include" }).then(r => r.json());
+      return fetch(`/api/agent/clients?${params}`, { credentials: "include" }).then(async r => {
+        if (!r.ok) throw new Error("Could not load clients");
+        const page = await r.json();
+        if (!Array.isArray(page?.clients)) throw new Error("Could not load clients");
+        return page;
+      });
     },
     staleTime: 15000,
   });
@@ -251,13 +256,17 @@ export default function AgentClients() {
     staleTime: 30000,
   });
   const walletBalance = walletData?.balance ?? 0;
-  const batchPaymentReady = paystackEnabled || batchPilgrims.every((_, i) => batchPayments[i] === "wallet");
+
 
   const { isOnline, wasOffline } = useOnlineStatus();
 
-  const { data: pkgData } = useQuery<{ packages: Package[] }>({
+  const { data: pkgData, isError: packageError, refetch: retryPackages } = useQuery<{ packages: Package[] }>({
     queryKey: ["packages-active"],
-    queryFn: () => fetch("/api/packages?status=active&limit=50", { credentials: "include" }).then(r => r.json()),
+    queryFn: async () => {
+      const res = await fetch("/api/packages?status=active&limit=50", { credentials: "include" });
+      if (!res.ok) throw new Error("Could not load packages");
+      return res.json();
+    },
   });
 
   const { data: discountData } = useQuery<{ discounts: Array<{ packageId: string; discountValue: number; discountType: string }>; commissionRate: number; commissionType: string }>({
@@ -282,6 +291,9 @@ export default function AgentClients() {
     setDialogOpen(true);
   }, [searchStr, packages]);
   const selectedPkg = packages.find(p => p.id === form.packageId);
+  const schedule = bookingSchedule(selectedPkg);
+  const currentCity = schedule.available.find(d => d.id === form.packageDateId);
+  const displayedCity = currentCity ? flightOrigin(currentCity) : departureCityFilter;
   const specialRequestAddons = parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type);
   const selectedSingleAddons = form.specialRequestAddonIds.filter(id => specialRequestAddons.some(item => item.enabled && item.id === id));
 
@@ -325,6 +337,7 @@ export default function AgentClients() {
 
   const resetWizardState = () => {
     setResult(null);
+    setPhoneCode("+234"); setAiFields([]); setDepartureCityFilter("");
     registrationCheckout.current = undefined;
     batchRegistration.current = null;
     scannedUploads.current.clear();
@@ -421,11 +434,17 @@ export default function AgentClients() {
   // BUG FIX #12: Double-submit guard ref
   const submittingRef = useRef(false);
 
-  const paymentReady = form.paymentMethod === "wallet" ? walletBalance >= singleTotalPrice : paystackEnabled;
+  const paymentReady = isOnline && !!selectedPkg && (form.paymentMethod === "wallet" ? walletBalance >= singleTotalPrice : paystackEnabled);
+  const batchPaymentReady = isOnline && !!selectedPkg && (paystackEnabled || batchPilgrims.every((_, i) => batchPayments[i] === "wallet"));
   const handleSubmit = () => {
     if (!paymentReady) return;
     // BUG FIX #12: Prevent double-submit on rapid clicks
-    if (submittingRef.current || registerMutation.isPending) return;
+    if (submittingRef.current || registerMutation.isPending || !paymentReady) return;
+    if (!schedule.valid(form.packageDateId)) {
+      setRegStep(1);
+      toast({ title: "Choose an available flight schedule", variant: "destructive" });
+      return;
+    }
     submittingRef.current = true;
     // Only submit when user is on the final payment step
     if (!form.packageId) { submittingRef.current = false; toast({ title: "Select a package", variant: "destructive" }); return; }
@@ -491,6 +510,7 @@ export default function AgentClients() {
 
   const set = useCallback((k: string, v: string | boolean) => {
     setAiFields(prev => prev.includes(k) ? prev.filter(f => f !== k) : prev);
+    if (k === "packageId") setDepartureCityFilter("");
     setForm(f => {
       const next = { ...f, [k]: v };
       if (k === "packageId") {
@@ -571,6 +591,10 @@ export default function AgentClients() {
       {/* Client List */}
       {isLoading ? (
         <div className="space-y-3">{[1,2,3,4].map(i => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>
+      ) : clientsError && !data ? (
+        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          We couldn’t load your clients. <Button variant="link" onClick={() => void retryClients()}>Try again</Button>
+        </div>
       ) : clients.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-[#CBD5E1] flex flex-col items-center justify-center py-20 text-center">
           <div className="w-16 h-16 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center mb-4">
@@ -851,7 +875,7 @@ export default function AgentClients() {
                 <WifiOff className="w-4 h-4 text-amber-600 flex-shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-amber-800">No internet connection</p>
-                  <p className="text-xs text-amber-600">Your progress is saved locally. Submit when connection is restored.</p>
+                  <p className="text-xs text-amber-600">Keep this page open. You can submit when your connection returns.</p>
                 </div>
               </div>
             )}
@@ -881,6 +905,7 @@ export default function AgentClients() {
                   <Label className="text-xs font-black text-[#1C1F66] uppercase tracking-wide flex items-center gap-1">
                     <Package className="w-3.5 h-3.5" /> Select Package <span className="text-red-500">*</span>
                   </Label>
+                  {packageError && <div role="alert" className="text-sm text-amber-800">Couldn’t load packages. <Button variant="link" onClick={() => void retryPackages()}>Try again</Button></div>}
                   <Select value={form.packageId} onValueChange={v => set("packageId", v)}>
                     <SelectTrigger className="rounded-xl border-[#E2E8F0] h-14 bg-white text-base">
                       <SelectValue placeholder="Choose a package…" />
@@ -937,10 +962,11 @@ export default function AgentClients() {
                     </div>
                     );
                   })()}
-                  {selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && (() => {
-                    const departureCities = [...new Set(selectedPkg.packageDates.map((d: any) => (d.outboundRoute || "").split("-")[0].trim()).filter(Boolean))];
-                    const filteredDates = departureCityFilter
-                      ? selectedPkg.packageDates.filter((d: any) => (d.outboundRoute || "").startsWith(departureCityFilter))
+                  {schedule.required && (() => {
+                    if (!schedule.available.length) return <p role="alert" className="text-sm text-amber-800">No upcoming flights are available. Choose another package.</p>;
+                    const departureCities = [...new Set(schedule.available.map(flightOrigin))];
+                    const filteredDates = displayedCity
+                      ? schedule.available.filter(d => flightOrigin(d) === displayedCity)
                       : [];
                     return (
                       <div className="space-y-3 mt-4">
@@ -951,9 +977,9 @@ export default function AgentClients() {
                           <div className="flex gap-2 mt-1.5">
                             {departureCities.map((city: string) => (
                               <button key={city} type="button"
-                                onClick={() => { setDepartureCityFilter(departureCityFilter === city ? "" : city); set("packageDateId", ""); }}
+                                onClick={() => { setDepartureCityFilter(displayedCity === city ? "" : city); set("packageDateId", ""); }}
                                 className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all border-2 ${
-                                  departureCityFilter === city
+                                  displayedCity === city
                                     ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]"
                                     : "border-[#DCE3F0] bg-white text-[#64748B] hover:border-[#2D3199]/40"
                                 }`}>
@@ -962,14 +988,14 @@ export default function AgentClients() {
                             ))}
                           </div>
                         </div>
-                        {departureCityFilter ? (
+                        {displayedCity ? (
                           <div className="space-y-1.5">
                             <Label className="text-xs font-black text-[#1C1F66] uppercase tracking-wide flex items-center gap-1">
                               Flight Schedule <span className="text-red-500">*</span>
                             </Label>
                             <Select value={form.packageDateId} onValueChange={v => set("packageDateId", v)}>
                               <SelectTrigger className="rounded-xl border-[#E2E8F0] h-14 bg-white text-base">
-                                <SelectValue placeholder={`Select a ${departureCityFilter} flight…`} />
+                                <SelectValue placeholder={`Select a ${displayedCity} flight…`} />
                               </SelectTrigger>
                               <SelectContent>
                                 {[...filteredDates]
@@ -1000,6 +1026,7 @@ export default function AgentClients() {
                     maxPilgrims={10}
                     formConfig={cfg}
                     onBatchReady={(pilgrims) => {
+                      setBatchPayments([]);
                       setBatchPilgrims(pilgrims.map(p => ({
                         ...p,
                         packageDateId: p.packageDateId || form.packageDateId || undefined,
@@ -1166,14 +1193,14 @@ export default function AgentClients() {
                                 compact
                               />
                             </div>
-                            {selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && (
+                            {schedule.required && (
                               <div className="col-span-2">
                                 <label className="text-[10px] font-bold text-[#64748B] uppercase">Flight Schedule *</label>
                                 <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm font-semibold text-[#0F172A]"
                                   value={ap.packageDateId || ""}
                                   onChange={e => updateAP({ packageDateId: e.target.value || undefined })}>
                                   <option value="">Select a flight schedule…</option>
-                                  {[...selectedPkg.packageDates].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
+                                  {[...schedule.available].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
                                     <option key={d.id} value={d.id}>
                                       {formatDate(d.outbound)} - {formatDate(d.returnDate)} ({d.outboundRoute} | {d.returnRoute}) via {d.airline}
                                     </option>
@@ -1214,8 +1241,14 @@ export default function AgentClients() {
                               <Button type="button" onClick={() => setBatchActiveIndex(i => i + 1)} className="rounded-xl text-xs font-black h-9 bg-[#2D3199] text-white">Next →</Button>
                             ) : (
                               <Button type="button" onClick={() => {
-                                if (selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0) {
-                                  const missingDate = batchPilgrims.find(p => !p.packageDateId);
+                                const issue = batchDetailsIssue(batchPilgrims, cfg);
+                                if (issue) {
+                                  setBatchActiveIndex(issue.index);
+                                  toast({ title: "Check traveller " + (issue.index + 1), description: issue.message, variant: "destructive" });
+                                  return;
+                                }
+                                if (schedule.required) {
+                                  const missingDate = batchPilgrims.find(p => !schedule.valid(p.packageDateId));
                                   if (missingDate) {
                                     const idx = batchPilgrims.indexOf(missingDate);
                                     setBatchActiveIndex(idx);
@@ -1223,7 +1256,7 @@ export default function AgentClients() {
                                     return;
                                   }
                                 }
-                                setBatchPayments(batchPilgrims.map(() => "paystack"));
+                                setBatchPayments(prev => batchPilgrims.map((_, i) => prev[i] ?? "paystack"));
                                 setBatchStep("payment");
                               }} className="rounded-xl text-xs font-black h-9 bg-[#FF3B00] text-white">Continue to Payment →</Button>
                             )}
@@ -1292,6 +1325,11 @@ export default function AgentClients() {
                     )}
                     <Button type="button" disabled={isBatchSubmitting || !batchPaymentReady} onClick={async () => {
                       if (submittingRef.current || isBatchSubmitting || !batchPaymentReady) return;
+                      if (schedule.required && batchPilgrims.some(p => !schedule.valid(p.packageDateId || form.packageDateId))) {
+                        setBatchStep("details");
+                        toast({ title: "Select an available flight for each traveller", variant: "destructive" });
+                        return;
+                      }
 
                       // Wallet balance check for batch
                       const totalWalletRequired = batchPilgrims.reduce((acc, p, i) => {
@@ -1312,7 +1350,7 @@ export default function AgentClients() {
 
                       submittingRef.current = true;
                       setIsBatchSubmitting(true); setBatchProgress(0);
-                      batchRegistration.current ??= { id: crypto.randomUUID(), checkoutIds: batchPilgrims.map(() => crypto.randomUUID()) };
+                      batchRegistration.current ??= { id: crypto.randomUUID(), checkoutIds: new Map() };
                       const { id: batchId, checkoutIds } = batchRegistration.current;
                       const results: { name: string; success: boolean; reference?: string; error?: string }[] = [];
                       for (let i = 0; i < batchPilgrims.length; i++) {
@@ -1320,6 +1358,7 @@ export default function AgentClients() {
                         setBatchProgress(i + 1);
                         const detType = detectPilgrimType(p.dateOfBirth);
                         try {
+                          if (!checkoutIds.has(p.id)) checkoutIds.set(p.id, crypto.randomUUID());
                           const data = await registerMutation.mutateAsync({
                             packageId: form.packageId,
                             packageDateId: p.packageDateId || form.packageDateId || undefined,
@@ -1357,7 +1396,7 @@ export default function AgentClients() {
                               detType === "infant" ? childInfantPricing.infantPrice : detType === "child" ? childInfantPricing.childPrice : 0,
                               calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []),
                             ) } : onlineRegistration),
-                            checkoutId: checkoutIds[i],
+                            checkoutId: checkoutIds.get(p.id),
                             pilgrimType: detType,
                             batchId,
                           });
@@ -1405,6 +1444,7 @@ export default function AgentClients() {
                       if (data.dateOfBirth) extracted.push("dateOfBirth");
                       if (data.gender) extracted.push("gender");
                       if (data.nationality) extracted.push("nationality");
+                      if (data.dateOfBirth) setPilgrimType(detectPilgrimType(data.dateOfBirth));
                       setAiFields(prev => Array.from(new Set([...prev, ...extracted])));
                       setForm(f => ({
                         ...f,
@@ -1840,6 +1880,7 @@ export default function AgentClients() {
                   {!isOpeningPayment && (
                     <Button type="button" onClick={() => {
                       setResult(null);
+                      setPhoneCode("+234"); setAiFields([]);
                       registrationCheckout.current = undefined;
                       batchRegistration.current = null;
                       scannedUploads.current.clear();
@@ -1857,7 +1898,7 @@ export default function AgentClients() {
               ) : (
                 <>
                   {regStep > 1 ? (
-                    <Button type="button" variant="outline" onClick={() => setRegStep(s => s - 1)} className="w-full sm:w-auto rounded-xl border-[#E2E8F0] text-[#64748B] hover:bg-[#F1F5F9] font-bold h-12 px-6">
+                    <Button type="button" variant="outline" disabled={registerMutation.isPending} onClick={() => setRegStep(s => s - 1)} className="w-full sm:w-auto rounded-xl border-[#E2E8F0] text-[#64748B] hover:bg-[#F1F5F9] font-bold h-12 px-6">
                       <ChevronLeft className="w-4 h-4 mr-2" /> Back
                     </Button>
                   ) : (
@@ -1869,29 +1910,29 @@ export default function AgentClients() {
                   {regStep < 5 ? (
                     <Button type="button" onClick={() => {
                       if (regStep === 1) {
-                        if (!form.packageId) { toast({ title: "Select a package", variant: "destructive" }); return; }
-                        if (selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && !form.packageDateId) {
+                        if (!selectedPkg) { toast({ title: "Select a package", variant: "destructive" }); return; }
+                        if (!schedule.valid(form.packageDateId)) {
                           toast({ title: "Select a flight schedule", description: "Flight schedule is required for Umrah packages.", variant: "destructive" });
                           return;
                         }
                       }
                       if (regStep === 2) {
                         const { valid, missingFields } = validateRequiredFields(cfg, form,
-                          ["passportNumber", "passportIssueDate", "passportExpiry", "passportCopyUrl"]);
+                          ["passportNumber", "passportIssueDate", "passportExpiry", "passportCopyUrl", "profilePhotoUrl", "visaNumber"]);
                         if (!valid) {
                           toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" }); return;
                         }
                       }
                       if (regStep === 3) {
                         const { valid, missingFields } = validateRequiredFields(cfg, form,
-                          ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "profilePhotoUrl"]);
+                          ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "maritalStatus", "partner"]);
                         if (!valid) {
                           toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" }); return;
                         }
                       }
                       if (regStep === 4) {
                         const { valid, missingFields } = validateRequiredFields(cfg, form,
-                          ["phone", "email", "country", "city"]);
+                          ["phone", "email", "country", "city", "address"]);
                         if (!valid) {
                           toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" }); return;
                         }

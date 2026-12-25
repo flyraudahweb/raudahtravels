@@ -2461,6 +2461,37 @@ describe("package checkout consistency", () => {
     expect((await wallet()).status).toBe(403);
   });
 
+  it("accepts shared Umrah flights and rejects unavailable dates before reserving places or debiting agents", async () => {
+    const packageId = await packageWithCapacity(6);
+    const otherPackage = await packageWithCapacity(2);
+    const agentId = randomUUID(), schedule = randomUUID(), closed = randomUUID(), past = randomUUID(), other = randomUUID();
+    await module.db.insert(module.agentsTable).values({ id: agentId, userId: "user", businessName: "Agency", status: "active" });
+    await module.db.insert(module.agentWalletsTable).values({ id: randomUUID(), agentId, balance: "500000" });
+    const future = { outbound: "2099-01-01", returnDate: "2099-01-10", outboundRoute: "KANO-JEDDAH" };
+    await module.db.insert(module.packageDatesTable).values([
+      { ...future, id: schedule },
+      { ...future, id: closed, status: "closed" },
+      { ...future, id: past, outbound: "2000-01-01", returnDate: "2000-01-10" },
+      { ...future, id: other, packageId: otherPackage },
+    ]);
+    const submit = (packageDateId: string) => {
+      const body = { packageId, packageDateId, firstName: "Example", lastName: "Traveller", paymentMethod: "paystack" };
+      return Promise.all([
+        legacyRequest("/admin/book-pilgrim", "admin", { ...body, registrationId: randomUUID() }),
+        legacyRequest("/bookings", "other", { ...body, checkoutId: randomUUID() }),
+        legacyRequest("/agent/register-client", "user", { ...body, checkoutId: randomUUID() }),
+        legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "wallet", checkoutId: randomUUID() }),
+      ]);
+    };
+    for (const invalid of [closed, past, other]) {
+      expect((await submit(invalid)).map(r => r.status)).toEqual([400, 409, 400, 400]);
+    }
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(0);
+    expect(Number((await module.db.query.agentWalletsTable.findFirst())?.balance)).toBe(500000);
+    expect((await submit(schedule)).map(r => r.status)).toEqual([201, 201, 201, 201]);
+    expect((await module.db.query.bookingsTable.findMany()).map(row => row.packageDateId)).toEqual(Array(4).fill(schedule));
+  });
+
   it("saves exactly one staff booking on concurrent registration retries and rejects changed input", async () => {
     const packageId = await packageWithCapacity(1);
     const body = { registrationId: randomUUID(), firstName: "Guest", packageId, paymentMethod: "paystack" };

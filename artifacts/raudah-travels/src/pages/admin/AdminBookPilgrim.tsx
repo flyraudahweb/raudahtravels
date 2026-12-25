@@ -17,7 +17,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, bookingSchedule, flightOrigin, childCategory, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
@@ -98,10 +98,19 @@ async function fetchPackages(): Promise<{ packages: PackageOption[] }> {
   return r.json();
 }
 
-async function bookPilgrim(data: any): Promise<{ booking: any; reference: string }> {
+async function submitPilgrim(data: any, scans: Map<string, Promise<unknown>>): Promise<{ booking: any; reference: string }> {
+  // Reuse uploaded URLs on retries so the same registration has the same payload.
+  async function upload(value: unknown, folder: "passports" | "photos") {
+    if (typeof value !== "string" || !value.startsWith("data:")) return value;
+    const key = folder + ":" + value;
+    const pending = scans.get(key) ?? uploadScannedImage(value, folder);
+    scans.set(key, pending);
+    try { return await pending; }
+    catch (error) { scans.delete(key); throw error; }
+  }
   const [passportCopyUrl, profilePhotoUrl] = await Promise.all([
-    uploadScannedImage(data.passportCopyUrl, "passports"),
-    uploadScannedImage(data.profilePhotoUrl, "photos"),
+    upload(data.passportCopyUrl, "passports"),
+    upload(data.profilePhotoUrl, "photos"),
   ]);
   const r = await fetch("/api/admin/book-pilgrim", {
     method: "POST", credentials: "include",
@@ -322,6 +331,8 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   const paymentLock = useRef(false);
   const registering = useRef(false);
   const registrationId = useRef("");
+  const scans = useRef(new Map<string, Promise<unknown>>());
+  const bookPilgrim = (data: Record<string, unknown>) => submitPilgrim(data, scans.current);
   const batchKeys = useRef(new Map<string, string>());
   function keyFor(person: string) {
     if (!batchKeys.current.has(person)) batchKeys.current.set(person, crypto.randomUUID());
@@ -411,6 +422,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   // Save draft on changes
   useEffect(() => {
     if (!isRestored) return;
+    if (step === 6 && result?.failed) return;
     try {
       if (step === 6) {
         localStorage.removeItem(draftKey);
@@ -419,9 +431,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       registrationId.current ||= crypto.randomUUID();
       localStorage.setItem(draftKey, JSON.stringify({ registrationId: registrationId.current, packageId, packageDateId, pilgrim, travel, step, phoneCode, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission }));
     } catch { /* Keep the in-memory form usable when storage is unavailable. */ }
-  }, [packageId, packageDateId, pilgrim, travel, step, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission]);
+  }, [packageId, packageDateId, pilgrim, travel, step, result?.failed, phoneCode, isRestored, pilgrimType, childEntries, selectedAgentId, waitForAgent, customCommission]);
 
-  const { data: pkgData } = useQuery({ queryKey: ["packages-for-booking"], queryFn: fetchPackages });
+  const { data: pkgData, isError: packageError, refetch: retryPackages } = useQuery({ queryKey: ["packages-for-booking"], queryFn: fetchPackages });
 
   const { data: agentsList } = useQuery({
     queryKey: ["admin-agents-list"],
@@ -448,7 +460,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   });
   const paystackEnabled = appConfig?.paystackEnabled === true;
   const approvalRequested = Boolean(canTakePayment && selectedAgentId && waitForAgent);
-  const canRegister = !canTakePayment || paystackEnabled || approvalRequested;
+  const canRegister = isOnline && !!pkgData && !packageError && (!canTakePayment || paystackEnabled || approvalRequested);
 
   useEffect(() => {
     if (!paystackScriptLoaded.current) {
@@ -461,6 +473,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   }, []);
   const packages    = pkgData?.packages || [];
   const selectedPkg = packages.find(p => p.id === packageId);
+  const schedule = bookingSchedule(selectedPkg);
+  const currentCity = schedule.available.find(d => d.id === packageDateId);
+  const displayedCity = currentCity ? flightOrigin(currentCity) : departureCityFilter;
   const specialRequestAddons = useMemo(
     () => parseSpecialRequestAddons(pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type),
     [pubSettings?.["special_request_addons"], selectedPkg?.name, selectedPkg?.type],
@@ -535,7 +550,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
   const showAdditionalSection = show("maritalStatus") || show("levelOfStudy") || show("partner") || show("underCover") || show("observation");
 
   const handlePaystackPayment = async (bookingId: string) => {
-    if (!canTakePayment || paymentLock.current || !paystackEnabled || paidIds.includes(bookingId)) return;
+    if (!isOnline || !canTakePayment || paymentLock.current || !paystackEnabled || paidIds.includes(bookingId)) return;
     paymentLock.current = true;
     setPaying(true);
     const finish = () => { paymentLock.current = false; setPaying(false); };
@@ -634,6 +649,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       // Save the reference before opening Paystack. Cancellation resumes this
       // booking instead of sending the registration request again.
       const failed = childEntries.length - linked.length;
+      if (failed) registering.current = false;
       setResult({ reference: data.reference, bookingId: data.booking.id, linked, failed });
       setStep(6);
       if (!failed && canTakePayment && !approvalRequested) await handlePaystackPayment(data.booking.id);
@@ -644,8 +660,21 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     },
   });
 
+  const checkChildren = () => {
+    const index = childEntries.findIndex(child => !child.firstName?.trim() || !child.lastName?.trim() || !childCategory(child.dateOfBirth));
+    if (index < 0) return true;
+    setStep(3);
+    toast({ title: "Check child or infant " + (index + 1), description: "Enter both names and a valid date of birth for a traveller under 12.", variant: "destructive" });
+    return false;
+  };
+
   const handleFinish = () => {
-    if (!packageId) { toast({ title: "Select a package", variant: "destructive" }); return; }
+    if (!checkChildren()) return;
+    if (!selectedPkg || !schedule.valid(packageDateId)) {
+      setStep(1);
+      toast({ title: "Check your package and departure", description: "Choose an available package and flight before continuing.", variant: "destructive" });
+      return;
+    }
     if (req("firstName") && !pilgrim.firstName) { toast({ title: "First name is required", variant: "destructive" }); return; }
     if (req("lastName") && !pilgrim.lastName) { toast({ title: "Last name is required", variant: "destructive" }); return; }
     if (req("gender") && !pilgrim.gender) { toast({ title: "Sex is required", variant: "destructive" }); return; }
@@ -678,16 +707,16 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
 
   const handleNext = () => {
     if (step === 1) {
-      if (!packageId) {
+      if (!selectedPkg) {
         toast({ title: "Please select a package", variant: "destructive" }); return;
       }
-      if (selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && !packageDateId) {
+      if (!schedule.valid(packageDateId)) {
         toast({ title: "Please select a flight schedule", variant: "destructive" }); return;
       }
     }
     if (step === 2) {
       const { valid, missingFields } = validateRequiredFields(cfg, pilgrim,
-        ["passportNumber", "passportIssueDate", "passportExpiry", "passportIssuingAuthority", "passportCopyUrl"]);
+        ["passportNumber", "passportIssueDate", "passportExpiry", "passportIssuingAuthority", "passportCopyUrl", "profilePhotoUrl", "visaNumber"]);
       if (!valid) {
         toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" }); return;
       }
@@ -704,8 +733,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       }
     }
     if (step === 3) {
+      if (!checkChildren()) return;
       const { valid, missingFields } = validateRequiredFields(cfg, pilgrim,
-        ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "placeOfBirth", "profilePhotoUrl"]);
+        ["firstName", "lastName", "dateOfBirth", "gender", "nationality", "placeOfBirth", "maritalStatus", "partner"]);
       if (!valid) {
         toast({ title: "Required fields missing", description: missingFields.map(f => f.label).join(", "), variant: "destructive" }); return;
       }
@@ -724,6 +754,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     registering.current = false;
     registrationId.current = "";
     batchKeys.current.clear();
+    scans.current.clear();
+    setPhoneCode("+234");
+    setAiFields([]);
     setPaidIds([]);
     try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
     setStep(1); setResult(null); setPackageId(""); setPackageDateId(""); setDepartureCityFilter("");
@@ -741,7 +774,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
     registering.current = false;
     registrationId.current = "";
     batchKeys.current.clear();
+    scans.current.clear();
+    setPhoneCode("+234");
+    setAiFields([]);
     setPaidIds([]);
+    setCustomCommission("");
     // Keep packageId, but reset personal details and add-ons
     setResult(null);
     setPilgrim(DEFAULT_PILGRIM);
@@ -758,7 +795,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
       if (!canTakePayment) return <span className="text-sm text-slate-600">Awaiting online payment</span>;
       if (paidIds.includes(id)) return <span className="text-sm font-semibold text-emerald-700">Payment verified</span>;
       if (approvalRequested) return <span className="text-sm font-semibold text-indigo-900">Awaiting agent wallet payment</span>;
-      return <Button size="sm" disabled={paying || !paystackEnabled} onClick={() => void handlePaystackPayment(id)}>Pay Online</Button>;
+      return <Button size="sm" disabled={paying || !paystackEnabled || !isOnline} onClick={() => void handlePaystackPayment(id)}>Pay Online</Button>;
     };
     const successes = batchResults.filter(r => r.success);
     return (
@@ -768,12 +805,12 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
         </div>
         <div>
           <h2 className="text-2xl font-black text-[#0F172A]">
-            {isBatch ? `${successes.length} Booking${successes.length !== 1 ? "s" : ""} Created!` : "Booking Created!"}
+            {isBatch ? `${successes.length} Booking${successes.length !== 1 ? "s" : ""} Created!` : result?.failed ? "Family registration incomplete" : "Booking Created!"}
           </h2>
           <p className="text-[#64748B] mt-1">
             {isBatch
               ? `${successes.length} of ${batchResults.length} pilgrim(s) registered successfully`
-              : "The pilgrim has been successfully registered"}
+              : result?.failed ? "The main booking is saved. Retry to finish registering the family." : "The pilgrim has been successfully registered"}
           </p>
         </div>
         {isBatch ? (
@@ -793,28 +830,29 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
           <div className="bg-[#F0F2FF] rounded-2xl p-6">
             <p className="text-xs font-bold text-[#2D3199] uppercase tracking-widest mb-2">Reference Number</p>
             <p className="text-3xl font-black text-[#0F172A] font-mono">{result!.reference}</p>
-            <div className="mt-3">{payAction(result!.bookingId)}</div>
+            {!result?.failed && <div className="mt-3">{payAction(result!.bookingId)}</div>}
           </div>
         )}
-        {!!result?.linked.length && !approvalRequested && <div className="space-y-2 text-sm">
+        {!!result?.linked.length && !result.failed && !approvalRequested && <div className="space-y-2 text-sm">
           {result.linked.map((child, index) => <div key={child} className="flex items-center justify-between">
             Child or infant {index + 1}{payAction(child)}
           </div>)}
         </div>}
+        {!!result?.failed && <Button disabled={bookMutation.isPending || !canRegister} onClick={handleFinish}>Retry family registration</Button>}
         {!!result?.failed && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
-          {result.failed} child or infant registration(s) could not be confirmed. Check the saved bookings before retrying or taking payment.
+          {result.failed} child or infant registration(s) could not be confirmed. Retrying will reuse your saved booking references.
         </p>}
-        {approvalRequested && <WalletApprovals
+        {approvalRequested && !result?.failed && <WalletApprovals
           bookingIds={result ? [result.bookingId, ...result.linked] : successes.flatMap(r => r.bookingId ? [r.bookingId] : [])}
           onPaid={id => setPaidIds(prev => [...prev, id])} />}
         <div className="flex flex-col sm:flex-row gap-3">
-          {!isBatch && !paying && (
+          {!isBatch && !paying && !bookMutation.isPending && (
             <Button variant="outline" onClick={registerAnother} className="flex-1 rounded-xl border-[#DCE3F0]">
               <UserPlus className="w-4 h-4 mr-2" />
               Register Another for this Package
             </Button>
           )}
-          <Button variant="outline" onClick={resetForm} disabled={paying} className="flex-1 rounded-xl border-[#DCE3F0]">
+          <Button variant="outline" onClick={resetForm} disabled={paying || bookMutation.isPending} className="flex-1 rounded-xl border-[#DCE3F0]">
             Start New Booking
           </Button>
           <Link href="/admin/pilgrims" className="flex-1">
@@ -842,7 +880,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
             <WifiOff className="w-4 h-4 text-amber-600 flex-shrink-0" />
             <div>
               <p className="text-sm font-medium text-amber-800">No internet connection</p>
-              <p className="text-xs text-amber-600">Your progress is saved locally. Submit when connection is restored.</p>
+              <p className="text-xs text-amber-600">Keep this page open. You can submit when your connection returns.</p>
             </div>
           </div>
         )}
@@ -854,6 +892,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
         )}
         {step === 1 && canTakePayment && <div className="mb-5"><WalletApprovals /></div>}
         <StepIndicator current={step} />
+        {packageError && <div role="alert" className="my-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          Packages could not be loaded. <Button variant="link" onClick={() => void retryPackages()}>Try again</Button>
+        </div>}
 
         {/* ── Step 1: Package ──────────────────────────────────────── */}
         {step === 1 && (
@@ -910,7 +951,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 </div>
 
                 {/* Package list */}
-                {visiblePackages.length === 0 ? (
+                {!pkgData ? (packageError ? null : <p role="status">Loading packages…</p>) : visiblePackages.length === 0 ? (
                   <div className="text-center py-8 text-[#94A3B8]">
                     <Package className="w-8 h-8 mx-auto mb-2" />
                     <p className="text-sm">No packages match your search</p>
@@ -938,10 +979,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                   </div>
                 )}
 
-                {selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && (() => {
-                  const departureCities = [...new Set(selectedPkg.packageDates.map((d: any) => (d.outboundRoute || "").split("-")[0].trim()).filter(Boolean))];
-                  const filteredDates = departureCityFilter
-                    ? selectedPkg.packageDates.filter((d: any) => (d.outboundRoute || "").startsWith(departureCityFilter))
+                {schedule.required && (() => {
+                  if (!schedule.available.length) return <p role="alert" className="text-sm text-amber-800">No upcoming flights are available. Choose another package.</p>;
+                  const departureCities = [...new Set(schedule.available.map(flightOrigin))];
+                  const filteredDates = displayedCity
+                    ? schedule.available.filter(d => flightOrigin(d) === displayedCity)
                     : [];
                   return (
                     <div className="space-y-3 mt-4 border-t pt-4">
@@ -950,9 +992,9 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                         <div className="flex gap-2 mt-1.5">
                           {departureCities.map((city: string) => (
                             <button key={city} type="button"
-                              onClick={() => { setDepartureCityFilter(departureCityFilter === city ? "" : city); setPackageDateId(""); }}
+                              onClick={() => { setDepartureCityFilter(displayedCity === city ? "" : city); setPackageDateId(""); }}
                               className={`px-4 py-2 rounded-xl text-xs font-bold transition-all border-2 ${
-                                departureCityFilter === city
+                                displayedCity === city
                                   ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]"
                                   : "border-[#DCE3F0] bg-white text-[#64748B] hover:border-[#2D3199]/40"
                               }`}>
@@ -961,12 +1003,12 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                           ))}
                         </div>
                       </div>
-                      {departureCityFilter ? (
+                      {displayedCity ? (
                         <div>
                           <Label htmlFor="packageDateId" className="text-xs font-black text-[#1C1F66] uppercase tracking-wide">Flight Schedule <span className="text-red-500">*</span></Label>
                           <Select value={packageDateId} onValueChange={setPackageDateId}>
                             <SelectTrigger id="packageDateId" className="w-full rounded-xl border-[#E2E8F0] h-14 bg-white text-base">
-                              <SelectValue placeholder={`Select a ${departureCityFilter} flight...`} />
+                              <SelectValue placeholder={`Select a ${displayedCity} flight...`} />
                             </SelectTrigger>
                             <SelectContent>
                               {[...filteredDates]
@@ -1040,7 +1082,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
               <BatchPassportUpload
                 maxPilgrims={10}
                 formConfig={cfg}
-                packageDates={selectedPkg?.type === "umrah" ? selectedPkg.packageDates : []}
+                packageDates={schedule.available}
                 onBatchReady={(pilgrims) => {
                   setBatchPilgrims(pilgrims.map(p => ({
                     ...p,
@@ -1209,14 +1251,14 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                             compact
                           />
                         </div>
-                        {selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0 && (
+                        {schedule.required && (
                           <div className="col-span-2">
                             <label className="text-[10px] font-bold text-[#64748B] uppercase">Flight Schedule *</label>
                             <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-sm font-semibold text-[#0F172A]"
                               value={ap.packageDateId || ""}
                               onChange={e => updateAP({ packageDateId: e.target.value || undefined })}>
                               <option value="">Select a flight schedule…</option>
-                              {[...selectedPkg.packageDates].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
+                              {[...schedule.available].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
                                 <option key={d.id} value={d.id}>
                                   {formatDate(d.outbound)} - {formatDate(d.returnDate)} ({d.outboundRoute} | {d.returnRoute}) via {d.airline}
                                 </option>
@@ -1258,8 +1300,14 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                           <Button type="button" onClick={() => setBatchActiveIndex(i => i + 1)} className="rounded-xl text-xs font-black h-9 bg-[#2D3199] text-white">Next →</Button>
                         ) : (
                           <Button type="button" onClick={() => {
-                            if (selectedPkg?.type === "umrah" && selectedPkg.packageDates && selectedPkg.packageDates.length > 0) {
-                              const missingDate = batchPilgrims.find(p => !p.packageDateId);
+                            const issue = batchDetailsIssue(batchPilgrims, cfg);
+                            if (issue) {
+                              setBatchActiveIndex(issue.index);
+                              toast({ title: "Check traveller " + (issue.index + 1), description: issue.message, variant: "destructive" });
+                              return;
+                            }
+                            if (schedule.required) {
+                              const missingDate = batchPilgrims.find(p => !schedule.valid(p.packageDateId));
                               if (missingDate) {
                                 const idx = batchPilgrims.indexOf(missingDate);
                                 setBatchActiveIndex(idx);
@@ -1323,6 +1371,11 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 )}
                 <Button type="button" disabled={isBatchSubmitting || !canRegister} onClick={async () => {
                   if (registering.current || !canRegister) return;
+                  if (!selectedPkg || batchPilgrims.some(p => !schedule.valid(p.packageDateId || packageDateId))) {
+                    setBatchStep("details");
+                    toast({ title: "Check the flight schedules", description: "Select an available departure for each traveller.", variant: "destructive" });
+                    return;
+                  }
                   registering.current = true;
                   setIsBatchSubmitting(true); setBatchProgress(0);
                   const batchId = keyFor("batch");
@@ -1386,6 +1439,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
                 if (data.dateOfBirth) extracted.push("dateOfBirth");
                 if (data.gender) extracted.push("gender");
                 if (data.nationality) extracted.push("nationality");
+                if (data.dateOfBirth) setPilgrimType(detectPilgrimType(data.dateOfBirth));
                 setAiFields(prev => Array.from(new Set([...prev, ...extracted])));
                 setPilgrim(prev => ({
                   ...prev,
@@ -1882,7 +1936,7 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
             <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm">
               <p className="font-bold text-[#1C1F66]">{approvalRequested ? "Agent wallet · Approval required" : "Pay Online"}</p>
               <p className="mt-1 text-slate-700">{approvalRequested ? "The agent must approve the final balance in their Wallet before you can charge it." : !canTakePayment ? "This booking will be saved for online payment by an authorized colleague." : paystackEnabled
-                ? "Paystack opens after the booking is saved."
+                ? childEntries.length ? "Paystack opens for the main traveller first. Pay for each child separately after registration." : "Paystack opens after the booking is saved."
                 : "Online payment is currently unavailable. Please try again later."}</p>
             </div>
           </div>
@@ -1891,13 +1945,13 @@ export default function AdminBookPilgrim({ canTakePayment, staffId }: { canTakeP
         {/* Navigation */}
         <div className="flex gap-3 mt-8 pt-6 border-t border-[#F1F5F9] empty:hidden">
           {step > 1 && !batchMode && (
-            <Button variant="outline" onClick={() => setStep(s => s - 1)} className="rounded-xl border-[#DCE3F0] gap-2">
+            <Button variant="outline" disabled={bookMutation.isPending} onClick={() => setStep(s => s - 1)} className="rounded-xl border-[#DCE3F0] gap-2">
               <ChevronLeft className="w-4 h-4" /> Back
             </Button>
           )}
           <div className="flex-1" />
           {batchMode && step === 2 ? null : step < 5 ? (
-            <Button onClick={handleNext} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
+            <Button onClick={handleNext} disabled={step === 1 && schedule.required && !schedule.available.length} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
               Continue <ChevronRight className="w-4 h-4" />
             </Button>
           ) : (

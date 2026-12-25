@@ -61,10 +61,24 @@ export default function DashboardPayExisting() {
     }
   }, []);
 
+  const saved = booking as (typeof booking & {
+    reference?: string; fullName?: string;
+    packageDate?: { outbound?: string; outboundRoute?: string };
+  });
+  const departure = saved?.packageDate?.outbound || booking?.package?.departureDate;
   const totalPrice = booking ? Number(booking.totalPrice) : 0;
   const amountPaid = booking ? Number(booking.amountPaid) : 0;
   const amountDue = totalPrice - amountPaid;
   const canPay = paystackEnabled && amountDue > 0 && (booking?.status === "pending" || booking?.status === "confirmed");
+
+  useEffect(() => {
+    if (!user?.id || !booking?.packageId || (!paymentVerified && amountDue > 0)) return;
+    const key = "package-checkout:" + user.id + ":" + booking.packageId;
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(key) ?? "null");
+      if (stored?.bookingId === bookingId) sessionStorage.removeItem(key);
+    } catch { /* Storage is optional. */ }
+  }, [user?.id, booking?.packageId, bookingId, paymentVerified, amountDue]);
 
   const finishAttempt = () => {
     submitting.current = false;
@@ -280,10 +294,12 @@ export default function DashboardPayExisting() {
           <div className="flex items-start justify-between gap-4">
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-primary truncate">{(booking as any).package?.name ?? "Package"}</h3>
+              <p className="text-sm break-words">{[saved?.fullName, saved?.reference].filter(Boolean).join(" · ")}</p>
+              {saved?.packageDate?.outboundRoute && <p className="text-sm">{saved.packageDate.outboundRoute}</p>}
               <div className="flex flex-wrap gap-3 text-sm text-muted-foreground mt-1">
                 <span className="flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />
-                  {(booking as any).package?.departureDate
-                    ? new Date((booking as any).package.departureDate).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
+                  {departure
+                    ? new Date(departure).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
                     : "TBC"}
                 </span>
                 <span className="flex items-center gap-1"><Users className="w-3.5 h-3.5" />
