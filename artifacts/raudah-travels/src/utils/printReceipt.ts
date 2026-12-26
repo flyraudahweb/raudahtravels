@@ -9,6 +9,10 @@ export interface ReceiptData {
   pilgrimName?: string | null;
   packageName?: string | null;
   departureDate?: string | null;
+  returnDate?: string | null;
+  durationDays?: number | null;
+  roomType?: string | null;
+  packageIncludes?: string[] | string | null;
   bookingId?: string | null;
   breakdown?: {
     basePrice: number;
@@ -50,6 +54,50 @@ export function printReceipt(data: ReceiptData) {
   });
   const statusInfo = STATUS_LABELS[data.status] || STATUS_LABELS.pending;
   const methodLabel = METHOD_LABELS[data.method] || data.method.replace(/_/g, " ");
+  const formatTravelDate = (raw?: string | null) => {
+    if (!raw) return null;
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+    const d = dateOnly
+      ? new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])))
+      : new Date(raw);
+    return Number.isNaN(d.getTime())
+      ? null
+      : d.toLocaleDateString("en-GB", {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+          ...(dateOnly ? { timeZone: "UTC" } : {}),
+        });
+  };
+  const formatRoomLabel = (raw?: string | null) => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (lower === "quad" || lower === "4-person" || lower === "4 person") return "4-Person Room (Standard)";
+    if (lower === "triple" || lower === "3-person" || lower === "3 person") return "3-Person Room";
+    if (lower === "double" || lower === "2-person" || lower === "2 person") return "2-Person Room";
+    if (lower === "single" || lower === "1-person" || lower === "1 person") return "1-Person (Single) Room";
+    return trimmed;
+  };
+  const roomTypeDisplay = formatRoomLabel(data.roomType);
+  const depStr = formatTravelDate(data.departureDate);
+  const retStr = formatTravelDate(data.returnDate);
+  const daysStr = data.durationDays && data.durationDays > 0 ? `${data.durationDays} ${data.durationDays === 1 ? "day" : "days"}` : null;
+  const travelDatesLine = depStr && retStr
+    ? `${depStr} – ${retStr}${daysStr ? ` (${daysStr})` : ""}`
+    : depStr
+      ? `${depStr}${daysStr ? ` (${daysStr})` : ""}`
+      : daysStr;
+  const compactIncludes = (() => {
+    if (!data.packageIncludes) return null;
+    if (typeof data.packageIncludes === "string") return data.packageIncludes.trim() || null;
+    const cleaned = data.packageIncludes.map((s) => s.trim()).filter(Boolean);
+    if (cleaned.length === 0) return null;
+    const top = cleaned.slice(0, 4);
+    const extra = cleaned.length - top.length;
+    return extra > 0 ? `${top.join(" • ")} (+${extra} more)` : top.join(" • ");
+  })();
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -194,10 +242,20 @@ export function printReceipt(data: ReceiptData) {
         <span class="row-label">Package</span>
         <span class="row-value">${safe(data.packageName)}</span>
       </div>` : ""}
-      ${data.departureDate ? `
+      ${travelDatesLine ? `
       <div class="row">
-        <span class="row-label">Departure Date</span>
-        <span class="row-value">${new Date(data.departureDate).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</span>
+        <span class="row-label">Travel Dates</span>
+        <span class="row-value">${safe(travelDatesLine)}</span>
+      </div>` : ""}
+      ${roomTypeDisplay ? `
+      <div class="row">
+        <span class="row-label">Room Type</span>
+        <span class="row-value">${safe(roomTypeDisplay)}</span>
+      </div>` : ""}
+      ${compactIncludes ? `
+      <div class="row">
+        <span class="row-label">Package Includes</span>
+        <span class="row-value">${safe(compactIncludes)}</span>
       </div>` : ""}
     </div>` : ""}
 

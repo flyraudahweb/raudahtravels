@@ -253,6 +253,9 @@ export interface ReceiptData {
   email: string;
   bookingRef?: string;
   packageName?: string;
+  travelWindow?: string | null;
+  roomType?: string | null;
+  packageIncludes?: string | null;
   amount: number;
   method: string;
   reference?: string;
@@ -270,6 +273,9 @@ export function buildReceiptEmail(data: ReceiptData): string {
     ["Pilgrim Name", safe(data.pilgrimName)],
     data.bookingRef ? ["Booking Reference", safe(data.bookingRef)] : null,
     data.packageName ? ["Package", safe(data.packageName)] : null,
+    data.travelWindow ? ["Travel Dates", safe(data.travelWindow)] : null,
+    data.roomType ? ["Room Type", safe(data.roomType)] : null,
+    data.packageIncludes ? ["Package Includes", safe(data.packageIncludes)] : null,
     ["Amount Paid", `<span style="color:#2D3199;font-weight:800;">${amountStr}</span>`],
     ["Payment Method", methodLabel],
     data.reference ? ["Transaction Reference", safe(data.reference)] : null,

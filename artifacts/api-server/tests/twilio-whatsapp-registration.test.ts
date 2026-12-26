@@ -4610,4 +4610,424 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const afterMultiline = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(afterMultiline).toContain("Wheelchair at gate\nAlso diabetic meal");
   });
+
+  it("includes travel dates, duration days, room type, and package inclusions in WhatsApp booking confirmation and sets 24h hold", async () => {
+    // Set an earlier departure_date than the other seeded packages ('2027-02-01') so packageIds[0] is option #1
+    await dbModule.pool.query(
+      `UPDATE packages
+       SET departure_date = '2027-01-10',
+           return_date = '2027-01-24',
+           duration_days = 14,
+           inclusions = ARRAY['Return Flight', 'Umrah Visa', 'Makkah Hotel', 'Transfers', 'Breakfast']
+       WHERE id = $1`,
+      [packageIds[0]],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value, updated_at)
+       VALUES ($1, 'ai_registration_config', $2::jsonb, now())
+       ON CONFLICT (key) DO UPDATE
+       SET value = jsonb_set(COALESCE(site_settings.value::jsonb, '{}'::jsonb), '{autoApproveCleanRegistrations}', 'true'::jsonb),
+           updated_at = now()`,
+      [randomUUID(), JSON.stringify({ autoApproveCleanRegistrations: true })],
+    );
+
+    const waUser = "2348066112233";
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Zainab",
+        lastName: "Garba",
+        documentNumber: "G55667788",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1991-06-15",
+        sex: "F",
+        dateOfIssue: "2024-02-01",
+        dateOfExpiry: "2032-02-01",
+      },
+    });
+
+    await waTurn(waUser, "Hi");
+    await waTurn(waUser, "", "image");
+    await waTurn(waUser, "08066112233");
+    await waTurn(waUser, "1");
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1"); // Confirm & submit -> auto-approve booking
+
+    const replyTexts = mocks.twilioSend.mock.calls.map(([, r]) => String(r?.text || "")).join("\n");
+    expect(replyTexts).toContain("Registration Confirmed & Booking Created!");
+    expect(replyTexts).toContain("Travel Dates: 10 Jan 2027 – 24 Jan 2027 (14 days)");
+    expect(replyTexts).toContain("Room Type: 4-Person Room (Standard)");
+    expect(replyTexts).toContain("Package Includes: Return Flight • Umrah Visa • Makkah Hotel • Transfers (+1 more)");
+    expect(replyTexts).toContain("24 hours");
+
+    const [createdBk] = (
+      await dbModule.pool.query(
+        "SELECT id, reference, status, capacity_hold_expires_at, source FROM bookings WHERE passport_number = 'G55667788' ORDER BY created_at DESC LIMIT 1",
+      )
+    ).rows;
+    expect(createdBk).toBeTruthy();
+    expect(createdBk.source).toBe("whatsapp_ai");
+    expect(createdBk.capacity_hold_expires_at).not.toBeNull();
+    const holdHours = (new Date(createdBk.capacity_hold_expires_at).getTime() - Date.now()) / (60 * 60 * 1000);
+    expect(holdHours).toBeGreaterThan(23);
+    expect(holdHours).toBeLessThanOrEqual(24.1);
+  });
+
+  it("supports bulk direct messaging by package tier and specific package on the WhatsApp & Telegram desk", async () => {
+    const econPkgId = randomUUID();
+    const luxPkgId = randomUUID();
+    const archivedEconPkgId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO packages (id, name, type, category, description, price, duration_days, departure_date, return_date, capacity, max_capacity, current_bookings, status, is_active)
+       VALUES
+         ($1, 'Ramadan Economy Umrah', 'umrah', 'budget', 'Economy package', '1200000', 10, '2027-05-01', '2027-05-11', 50, 50, 3, 'active', true),
+         ($2, 'Ramadan Luxury Umrah', 'umrah', 'premium', 'Luxury package', '3500000', 14, '2027-05-05', '2027-05-19', 50, 50, 1, 'active', true),
+         ($3, 'Archived 2025 Economy Umrah', 'umrah', 'budget', 'Archived historical package', '900000', 10, '2025-05-01', '2025-05-11', 50, 50, 1, 'archived', false)`,
+      [econPkgId, luxPkgId, archivedEconPkgId],
+    );
+
+    const p1 = randomUUID();
+    const p2 = randomUUID();
+    const p3 = randomUUID();
+    const p4 = randomUUID();
+    const p5 = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO profiles (id, clerk_user_id, email, full_name, phone, role, account_status)
+       VALUES
+         ($1, $2, 'econ1@example.test', 'Ibrahim Musa', '08031110001', 'user', 'active'),
+         ($3, $4, 'econ2@example.test', 'Halima Sani', '08031110002', 'user', 'active'),
+         ($5, $6, 'lux1@example.test', 'Alhaji Bello', '08031110003', 'user', 'active'),
+         ($7, $8, 'walkin-econ4@raudah.internal', 'Suleiman Garba', '08031110004', 'user', 'active'),
+         ($9, $10, 'archived-econ@example.test', 'Old Pilgrim', '08031110005', 'user', 'active')`,
+      [p1, `clerk-${p1}`, p2, `clerk-${p2}`, p3, `clerk-${p3}`, p4, `walkin-${p4}`, p5, `clerk-${p5}`],
+    );
+
+    const tgSessionId = randomUUID();
+    const staffWaSessionId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_sessions (id, channel, channel_user_id, display_name, status, current_step, collected_data, expires_at)
+       VALUES
+         ($1, 'telegram', '99001122', 'Halima Sani', 'approved', 'done', '{"actorRole":"user"}'::jsonb, now() + interval '7 days'),
+         ($2, 'whatsapp', '2348099998888', 'Staff Operator', 'approved', 'done', '{"actorRole":"staff"}'::jsonb, now() + interval '7 days')`,
+      [tgSessionId, staffWaSessionId],
+    );
+
+    await dbModule.pool.query(
+      `INSERT INTO bookings (id, reference, user_id, registered_by_staff_id, package_id, status, total_price, amount_paid, full_name, phone, room_preference, source, ai_session_id)
+       VALUES
+         ($1, 'RDH-ECON001', $2, NULL, $3, 'confirmed', '1200000', '1200000', 'Ibrahim Musa', '08031110001', 'Quad', 'direct', NULL),
+         ($4, 'RDH-ECON002', $5, NULL, $3, 'pending', '1200000', '0', 'Halima Sani', '08031110002', 'Quad', 'telegram_ai', $6),
+         ($7, 'RDH-LUX001', $8, NULL, $9, 'confirmed', '3500000', '3500000', 'Alhaji Bello', '08031110003', 'Double', 'direct', NULL),
+         ($10, 'RDH-ECON003', $11, $12, $3, 'confirmed', '1200000', '1200000', 'Suleiman Garba', '08031110004', 'Triple', 'whatsapp_ai', $13),
+         ($14, 'RDH-ARC001', $15, NULL, $16, 'confirmed', '900000', '900000', 'Old Pilgrim', '08031110005', 'Quad', 'direct', NULL)`,
+      [
+        randomUUID(), p1, econPkgId,
+        randomUUID(), p2, tgSessionId,
+        randomUUID(), p3, luxPkgId,
+        randomUUID(), p4, staffProfileId, staffWaSessionId,
+        randomUUID(), p5, archivedEconPkgId,
+      ],
+    );
+
+    // 1. Unauthorized normal user is rejected
+    const forbidden = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/packages`, {
+      headers: { "x-test-user": `clerk-${p1}` },
+    });
+    expect(forbidden.status).toBe(403);
+
+    // 2. Staff with ai_registrations permission loads broadcast packages list (excludes archived packages)
+    const pkgRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/packages`, {
+      headers: { "x-test-user": "clerk-staff" },
+    });
+    expect(pkgRes.status).toBe(200);
+    const pkgJson = (await pkgRes.json()) as any;
+    const econOption = pkgJson.packages.find((p: any) => p.id === econPkgId);
+    expect(econOption).toMatchObject({ name: "Ramadan Economy Umrah", category: "budget", activeCount: 3 });
+    expect(pkgJson.packages.some((p: any) => p.id === archivedEconPkgId)).toBe(false);
+
+    // 3. Preview Economy (budget) tier -> matches Ibrahim + Suleiman (WhatsApp) + Halima (Telegram),
+    //    excludes Luxury Alhaji Bello AND archived Economy Old Pilgrim, and includes live preview metadata
+    const prevRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/preview`, {
+      method: "POST",
+      headers: { "x-test-user": "clerk-staff", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packageCategory: "budget",
+        packageId: "all",
+        bookingStatus: "active",
+        channel: "all",
+        sampleMessage: "Salam {name}, orientation for {package} ({days}) is tomorrow!",
+      }),
+    });
+    expect(prevRes.status).toBe(200);
+    const prevJson = (await prevRes.json()) as any;
+    expect(prevJson.totalBookingsMatched).toBe(3);
+    expect(prevJson.whatsappCount).toBe(2);
+    expect(prevJson.telegramCount).toBe(1);
+    expect(prevJson.sampleRecipients.some((r: any) => r.bookingReference === "RDH-LUX001")).toBe(false);
+    expect(prevJson.sampleRecipients.some((r: any) => r.bookingReference === "RDH-ARC001")).toBe(false);
+    const suleimanSample = prevJson.sampleRecipients.find((r: any) => r.bookingReference === "RDH-ECON003");
+    expect(suleimanSample).toMatchObject({
+      channel: "whatsapp",
+      pilgrimName: "Suleiman Garba",
+      departureDate: "2027-05-01",
+      returnDate: "2027-05-11",
+      durationDays: 10,
+      roomType: "3-Person Room",
+    });
+
+    // 4. Send bulk message to Economy (budget) package holders
+    mocks.twilioSend.mockClear();
+    mocks.telegramSend.mockClear();
+    const sendRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/send`, {
+      method: "POST",
+      headers: { "x-test-user": "clerk-staff", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packageCategory: "budget",
+        packageId: "all",
+        bookingStatus: "active",
+        channel: "all",
+        message: "Assalamu Alaikum {name}, departure briefing for {package} ({departure}, {days}) holds Friday 10am.",
+        confirm: true,
+      }),
+    });
+    expect(sendRes.status).toBe(200);
+    const sendJson = (await sendRes.json()) as any;
+    expect(sendJson.queuedCount).toBe(3);
+    expect(sendJson.whatsappCount).toBe(2);
+    expect(sendJson.telegramCount).toBe(1);
+
+    // Drain outbound queue and confirm both WhatsApp & Telegram personalized deliveries
+    while (await queue.processNextJob()) { /* drain */ }
+
+    const waBroadcasts = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348031110001");
+    expect(waBroadcasts).toHaveLength(1);
+    expect(String(waBroadcasts[0][1]?.text || "")).toContain("Ibrahim Musa");
+    expect(String(waBroadcasts[0][1]?.text || "")).toContain("Ramadan Economy Umrah");
+    expect(String(waBroadcasts[0][1]?.text || "")).toContain("10 days");
+
+    // Staff-registered booking MUST deliver to the pilgrim's phone, NEVER the staff operator's WhatsApp!
+    const staffRegisteredPilgrimWa = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348031110004");
+    expect(staffRegisteredPilgrimWa).toHaveLength(1);
+    expect(String(staffRegisteredPilgrimWa[0][1]?.text || "")).toContain("Suleiman Garba");
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348099998888")).toBe(false);
+
+    const tgBroadcasts = mocks.telegramSend.mock.calls.filter(([to]) => to === "99001122");
+    expect(tgBroadcasts).toHaveLength(1);
+    expect(String(tgBroadcasts[0][1]?.text || "")).toContain("Halima Sani");
+
+    // Luxury and archived Economy pilgrims must NOT have received the broadcast
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348031110003")).toBe(false);
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348031110005")).toBe(false);
+
+    // 5. Broadcast history shows completed delivery stats
+    const histRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/history`, {
+      headers: { "x-test-user": "clerk-staff" },
+    });
+    expect(histRes.status).toBe(200);
+    const histJson = (await histRes.json()) as any;
+    const entry = histJson.broadcasts.find((b: any) => b.broadcastId === sendJson.broadcastId);
+    expect(entry).toBeTruthy();
+    expect(entry.queuedCount).toBe(3);
+    expect(entry.delivery.completed).toBe(3);
+  });
+
+  it("sends unpaid booking payment reminders before 24h and cancels + releases slots with notice after 24h (protecting uploaded proofs)", async () => {
+    const holdPkgId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO packages (id, name, type, category, description, price, duration_days, departure_date, return_date, capacity, max_capacity, current_bookings, status, is_active)
+       VALUES ($1, 'Hold Test Umrah', 'umrah', 'standard', 'Test hold', '1500000', 12, '2027-06-01', '2027-06-13', 20, 20, 4, 'active', true)`,
+      [holdPkgId],
+    );
+
+    const onlineUserId = randomUUID();
+    const waUserId = randomUUID();
+    const proofUserId = randomUUID();
+    const staffClientUserId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO profiles (id, clerk_user_id, email, full_name, phone, role, account_status)
+       VALUES
+         ($1, $2, 'online-hold@example.test', 'Sadiq Umar', '08035550001', 'user', 'active'),
+         ($3, $4, 'walkin-wa-hold@raudah.internal', 'Aisha Lawal', '08035550002', 'user', 'active'),
+         ($5, $6, 'proof-hold@example.test', 'Kabir Danjuma', '08035550003', 'user', 'active'),
+         ($7, $8, 'walkin-staff-hold@raudah.internal', 'Maryam Idris', '08035550004', 'user', 'active')`,
+      [
+        onlineUserId, `clerk-${onlineUserId}`,
+        waUserId, `walkin-${waUserId}`,
+        proofUserId, `clerk-${proofUserId}`,
+        staffClientUserId, `walkin-${staffClientUserId}`,
+      ],
+    );
+
+    const waSessionId = randomUUID();
+    const staffHoldSessionId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_sessions (id, channel, channel_user_id, display_name, status, current_step, collected_data, expires_at)
+       VALUES
+         ($1, 'whatsapp', '2348035550002', 'Aisha Lawal', 'approved', 'done', '{"actorRole":"user"}'::jsonb, now() + interval '7 days'),
+         ($2, 'whatsapp', '2348099997777', 'Desk Officer', 'approved', 'done', '{"actorRole":"staff"}'::jsonb, now() + interval '7 days')`,
+      [waSessionId, staffHoldSessionId],
+    );
+
+    const onlineBkId = randomUUID();
+    const waBkId = randomUUID();
+    const proofBkId = randomUUID();
+    const staffClientBkId = randomUUID();
+
+    // Online booking (6h left) + Staff-registered booking (5h left) are in the <=12h reminder window;
+    // WA booking (20h left) is not yet in reminder window; Proof booking (4h left) has uploaded bank transfer proof (must be skipped!)
+    await dbModule.pool.query(
+      `INSERT INTO bookings (id, reference, user_id, agent_id, registered_by_staff_id, package_id, status, total_price, amount_paid, full_name, phone, room_preference, source, ai_session_id, capacity_hold_expires_at)
+       VALUES
+         ($1, 'RDH-HOLD-ONL', $2, NULL, NULL, $3, 'pending', '1500000', '0', 'Sadiq Umar', '08035550001', 'Quad', 'direct', NULL, now() + interval '6 hours'),
+         ($4, 'RDH-HOLD-WA', $5, NULL, NULL, $3, 'pending', '1500000', '0', 'Aisha Lawal', '08035550002', 'Quad', 'whatsapp_ai', $6, now() + interval '20 hours'),
+         ($7, 'RDH-HOLD-PRF', $8, NULL, NULL, $3, 'pending', '1500000', '0', 'Kabir Danjuma', '08035550003', 'Quad', 'direct', NULL, now() + interval '4 hours'),
+         ($9, 'RDH-HOLD-STF', $10, $11, $12, $3, 'pending', '1500000', '0', 'Maryam Idris', '08035550004', 'Quad', 'whatsapp_ai', $13, now() + interval '5 hours')`,
+      [
+        onlineBkId, onlineUserId, holdPkgId,
+        waBkId, waUserId, waSessionId,
+        proofBkId, proofUserId,
+        staffClientBkId, staffClientUserId, agentId, staffProfileId, staffHoldSessionId,
+      ],
+    );
+
+    await dbModule.pool.query(
+      `INSERT INTO payments (id, booking_id, user_id, amount, method, status, reference, proof_url)
+       VALUES ($1, $2, $3, '1500000', 'bank_transfer', 'pending', 'TRF-PROOF-001', 'https://r2.example.test/proof.jpg')`,
+      [randomUUID(), proofBkId, proofUserId],
+    );
+
+    // Seed an active wallet_approval + pending commission on the staff-registered booking
+    const staffBkBefore = await loadOrmBooking(staffClientBkId);
+    const snapshotBefore = walletApprovalsMod.approvalSnapshot(staffBkBefore);
+    const updatedAtBefore = staffBkBefore.updatedAt.getTime();
+    const walletApprovalId = randomUUID();
+    const commissionId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO wallet_approvals (id, booking_id, agent_id, staff_id, owner_id, amount, snapshot, expires_at)
+       VALUES ($1, $2, $3, $4, $5, '1500000', $6, now() + interval '12 hours')`,
+      [walletApprovalId, staffClientBkId, agentId, staffProfileId, agentProfileId, snapshotBefore],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO commissions (id, agent_id, booking_id, amount, status)
+       VALUES ($1, $2, $3, '50000', 'pending')`,
+      [commissionId, agentId, staffClientBkId],
+    );
+
+    const { sendUnpaidBookingReminders, expirePackageHolds } = await import("../src/services/payments/packageHolds");
+
+    // 1. Run reminders: onlineBkId & staffClientBkId should be reminded (waBkId has 20h left; proofBkId has uploaded bank proof)
+    mocks.twilioSend.mockClear();
+    const rem1 = await sendUnpaidBookingReminders();
+    expect(rem1.reminded).toBe(2);
+    while (await queue.processNextJob()) { /* drain */ }
+
+    // CRITICAL: Sending unpaid reminder MUST NOT mutate bookings.updated_at or invalidate active wallet approval snapshots!
+    const staffBkAfterReminder = await loadOrmBooking(staffClientBkId);
+    expect(staffBkAfterReminder.updatedAt.getTime()).toBe(updatedAtBefore);
+    expect(walletApprovalsMod.approvalSnapshot(staffBkAfterReminder)).toBe(snapshotBefore);
+
+    const onlineReminders = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550001");
+    expect(onlineReminders).toHaveLength(1);
+    expect(String(onlineReminders[0][1]?.text || "")).toContain("Payment Reminder");
+    expect(String(onlineReminders[0][1]?.text || "")).toContain("RDH-HOLD-ONL");
+    expect(String(onlineReminders[0][1]?.text || "")).toContain("24 hours");
+
+    // Staff-registered booking reminder notifies BOTH initiating staff (with Staff/Agent Notice) AND the pilgrim!
+    const staffReminderNotice = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348099997777");
+    expect(staffReminderNotice).toHaveLength(1);
+    expect(String(staffReminderNotice[0][1]?.text || "")).toContain("Staff/Agent Notice");
+    expect(String(staffReminderNotice[0][1]?.text || "")).toContain("Maryam Idris");
+    const staffClientReminder = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550004");
+    expect(staffClientReminder).toHaveLength(1);
+    expect(String(staffClientReminder[0][1]?.text || "")).toContain("Assalamu Alaikum Maryam Idris");
+
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348035550002")).toBe(false);
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348035550003")).toBe(false);
+
+    // In-app notification created for online user
+    const notif1 = (
+      await dbModule.pool.query("SELECT title, message FROM notifications WHERE user_id = $1", [onlineUserId])
+    ).rows;
+    expect(notif1.some((n: any) => String(n.title).includes("Payment Reminder"))).toBe(true);
+
+    // Re-running reminders does NOT send duplicates
+    const rem2 = await sendUnpaidBookingReminders();
+    expect(rem2.reminded).toBe(0);
+
+    // 2. Move all 4 bookings past 24-hour expiry and run expirePackageHolds()
+    await dbModule.pool.query(
+      `UPDATE bookings SET capacity_hold_expires_at = now() - interval '5 minutes' WHERE id IN ($1, $2, $3, $4)`,
+      [onlineBkId, waBkId, proofBkId, staffClientBkId],
+    );
+
+    mocks.twilioSend.mockClear();
+    await expirePackageHolds();
+    while (await queue.processNextJob()) { /* drain */ }
+
+    const rowsAfter = (
+      await dbModule.pool.query(
+        "SELECT id, status, custom_data FROM bookings WHERE id IN ($1, $2, $3, $4)",
+        [onlineBkId, waBkId, proofBkId, staffClientBkId],
+      )
+    ).rows;
+    const byId = new Map(rowsAfter.map((r: any) => [r.id, r]));
+    expect(byId.get(onlineBkId)?.status).toBe("cancelled");
+    expect(byId.get(onlineBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+    expect(byId.get(waBkId)?.status).toBe("cancelled");
+    expect(byId.get(waBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+    expect(byId.get(staffClientBkId)?.status).toBe("cancelled");
+    expect(byId.get(staffClientBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+    // Uploaded bank-transfer proof MUST protect the booking from auto-cancellation!
+    expect(byId.get(proofBkId)?.status).toBe("pending");
+
+    // Open wallet_approvals must be revoked and pending commissions cancelled!
+    const [waApprovalAfter] = (
+      await dbModule.pool.query("SELECT revoked_at FROM wallet_approvals WHERE id = $1", [walletApprovalId])
+    ).rows;
+    expect(waApprovalAfter?.revoked_at).not.toBeNull();
+    const [commAfter] = (
+      await dbModule.pool.query("SELECT status FROM commissions WHERE id = $1", [commissionId])
+    ).rows;
+    expect(commAfter?.status).toBe("cancelled");
+
+    // Package capacity released by 3 seats (4 -> 1 remaining for the protected proof booking)
+    const [pkgAfter] = (
+      await dbModule.pool.query("SELECT current_bookings FROM packages WHERE id = $1", [holdPkgId])
+    ).rows;
+    expect(Number(pkgAfter.current_bookings)).toBe(1);
+
+    // Online, WA self-booked, AND staff-registered (both staff + pilgrim) received clear cancellation notices
+    const onlineCancel = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550001");
+    expect(onlineCancel).toHaveLength(1);
+    expect(String(onlineCancel[0][1]?.text || "")).toContain("Booking Cancelled");
+    expect(String(onlineCancel[0][1]?.text || "")).toContain("24 hours");
+
+    const waCancel = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550002");
+    expect(waCancel).toHaveLength(1);
+    expect(String(waCancel[0][1]?.text || "")).toContain("Booking Cancelled");
+    expect(String(waCancel[0][1]?.text || "")).toContain("RDH-HOLD-WA");
+
+    const staffCancelNotice = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348099997777");
+    expect(staffCancelNotice).toHaveLength(1);
+    expect(String(staffCancelNotice[0][1]?.text || "")).toContain("Staff/Agent Notice");
+    expect(String(staffCancelNotice[0][1]?.text || "")).toContain("RDH-HOLD-STF");
+
+    const staffClientCancel = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550004");
+    expect(staffClientCancel).toHaveLength(1);
+    expect(String(staffClientCancel[0][1]?.text || "")).toContain("Booking Cancelled");
+    expect(String(staffClientCancel[0][1]?.text || "")).toContain("RDH-HOLD-STF");
+
+    // Proof-protected pilgrim received NO cancellation message
+    expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348035550003")).toBe(false);
+
+    // In-app cancellation notification created for online pilgrim
+    const notifAfter = (
+      await dbModule.pool.query("SELECT title FROM notifications WHERE user_id = $1", [onlineUserId])
+    ).rows;
+    expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
+  });
 });

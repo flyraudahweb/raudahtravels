@@ -19,6 +19,10 @@ import { getRegistrationConfig, resolveWhatsAppProvider } from "../registration/
 import { parseBookingSpecialRequestSnapshots } from "../specialRequests";
 import type { ChannelPaystackCheckout } from "./channelPaystack";
 import { packageBalanceKobo } from "./packagePaystack";
+import {
+  buildChatPackageInfoLines,
+  resolveBookingPackageSummary,
+} from "./packageSummary";
 
 export type DbExecutor = Pick<
   typeof db,
@@ -286,8 +290,12 @@ export async function enqueueChannelPaymentLink(
     id: string;
     reference: string | null;
     fullName?: string | null;
+    packageId?: string | null;
+    packageDateId?: string | null;
+    roomPreference?: string | null;
     specialRequests?: string | null;
     specialRequestAddons?: unknown;
+    capacityHoldExpiresAt?: Date | null;
   },
   paymentCheckout: ChannelPaystackCheckout,
   options: { dedupeKey: string; customMessage?: string; packageName?: string | null },
@@ -301,6 +309,19 @@ export async function enqueueChannelPaymentLink(
     ? addons.map((a) => formatAddonPriceLabel(a)).join(", ")
     : "";
   const specialNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
+  const packageSummary = booking.packageId
+    ? await resolveBookingPackageSummary(
+        {
+          packageId: booking.packageId,
+          packageDateId: booking.packageDateId ?? null,
+          roomPreference: booking.roomPreference ?? null,
+          specialRequestAddons: booking.specialRequestAddons,
+        },
+        executor,
+      ).catch(() => null)
+    : null;
+  const resolvedPackageName = options.packageName || packageSummary?.packageName || null;
+  const packageInfoLines = buildChatPackageInfoLines(packageSummary);
   const regConfig = await getRegistrationConfig().catch(() => null);
   const useTwilioTemplate =
     !options.customMessage &&
@@ -323,10 +344,12 @@ export async function enqueueChannelPaymentLink(
   const greeting = pilgrimName ? `Assalamu Alaikum ${pilgrimName},` : "Assalamu Alaikum,";
   const detailsLines = [
     `• Booking Ref: ${bookingRef}`,
-    ...(options.packageName ? [`• Package: ${options.packageName}`] : []),
+    ...(resolvedPackageName ? [`• Package: ${resolvedPackageName}`] : []),
+    ...packageInfoLines,
     ...(addonSummary ? [`• Special Upgrades: ${addonSummary}`] : []),
     ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
     `• Full Amount Due: ${formattedAmt}`,
+    "• Payment Hold: Complete payment within 24 hours to keep your reserved slot.",
   ].join("\n");
   const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
 
@@ -371,6 +394,8 @@ export async function enqueueChannelPaymentReceipt(
       reference: string | null;
       fullName?: string | null;
       packageId?: string | null;
+      packageDateId?: string | null;
+      roomPreference?: string | null;
       totalPrice: string;
       amountPaid: string;
       status: string;
@@ -473,7 +498,22 @@ export async function enqueueChannelPaymentReceipt(
     return { enqueued: 0 };
   }
 
-  const packageName = await resolvePackageName(params.booking.packageId, null, executor);
+  const packageSummary = params.booking.packageId
+    ? await resolveBookingPackageSummary(
+        {
+          packageId: params.booking.packageId,
+          packageDateId: params.booking.packageDateId ?? null,
+          roomPreference: params.booking.roomPreference ?? null,
+          specialRequestAddons: params.booking.specialRequestAddons,
+        },
+        executor,
+      ).catch(() => null)
+    : null;
+  const packageName =
+    packageSummary?.packageName ?? (await resolvePackageName(params.booking.packageId, null, executor));
+  const receiptPackageLines = buildChatPackageInfoLines(packageSummary, {
+    includeInclusions: true,
+  });
   const remainingKobo = Math.max(0, packageBalanceKobo(params.booking));
   const isPaidInFull = remainingKobo <= 0;
   const isPaymentArchived = Boolean(params.payment.isArchived);
@@ -516,6 +556,7 @@ export async function enqueueChannelPaymentReceipt(
       `• Booking Ref: ${bookingRef}`,
       `• Pilgrim: ${pilgrimName}`,
       ...(packageName ? [`• Package: ${packageName}`] : []),
+      ...receiptPackageLines,
       ...(receiptAddonSummary ? [`• Special Upgrades: ${receiptAddonSummary}`] : []),
       `• Amount Paid: ${amountPaidStr}`,
       `• Payment Method: ${methodLabel}`,

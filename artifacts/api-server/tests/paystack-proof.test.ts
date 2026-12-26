@@ -39,6 +39,32 @@ describe("canonical payment proof", () => {
       );
     }
   });
+  it("accepts OTA merchant branding metadata and custom_fields without breaking proof checks", () => {
+    expect(
+      matchesPaystackProof(
+        {
+          ...payment,
+          metadata: {
+            ...payment.metadata,
+            merchantName: "Raudah Travels & Tours",
+            custom_fields: [
+              {
+                display_name: "Merchant",
+                variable_name: "merchant_name",
+                value: "Raudah Travels & Tours",
+              },
+              {
+                display_name: "Booking Reference",
+                variable_name: "booking_reference",
+                value: "OTA-1",
+              },
+            ],
+          },
+        },
+        expected,
+      ),
+    ).toBe(true);
+  });
   it("allows reversed transactions only for refund reconciliation", () => {
     expect(
       matchesPaystackProof({ ...payment, status: "reversed" }, expected, true),

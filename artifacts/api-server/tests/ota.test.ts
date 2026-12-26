@@ -1143,6 +1143,48 @@ describe("Nuitee hotel checkout", () => {
     expect(calls).toBe(1);
   });
 
+  it("includes Raudah Travels & Tours merchant and booking custom_fields when initializing OTA Paystack checkout", async () => {
+    await setup();
+    const { quote, pricing } = await prepare();
+    booking = (await (await createHotel(quote, pricing.totalKobo)).json())
+      .booking;
+    const previousFetch = globalThis.fetch;
+    let initPayload: any = null;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("api.paystack.co/transaction/initialize")) {
+        initPayload = JSON.parse(String(init?.body || "{}"));
+      }
+      return previousFetch(input, init);
+    });
+    const res = await request(`/bookings/${booking.id}/pay`, "user", {});
+    expect(res.status).toBe(200);
+    expect(initPayload?.metadata).toMatchObject({
+      otaBookingId: booking.id,
+      type: "ota_booking",
+      merchantName: "Raudah Travels & Tours",
+    });
+    expect(initPayload?.metadata).not.toHaveProperty("bookingId");
+    expect(initPayload?.metadata?.custom_fields).toEqual(
+      expect.arrayContaining([
+        {
+          display_name: "Merchant",
+          variable_name: "merchant_name",
+          value: "Raudah Travels & Tours",
+        },
+        {
+          display_name: "Booking Reference",
+          variable_name: "booking_reference",
+          value: booking.reference,
+        },
+        {
+          display_name: "Service",
+          variable_name: "service_type",
+          value: "Hotel Booking",
+        },
+      ]),
+    );
+  });
+
   it("treats HTTP 200 no-availability correctly and blocks changed prebook totals", async () => {
     const state = await setup();
     state.noAvailability = true;

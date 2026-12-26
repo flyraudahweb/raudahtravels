@@ -40,6 +40,12 @@ import {
   requestBookingWalletApproval,
   getBookingWalletApprovalSummaries,
 } from "../services/payments/walletApprovals";
+import {
+  listBroadcastPackages,
+  previewPackageBroadcast,
+  sendPackageBroadcast,
+  listPackageBroadcastHistory,
+} from "../services/channels/PackageBroadcastService";
 
 
 const router = Router();
@@ -505,6 +511,110 @@ function mapConversationRow(r: ConversationListRawRow) {
     whatsappWindowOpen: Boolean(r.whatsapp_window_open),
   };
 }
+
+/* ── Bulk Direct Messaging by Package ──────────────────────────────────── */
+
+const broadcastFilterSchema = z.object({
+  packageId: z.string().max(120).optional().nullable(),
+  packageCategory: z.enum(["all", "budget", "standard", "premium"]).optional().default("all"),
+  bookingStatus: z.enum(["active", "confirmed", "pending"]).optional().default("active"),
+  channel: z.enum(["all", "whatsapp", "telegram"]).optional().default("all"),
+});
+
+const broadcastPreviewSchema = broadcastFilterSchema.extend({
+  sampleMessage: z.string().max(1500).optional(),
+});
+
+const broadcastSendSchema = broadcastFilterSchema.extend({
+  message: z.string().trim().min(5, "Message must be at least 5 characters").max(1500),
+  confirm: z.literal(true),
+});
+
+router.get(
+  "/admin/ai-registrations/broadcast/packages",
+  requireAiRegistrationAccess() as any,
+  async (_req, res) => {
+    try {
+      const packages = await listBroadcastPackages();
+      return res.json({ packages });
+    } catch (err) {
+      return res.status(500).json({ error: "Failed to load broadcast packages" });
+    }
+  },
+);
+
+router.post(
+  "/admin/ai-registrations/broadcast/preview",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const parsed = broadcastPreviewSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid broadcast filter", fields: parsed.error.flatten() });
+    }
+    try {
+      const preview = await previewPackageBroadcast(
+        {
+          packageId: parsed.data.packageId,
+          packageCategory: parsed.data.packageCategory,
+          bookingStatus: parsed.data.bookingStatus,
+          channel: parsed.data.channel,
+        },
+        parsed.data.sampleMessage,
+      );
+      return res.json(preview);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to preview recipients";
+      return res.status(400).json({ error: msg });
+    }
+  },
+);
+
+router.post(
+  "/admin/ai-registrations/broadcast/send",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const parsed = broadcastSendSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "Provide a message (5-1500 characters) and explicit confirmation",
+        fields: parsed.error.flatten(),
+      });
+    }
+    const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+    try {
+      const result = await sendPackageBroadcast({
+        filter: {
+          packageId: parsed.data.packageId,
+          packageCategory: parsed.data.packageCategory,
+          bookingStatus: parsed.data.bookingStatus,
+          channel: parsed.data.channel,
+        },
+        message: parsed.data.message,
+        staffId: staffProfile.id,
+        staffName: staffProfile.fullName || staffProfile.email || "Staff",
+      });
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to queue bulk broadcast";
+      return res.status(400).json({ error: msg });
+    }
+  },
+);
+
+router.get(
+  "/admin/ai-registrations/broadcast/history",
+  requireAiRegistrationAccess() as any,
+  async (req, res) => {
+    const limitRaw = Number.parseInt(String(req.query.limit ?? "20"), 10);
+    const limit = Number.isFinite(limitRaw) ? limitRaw : 20;
+    try {
+      const broadcasts = await listPackageBroadcastHistory(limit);
+      return res.json({ broadcasts });
+    } catch (err) {
+      return res.status(500).json({ error: "Failed to load broadcast history" });
+    }
+  },
+);
 
 router.get(
   "/admin/ai-registrations/conversations",

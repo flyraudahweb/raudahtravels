@@ -1,4 +1,8 @@
 import { authorizedReceipt, renderReceipt } from "../services/payments/receiptPdf";
+import {
+  buildSummaryFromRecords,
+  resolveBookingPackageSummary,
+} from "../services/payments/packageSummary";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -8,6 +12,7 @@ import {
   bookingsTable,
   userActivityTable,
   packagesTable,
+  packageDatesTable,
   agentsTable,
   agentWalletsTable,
   walletTransactionsTable,
@@ -93,18 +98,59 @@ router.get("/payments/receipts/FlyRaudah.pdf", async (req, res) => {
   const id = authorizedReceipt(req.query);
   if (!id) return res.sendStatus(404);
   const [row] = await db.select({
-    name: bookingsTable.fullName, booking: bookingsTable.reference, packageName: packagesTable.name,
-    amount: paymentsTable.amount, reference: paymentsTable.reference,
-    gateway: paymentsTable.paystackReference, date: paymentsTable.verifiedAt,
+    name: bookingsTable.fullName,
+    booking: bookingsTable.reference,
+    packageId: bookingsTable.packageId,
+    roomPreference: bookingsTable.roomPreference,
+    specialRequestAddons: bookingsTable.specialRequestAddons,
+    packageName: packagesTable.name,
+    packageType: packagesTable.type,
+    packageCategory: packagesTable.category,
+    departureDate: packagesTable.departureDate,
+    returnDate: packagesTable.returnDate,
+    durationDays: packagesTable.durationDays,
+    inclusions: packagesTable.inclusions,
+    dateOutbound: packageDatesTable.outbound,
+    dateReturn: packageDatesTable.returnDate,
+    amount: paymentsTable.amount,
+    reference: paymentsTable.reference,
+    gateway: paymentsTable.paystackReference,
+    date: paymentsTable.verifiedAt,
   }).from(paymentsTable)
     .innerJoin(bookingsTable, eq(bookingsTable.id, paymentsTable.bookingId))
     .innerJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
-    .where(and(eq(paymentsTable.id,id), eq(paymentsTable.method,"paystack"),
-      eq(paymentsTable.status,"verified"), eq(paymentsTable.isArchived,false),
-      eq(bookingsTable.isArchived,false)));
+    .leftJoin(packageDatesTable, eq(packageDatesTable.id, bookingsTable.packageDateId))
+    .where(and(eq(paymentsTable.id, id), eq(paymentsTable.method, "paystack"),
+      eq(paymentsTable.status, "verified"), eq(paymentsTable.isArchived, false),
+      eq(bookingsTable.isArchived, false)));
   if (!row) return res.sendStatus(404);
+  const summary = buildSummaryFromRecords({
+    packageId: row.packageId,
+    pkg: {
+      name: row.packageName,
+      category: row.packageCategory,
+      type: row.packageType,
+      departureDate: row.departureDate,
+      returnDate: row.returnDate,
+      durationDays: row.durationDays,
+      inclusions: row.inclusions,
+    },
+    packageDate: row.dateOutbound || row.dateReturn
+      ? { outbound: row.dateOutbound, returnDate: row.dateReturn }
+      : null,
+    roomPreference: row.roomPreference,
+    specialRequestAddons: row.specialRequestAddons,
+  });
   return res.attachment("FlyRaudah-Receipt.pdf").send(await renderReceipt({
-    ...row, reference: row.gateway || row.reference || id,
+    name: row.name,
+    booking: row.booking,
+    packageName: row.packageName,
+    amount: row.amount,
+    reference: row.gateway || row.reference || id,
+    date: row.date,
+    travelWindow: summary.travelWindow,
+    roomType: summary.roomType,
+    packageIncludes: summary.compactInclusions,
   }));
 });
 
@@ -171,11 +217,15 @@ async function sendBookingReceipt(
       (bookingEmail && !isSyntheticEmail(bookingEmail) ? bookingEmail : null) ??
       (profileEmail && !isSyntheticEmail(profileEmail) ? profileEmail : null);
     if (!email) return;
+    const summary = await resolveBookingPackageSummary(booking, db).catch(() => null);
     await sendPaymentReceipt({
       pilgrimName: booking.fullName ?? profile?.fullName ?? "Pilgrim",
       email,
       bookingRef: booking.reference || bookingId.slice(0, 8).toUpperCase(),
-      packageName: (pkg as any)?.name ?? undefined,
+      packageName: summary?.packageName ?? (pkg as any)?.name ?? undefined,
+      travelWindow: summary?.travelWindow ?? null,
+      roomType: summary?.roomType ?? null,
+      packageIncludes: summary?.compactInclusions ?? null,
       amount,
       method: method ?? "payment",
       reference,
@@ -253,18 +303,38 @@ router.get("/payments", async (req, res) => {
       booking: {
         id: bookingsTable.id,
         reference: bookingsTable.reference,
+        packageId: bookingsTable.packageId,
+        roomPreference: bookingsTable.roomPreference,
+        specialRequestAddons: bookingsTable.specialRequestAddons,
+        totalPrice: bookingsTable.totalPrice,
+        amountPaid: bookingsTable.amountPaid,
+        roomSurcharge: bookingsTable.roomSurcharge,
       },
       user: {
         id: profilesTable.id,
         fullName: profilesTable.fullName,
         email: profilesTable.email,
       },
-      packageName: packagesTable.name,
+      pkg: {
+        name: packagesTable.name,
+        type: packagesTable.type,
+        category: packagesTable.category,
+        price: packagesTable.price,
+        departureDate: packagesTable.departureDate,
+        returnDate: packagesTable.returnDate,
+        durationDays: packagesTable.durationDays,
+        inclusions: packagesTable.inclusions,
+      },
+      pkgDate: {
+        outbound: packageDatesTable.outbound,
+        returnDate: packageDatesTable.returnDate,
+      },
     })
     .from(paymentsTable)
     .leftJoin(bookingsTable, eq(paymentsTable.bookingId, bookingsTable.id))
     .leftJoin(profilesTable, eq(paymentsTable.userId, profilesTable.id))
     .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
+    .leftJoin(packageDatesTable, eq(bookingsTable.packageDateId, packageDatesTable.id))
     .where(where)
     .orderBy(desc(paymentsTable.createdAt))
     .limit(safeLimit)
@@ -276,28 +346,57 @@ router.get("/payments", async (req, res) => {
     .leftJoin(bookingsTable, eq(paymentsTable.bookingId, bookingsTable.id))
     .where(where);
 
-  const payments = rows.map((r) => ({
-    id: r.payment.id,
-    bookingId: r.payment.bookingId,
-    userId: r.payment.userId,
-    amount: Number(r.payment.amount),
-    method: r.payment.method,
-    status: r.payment.status,
-    reference: r.payment.reference,
-    proofUrl: r.payment.proofUrl,
-    notes: r.payment.notes,
-    createdAt: r.payment.createdAt,
-    booking: r.booking
-      ? {
-          id: r.booking.id,
-          reference: r.booking.reference,
-          user: r.user
-            ? { id: r.user.id, fullName: r.user.fullName, email: r.user.email }
-            : null,
-          package: r.packageName ? { name: r.packageName } : null,
-        }
-      : null,
-  }));
+  const payments = rows.map((r) => {
+    const hasBooking = Boolean(r.booking?.id);
+    const summary =
+      hasBooking && r.booking && r.pkg?.name
+        ? buildSummaryFromRecords({
+            packageId: r.booking.packageId,
+            pkg: r.pkg,
+            packageDate: r.pkgDate?.outbound || r.pkgDate?.returnDate ? r.pkgDate : null,
+            roomPreference: r.booking.roomPreference,
+            specialRequestAddons: r.booking.specialRequestAddons,
+          })
+        : null;
+    return {
+      id: r.payment.id,
+      bookingId: r.payment.bookingId,
+      userId: r.payment.userId,
+      amount: Number(r.payment.amount),
+      method: r.payment.method,
+      status: r.payment.status,
+      reference: r.payment.reference,
+      proofUrl: r.payment.proofUrl,
+      notes: r.payment.notes,
+      createdAt: r.payment.createdAt,
+      booking:
+        hasBooking && r.booking
+          ? {
+            id: r.booking.id,
+            reference: r.booking.reference,
+            totalPrice: Number(r.booking.totalPrice),
+            amountPaid: Number(r.booking.amountPaid),
+            roomSurcharge: Number(r.booking.roomSurcharge ?? 0),
+            roomPreference: r.booking.roomPreference,
+            roomType: summary?.roomType ?? null,
+            user: r.user
+              ? { id: r.user.id, fullName: r.user.fullName, email: r.user.email }
+              : null,
+            package: r.pkg?.name
+              ? {
+                  name: r.pkg.name,
+                  price: Number(r.pkg.price),
+                  departureDate: summary?.departureDate ?? r.pkg.departureDate,
+                  returnDate: summary?.returnDate ?? r.pkg.returnDate,
+                  durationDays: summary?.durationDays ?? r.pkg.durationDays,
+                  inclusions: r.pkg.inclusions ?? [],
+                  compactInclusions: summary?.compactInclusions ?? null,
+                }
+              : null,
+          }
+        : null,
+    };
+  });
 
   return res.json({ payments, total: Number(count) });
 });

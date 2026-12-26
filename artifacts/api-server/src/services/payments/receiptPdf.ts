@@ -24,58 +24,78 @@ export function authorizedReceipt(query: Record<string, unknown>) {
 }
 
 export async function renderReceipt(row: {
-  name: string | null; booking: string | null; packageName: string; amount: string;
-  reference: string; date: Date | null;
+  name: string | null;
+  booking: string | null;
+  packageName: string;
+  amount: string;
+  reference: string;
+  date: Date | null;
+  travelWindow?: string | null;
+  roomType?: string | null;
+  packageIncludes?: string | null;
+  paymentMethod?: string | null;
 }) {
   const { jsPDF } = await import("jspdf");
   const doc = new jsPDF({ unit: "pt", format: "a5" });
   doc.setProperties({ title: "FlyRaudah payment receipt" });
   const width = doc.internal.pageSize.getWidth();
   const navy = "#24276D", ink = "#141A39", muted = "#53627A";
-  doc.setFillColor(navy).rect(0, 0, width, 120, "F");
-  doc.setFillColor("#FF541C").rect(26, 114, 65, 6, "F");
+  doc.setFillColor(navy).rect(0, 0, width, 102, "F");
+  doc.setFillColor("#FF541C").rect(26, 96, 65, 6, "F");
   let logo: Buffer | undefined;
   for (const dir of ["artifacts/raudah-travels/dist/public", "../raudah-travels/public", "artifacts/raudah-travels/public"]) {
     try { logo = readFileSync(dir + "/logo.png"); break; } catch { /* API-only build */ }
   }
   if (logo) {
     const image = doc.getImageProperties(logo);
-    const scale = Math.min(74 / image.width, 32 / image.height);
+    const scale = Math.min(74 / image.width, 28 / image.height);
     const w = image.width * scale, h = image.height * scale;
-    doc.setFillColor("#FFFFFF").roundedRect(26,17,88,42,7,7,"F");
-    doc.addImage(logo,"PNG",70-w/2,38-h/2,w,h);
+    doc.setFillColor("#FFFFFF").roundedRect(26, 13, 88, 38, 7, 7, "F");
+    doc.addImage(logo, "PNG", 70 - w / 2, 32 - h / 2, w, h);
   } else {
-    doc.setTextColor("#FFFFFF").setFont("helvetica","bold").setFontSize(14).text("RAUDAH",26,43);
+    doc.setTextColor("#FFFFFF").setFont("helvetica", "bold").setFontSize(14).text("RAUDAH", 26, 38);
   }
-  doc.setTextColor("#FFFFFF").setFont("helvetica","bold").setFontSize(11)
-    .text("Raudah Travel & Tours",width-26,36,{ align:"right" });
-  doc.setFont("helvetica","normal").setFontSize(9).text("www.flyraudah.com.ng",width-26,51,{ align:"right" });
-  doc.setFont("helvetica","bold").setFontSize(25).text("Payment receipt",26,94);
-  doc.setFillColor("#F1F4FF").roundedRect(25,140,width-50,86,10,10,"F");
-  doc.setFontSize(9).setTextColor(muted).text("AMOUNT RECEIVED",40,166);
-  doc.setFillColor("#D3F6E8").roundedRect(width-123,151,82,21,10,10,"F");
-  doc.setTextColor("#066448").text("VERIFIED",width-82,165,{align:"center"});
-  doc.setFontSize(24).setTextColor(navy).text("NGN " + Number(row.amount).toLocaleString("en-NG", {
+  doc.setTextColor("#FFFFFF").setFont("helvetica", "bold").setFontSize(11)
+    .text("Raudah Travel & Tours", width - 26, 30, { align: "right" });
+  doc.setFont("helvetica", "normal").setFontSize(9).text("www.flyraudah.com.ng", width - 26, 44, { align: "right" });
+  doc.setFont("helvetica", "bold").setFontSize(22).text("Payment receipt", 26, 80);
+  doc.setFillColor("#F1F4FF").roundedRect(25, 114, width - 50, 68, 10, 10, "F");
+  doc.setFontSize(8.5).setTextColor(muted).text("AMOUNT RECEIVED", 40, 135);
+  doc.setFillColor("#D3F6E8").roundedRect(width - 123, 123, 82, 19, 10, 10, "F");
+  doc.setTextColor("#066448").text("VERIFIED", width - 82, 136, { align: "center" });
+  doc.setFontSize(21).setTextColor(navy).text("NGN " + Number(row.amount).toLocaleString("en-NG", {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }),40,202);
-  let y = 254;
-  for (const [label, value] of [
-    ["Pilgrim", row.name || "Pilgrim"], ["Package", row.packageName],
-    ["Booking reference", row.booking || "See booking details"], ["Payment method", "Paystack"],
+  }), 40, 167);
+
+  const detailRows: Array<[string, string]> = [
+    ["Pilgrim", row.name || "Pilgrim"],
+    ["Package", row.packageName],
+    ...(row.travelWindow ? [["Travel dates", row.travelWindow] as [string, string]] : []),
+    ...(row.roomType ? [["Room type", row.roomType] as [string, string]] : []),
+    ...(row.packageIncludes ? [["Package includes", row.packageIncludes] as [string, string]] : []),
+    ["Booking reference", row.booking || "See booking details"],
+    ["Payment method", row.paymentMethod || "Paystack"],
     ["Transaction reference", row.reference],
-    ["Verification date", row.date ? row.date.toLocaleString("en-GB", {timeZone:"Africa/Lagos"}) + " WAT" : "Date unavailable"],
-  ]) {
-    doc.setFont("helvetica","bold").setFontSize(10);
-    const lines: string[] = doc.splitTextToSize(value.replace(/[\r\n\t]/g," "), 227);
-    if (y + lines.length * 12 > 510) { doc.addPage(); y = 44; }
-    doc.setTextColor(muted).setFont("helvetica","normal").text(label,27,y);
-    doc.setTextColor(ink).setFont("helvetica","bold").text(lines,width-27,y,{align:"right"});
-    y += 12 * lines.length;
-    doc.setDrawColor("#DBE2F1").line(27,y+6,width-27,y+6);
-    y += 29;
+    ["Verification date", row.date ? row.date.toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) + " WAT" : "Date unavailable"],
+  ];
+
+  let y = 204;
+  const compact = detailRows.length >= 8;
+  const rowGap = compact ? 17 : 23;
+  const lineHeight = compact ? 10.5 : 11.5;
+  const fontSize = compact ? 9 : 9.5;
+  for (const [label, value] of detailRows) {
+    doc.setFont("helvetica", "bold").setFontSize(fontSize);
+    const lines: string[] = doc.splitTextToSize(value.replace(/[\r\n\t]/g, " "), 246);
+    if (y + lines.length * lineHeight > 516) { doc.addPage(); y = 44; }
+    doc.setTextColor(muted).setFont("helvetica", "normal").text(label, 27, y);
+    doc.setTextColor(ink).setFont("helvetica", "bold").text(lines, width - 27, y, { align: "right" });
+    y += lineHeight * lines.length;
+    doc.setDrawColor("#DBE2F1").line(27, y + 3.5, width - 27, y + 3.5);
+    y += rowGap;
   }
-  doc.setFillColor(navy).rect(0,527,width,70,"F");
-  doc.setTextColor("#FFFFFF").setFontSize(11).text("Track your journey on WhatsApp",27,553);
-  doc.setFont("helvetica","normal").setFontSize(10).text("Send /track in your booking chat for visa and ticket updates.",27,573);
+  doc.setFillColor(navy).rect(0, 527, width, 70, "F");
+  doc.setTextColor("#FFFFFF").setFontSize(11).text("Track your journey on WhatsApp", 27, 553);
+  doc.setFont("helvetica", "normal").setFontSize(10).text("Send /track in your booking chat for visa and ticket updates.", 27, 573);
   return Buffer.from(doc.output("arraybuffer"));
 }

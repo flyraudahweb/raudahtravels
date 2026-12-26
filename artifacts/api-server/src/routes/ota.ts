@@ -1732,6 +1732,17 @@ router.post(
       }
     }
 
+    const leadTraveller = Array.isArray(row.travellers)
+      ? (row.travellers as any[])[0]
+      : null;
+    const leadName = [leadTraveller?.given_name, leadTraveller?.family_name]
+      .filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0,
+      )
+      .map((part) => part.trim())
+      .join(" ");
+    const serviceLabel =
+      row.kind === "hotel" ? "Hotel Booking" : "Flight Booking";
     const data = await paystackRequest(
       "/transaction/initialize",
       row.mode,
@@ -1741,7 +1752,37 @@ router.post(
         currency: "NGN",
         reference,
         callback_url: `${appOrigin}/travel/bookings/${row.id}`,
-        metadata: { otaBookingId: row.id, type: "ota_booking" },
+        metadata: {
+          otaBookingId: row.id,
+          type: "ota_booking",
+          merchantName: "Raudah Travels & Tours",
+          custom_fields: [
+            {
+              display_name: "Merchant",
+              variable_name: "merchant_name",
+              value: "Raudah Travels & Tours",
+            },
+            {
+              display_name: "Booking Reference",
+              variable_name: "booking_reference",
+              value: row.reference || row.id,
+            },
+            {
+              display_name: "Service",
+              variable_name: "service_type",
+              value: serviceLabel,
+            },
+            ...(leadName
+              ? [
+                  {
+                    display_name: "Traveller",
+                    variable_name: "traveller_name",
+                    value: leadName,
+                  },
+                ]
+              : []),
+          ],
+        },
       },
       row.supplier,
       initializationKey,

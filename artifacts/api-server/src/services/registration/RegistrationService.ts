@@ -288,6 +288,12 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
           }
         : undefined;
 
+    const isChannelUnpaidHold =
+      (input.source === "whatsapp_ai" || input.source === "telegram_ai") &&
+      !nullify(input.parentBookingId) &&
+      !(markVerified && amountPaidInput >= price) &&
+      amountPaidInput <= 0;
+
     [booking] = await tx.insert(bookingsTable).values({
       id: randomUUID(),
       reference,
@@ -297,6 +303,9 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       agentId: nullify(input.agentId) as string | undefined,
       registeredByStaffId: input.registeredByStaffId || undefined,
       checkoutKey,
+      capacityHoldExpiresAt: isChannelUnpaidHold
+        ? new Date(Date.now() + 24 * 60 * 60 * 1000)
+        : undefined,
       customData: mergedCustomData,
       status: markVerified && amountPaidInput >= price ? "confirmed" : "pending",
       totalPrice: String(price),

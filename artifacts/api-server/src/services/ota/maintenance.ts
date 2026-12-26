@@ -1,4 +1,4 @@
-import { expirePackageHolds } from "../payments/packageHolds";
+import { maintainPackageHolds } from "../payments/packageHolds";
 import { db, otaBookingsTable as bookings, otaPrebookClaimsTable } from "@workspace/db";
 import { and, eq, isNull, lt, or, asc, inArray, sql } from "drizzle-orm";
 import { audit, refreshBooking } from "./booking";
@@ -21,7 +21,7 @@ export async function maintainOta() {
   await processOtaPayments();
   await processDuffelEvents();
   await maintainBookings();
-  await expirePackageHolds();
+  await maintainPackageHolds();
 }
 
 async function maintainBookings() {
@@ -238,7 +238,7 @@ export function startOtaMaintenance(
     { name: "payment queue", run: processOtaPayments },
     { name: "supplier inbox", run: processDuffelEvents },
     { name: "booking maintenance", run: maintainBookings },
-    { name: "package holds", run: expirePackageHolds },
+    { name: "package holds", run: maintainPackageHolds },
   ],
 ) {
   // Slow provider requests in one stage must not stop the other queues or alerts.

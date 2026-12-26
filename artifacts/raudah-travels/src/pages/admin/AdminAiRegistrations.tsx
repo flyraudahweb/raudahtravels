@@ -18,13 +18,14 @@ import {
   CheckCircle2, XCircle, Clock, ChevronDown, ChevronUp,
   MessageCircle, Send, RefreshCw, ShieldAlert, Crop as CropIcon, Check, RotateCcw,
   Link2, Briefcase, ShieldCheck, User as UserIcon, CreditCard, Copy, ExternalLink, Eye, Lock, Sparkles, Wallet,
-  ClipboardList, FileCheck2, ArrowRightLeft, StickyNote,
+  ClipboardList, FileCheck2, ArrowRightLeft, StickyNote, Megaphone,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
 import { uploadFile } from "@/lib/upload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import ChannelConversationsInbox from "@/components/admin/ChannelConversationsInbox";
+import ChannelBulkMessagePanel from "@/components/admin/ChannelBulkMessagePanel";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
 import {
@@ -245,17 +246,21 @@ function formatStatusBadge(
   );
 }
 
+type WorkspaceTab = "registrations" | "conversations" | "broadcast";
+
 function parseWorkspaceParams(searchStr: string): {
-  tab: "registrations" | "conversations";
+  tab: WorkspaceTab;
   sessionId: string | null;
 } {
   const params = new URLSearchParams(searchStr.startsWith("?") ? searchStr : `?${searchStr}`);
   const rawTab = params.get("tab");
   const session = params.get("session")?.trim() || null;
-  const tab: "registrations" | "conversations" =
-    rawTab === "conversations" || (!rawTab && Boolean(session))
-      ? "conversations"
-      : "registrations";
+  const tab: WorkspaceTab =
+    rawTab === "broadcast"
+      ? "broadcast"
+      : rawTab === "conversations" || (!rawTab && Boolean(session))
+        ? "conversations"
+        : "registrations";
   return { tab, sessionId: session };
 }
 
@@ -579,10 +584,10 @@ export default function AdminAiRegistrations() {
   const qc = useQueryClient();
   const routeSearch = useSearch();
   const initialParams = parseWorkspaceParams(routeSearch || (typeof window !== "undefined" ? window.location.search : ""));
-  const [workspaceTab, setWorkspaceTab] = useState<"registrations" | "conversations">(initialParams.tab);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(initialParams.tab);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(initialParams.sessionId);
 
-  const syncUrlParams = (nextTab: "registrations" | "conversations", nextSessionId: string | null) => {
+  const syncUrlParams = (nextTab: WorkspaceTab, nextSessionId: string | null) => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     url.searchParams.set("tab", nextTab);
@@ -600,7 +605,7 @@ export default function AdminAiRegistrations() {
     setSelectedConversationId(parsed.sessionId);
   }, [routeSearch]);
 
-  const handleWorkspaceTabChange = (nextTab: "registrations" | "conversations") => {
+  const handleWorkspaceTabChange = (nextTab: WorkspaceTab) => {
     setWorkspaceTab(nextTab);
     syncUrlParams(nextTab, nextTab === "conversations" ? selectedConversationId : null);
   };
@@ -1292,6 +1297,19 @@ export default function AdminAiRegistrations() {
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => handleWorkspaceTabChange("broadcast")}
+          data-testid="tab-channel-bulk-messaging"
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+            workspaceTab === "broadcast"
+              ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
+              : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
+          }`}
+        >
+          <Megaphone className="w-4 h-4" />
+          <span>Bulk Messaging</span>
+        </button>
       </div>
 
       {workspaceTab === "conversations" ? (
@@ -1304,6 +1322,8 @@ export default function AdminAiRegistrations() {
             openReview(subId);
           }}
         />
+      ) : workspaceTab === "broadcast" ? (
+        <ChannelBulkMessagePanel />
       ) : (
         <>
 

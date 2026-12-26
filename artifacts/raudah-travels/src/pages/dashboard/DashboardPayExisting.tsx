@@ -141,6 +141,10 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
         pilgrimName: saved?.fullName || user?.fullName || undefined,
         packageName: (booking as any)?.package?.name,
         departureDate: departure,
+        returnDate: (booking as any)?.packageDate?.returnDate || (booking as any)?.package?.returnDate,
+        durationDays: (booking as any)?.package?.durationDays,
+        roomType: (booking as any)?.roomPreference,
+        packageIncludes: (booking as any)?.package?.inclusions,
         totalPrice: settlement.balance.totalPrice,
         amountPaidSoFar: settlement.balance.amountPaid,
         breakdown: {

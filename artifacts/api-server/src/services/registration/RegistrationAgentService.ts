@@ -61,6 +61,10 @@ import {
   quoteAgentPackagePrice,
 } from "../payments/channelNotifications";
 import {
+  buildChatPackageInfoLines,
+  resolveBookingPackageSummary,
+} from "../payments/packageSummary";
+import {
   WalletApprovalError,
   approvalSnapshot,
   requestedWallet,
@@ -817,6 +821,9 @@ function schedulePostCommitPaystackLink(
           totalPrice: true,
           amountPaid: true,
           packageId: true,
+          packageDateId: true,
+          roomPreference: true,
+          capacityHoldExpiresAt: true,
           specialRequests: true,
           specialRequestAddons: true,
         },
@@ -860,8 +867,12 @@ function schedulePostCommitPaystackLink(
           id: committed.id,
           reference: committed.reference,
           fullName: committed.fullName,
+          packageId: committed.packageId,
+          packageDateId: committed.packageDateId,
+          roomPreference: committed.roomPreference,
           specialRequests: committed.specialRequests,
           specialRequestAddons: committed.specialRequestAddons,
+          capacityHoldExpiresAt: committed.capacityHoldExpiresAt,
         },
         checkout,
         {
@@ -5256,7 +5267,10 @@ async function handleStaffInstantBook(
   });
 
   const pkg = staffSpecial.pkg ?? (await availablePackages()).find((p) => p.id === fields.packageId);
+  const staffPkgSummary = await resolveBookingPackageSummary(booking, db).catch(() => null);
+  const staffPkgInfoLines = buildChatPackageInfoLines(staffPkgSummary, { includeInclusions: true });
   const staffSpecialLines = [
+    ...staffPkgInfoLines,
     ...(staffResolvedAddons.addons.length
       ? [`• Special Upgrades: ${staffResolvedAddons.addons.map((a) => formatAddonLabel(a)).join(", ")}`]
       : []),
@@ -5686,6 +5700,8 @@ async function handleAgentInstantBook(
   });
 
   const pkg = (await availablePackages()).find((p) => p.id === fields.packageId);
+  const agentPkgSummary = await resolveBookingPackageSummary(booking, db).catch(() => null);
+  const agentPkgInfoLines = buildChatPackageInfoLines(agentPkgSummary, { includeInclusions: true });
   const netAmountNgn = Math.max(
     0,
     Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
@@ -5717,6 +5733,7 @@ async function handleAgentInstantBook(
           `• Booking Ref: ${booking.reference}`,
           `• Agency: ${agencyDisplay}`,
           ...(pkg ? [`• Package: ${pkg.name}`] : []),
+          ...agentPkgInfoLines,
           ...agentSpecialLines,
           `• Net Amount Due: ${formattedNet}`,
           "",
@@ -5788,6 +5805,7 @@ async function handleAgentInstantBook(
         `• Booking Ref: ${booking.reference}`,
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         ...(pkg ? [`• Package: ${pkg.name}`] : []),
+        ...agentPkgInfoLines,
         ...agentSpecialLines,
         `• Agency: ${agencyDisplay}`,
         `• Agency Net Amount: ${formattedNet}`,
@@ -6068,6 +6086,9 @@ async function handleNormalUserSmartAutoApprove(
 
   schedulePostCommitPaystackLink(booking, approvedSession, pkgRow.name);
 
+  const userPkgSummary = await resolveBookingPackageSummary(booking, db).catch(() => null);
+  const userPkgInfoLines = buildChatPackageInfoLines(userPkgSummary, { includeInclusions: true });
+
   const bulkData = data as Record<string, any>;
   if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
     const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
@@ -6088,8 +6109,9 @@ async function handleNormalUserSmartAutoApprove(
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
           `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+          ...userPkgInfoLines,
           ...userSpecialLines,
-          "• Your full-amount Paystack payment link is on its way right here.",
+          "• Your full-amount Paystack payment link is on its way right here. Complete payment within 24 hours to secure this slot.",
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
         ].join("\n"),
@@ -6108,8 +6130,10 @@ async function handleNormalUserSmartAutoApprove(
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         `• Booking Ref: ${booking.reference}`,
         `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+        ...userPkgInfoLines,
         ...userSpecialLines,
         "",
+        "⏳ Please complete payment within 24 hours to secure your slot (unpaid slots are released automatically after 24 hours).",
         "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
       ].join("\n"),
       buttons,
