@@ -9,14 +9,15 @@ import {
 import {
   Star,
   MessageCircle,
+  Compass, FileUp, CreditCard, FileCheck2, PlaneTakeoff,
   ArrowRight,
   Plane,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import heroAircraftImg from "@/assets/images/hero-aircraft.jpg";
+import heroAircraftImg from "@/assets/images/hero-aircraft.webp";
 import PackageCard from "@/components/packages/PackageCard";
 import AppSection from "@/components/home/AppSection";
-import WhatsAppLaunchSection from "@/components/home/WhatsAppLaunchSection";
+import WhatsAppLaunchSection, { useRegistrationLinks } from "@/components/home/WhatsAppLaunchSection";
 import FeaturedHotelDestinations from "@/components/home/FeaturedHotelDestinations";
 import OtaSearchWidget from "@/components/ota/OtaSearchWidget";
 import ExchangeRates from "@/components/ota/ExchangeRates";
@@ -50,7 +51,40 @@ const HERO_IMAGES = [
   "https://images.pexels.com/photos/34246939/pexels-photo-34246939.jpeg",
   "https://images.pexels.com/photos/29676866/pexels-photo-29676866.jpeg",
 ];
+const journey = [
+  [Compass, "Browse packages"],
+  [FileUp, "Upload passport"],
+  [CreditCard, "Verify & pay"],
+  [FileCheck2, "Receive visa"],
+  [PlaneTakeoff, "Travel peacefully"],
+] as const;
+
+function JourneyStrip() {
+  return (
+    <section aria-label="Pilgrimage steps" className="mx-auto mt-8 max-w-7xl px-4 md:mt-10 md:px-8">
+      <div className="rounded-3xl border border-[#DCE3F0] bg-[#F8F9FF] px-2 py-5 sm:p-6 lg:flex lg:items-center">
+        <h2 className="mb-4 text-center text-lg font-bold tracking-tight text-[#1C1F66] lg:mb-0 lg:w-52 lg:border-r lg:border-[#DCE3F0] lg:px-4 lg:text-left lg:text-xl">
+          Your pilgrimage in five steps
+        </h2>
+        <ol className="grid flex-1 grid-cols-5">
+          {journey.map(([Icon, label], index) => (
+            <li key={label} className="relative flex flex-col items-center gap-2 text-center text-[11px] font-semibold leading-tight min-[390px]:text-xs text-[#334155] sm:text-sm">
+              {index < journey.length - 1 && <span aria-hidden="true" className="absolute left-1/2 top-5 w-full border-t border-dashed border-[#B6BCE2] sm:top-6" />}
+              <span className="relative grid size-10 place-items-center rounded-full border border-[#DCE3F0] bg-white text-[#2D3199] shadow-sm sm:size-12">
+                <Icon size={20} aria-hidden="true" />
+              </span>
+              <span className="text-balance wrap-anywhere">{label}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
 export default function Home() {
+  const channels = useRegistrationLinks();
+  const chatHref = channels?.whatsappEnabled ? channels.whatsappUrl : null;
   const [featuredType, setFeaturedType] = useState<"all" | "hajj" | "umrah">(
     "all",
   );
@@ -159,9 +193,10 @@ export default function Home() {
                     decoding="async"
                   />
                 )}
-                <div className="absolute inset-0 bg-[#1C1F66]/65" />
+                <div className="absolute inset-0 bg-[#12145C]/75" />
               </div>
             )}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 hidden bg-[radial-gradient(ellipse_65%_185%_at_100%_130%,rgba(255,255,255,0.06)_58%,transparent_58.2%_65%,rgba(255,255,255,0.09)_65.1%,transparent_65.3%)] lg:block" />
             <div className="mx-auto w-full max-w-7xl px-4 text-left md:px-8">
               <h1
                 id="home-hero-heading"
@@ -169,7 +204,7 @@ export default function Home() {
               >
                 Travel simply. Pray peacefully. Explore with confidence.
               </h1>
-              <p className="mt-3 text-base font-semibold text-white/90 md:mt-4 md:text-2xl md:font-bold md:text-[#FF4E00]">
+              <p className="mt-3 text-base font-semibold text-white/90 md:mt-4 md:text-2xl md:font-bold md:text-[#FF966B]">
                 Raudah Travel &amp; Tours
               </p>
             </div>
@@ -181,6 +216,7 @@ export default function Home() {
             />
           </div>
         </div>
+        <JourneyStrip />
         <section
           id="featured-packages"
           tabIndex={-1}
@@ -190,15 +226,11 @@ export default function Home() {
           <div className="mx-auto max-w-7xl px-4 md:px-8">
             <div className="mb-7 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
               <div className="max-w-2xl">
-                <p className="mb-3 inline-flex rounded-full bg-[#EEF0FF] px-3 py-1.5 text-sm font-medium text-[#2D3199]">
-                  Our Packages
-                </p>
                 <h2 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">
                   Featured Pilgrimages
                 </h2>
                 <p className="mt-4 leading-relaxed text-slate-600">
-                  Thoughtfully designed packages ensuring comfort, proximity to
-                  the Haramain, and deeply guided spiritual experiences.
+                  Compare departures, accommodation and prices for Hajj and Umrah.
                 </p>
               </div>
               <Link
@@ -209,6 +241,14 @@ export default function Home() {
                 <ArrowRight size={16} />
               </Link>
             </div>
+            {chatHref && (
+              <a href={chatHref} target="_blank" rel="noopener noreferrer"
+                aria-label="Chat on WhatsApp"
+                className={`mb-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#EEF0FF] px-4 text-sm font-bold text-[#2D3199] hover:bg-[#DCE3F0] print:hidden min-[1400px]:fixed min-[1400px]:bottom-[calc(1.5rem+var(--raudah-safe-bottom))] min-[1400px]:right-4 min-[1400px]:z-30 min-[1400px]:m-0 min-[1400px]:size-12 min-[1400px]:justify-center min-[1400px]:bg-[#2D3199] min-[1400px]:px-0 min-[1400px]:text-white min-[1400px]:shadow-xl min-[1400px]:hover:bg-[#25297F] ${showWhatsApp ? "" : "min-[1400px]:invisible"}`}>
+                <MessageCircle size={21} aria-hidden="true" />
+                <span className="min-[1400px]:sr-only">Chat on WhatsApp</span>
+              </a>
+            )}
             <div
               role="group"
               aria-label="Featured package type"
@@ -346,39 +386,22 @@ export default function Home() {
               <h2 className="text-4xl md:text-5xl font-black text-white mb-4 leading-tight">
                 What Our Pilgrims Say
               </h2>
-              <p className="text-white/55 text-lg leading-relaxed">
-                Thousands of Nigerian Muslims have trusted Raudah Travels for
-                their sacred journey.
-              </p>
             </div>
 
-            {/* Trust stats bar */}
-            {(() => {
-              const defaultLandingStats = [
-                { val: "4.9 / 5", label: "Average Rating" },
-                { val: "30,000+", label: "Happy Pilgrims" },
-                { val: "8 yrs", label: "Trusted Since 2016" },
-                { val: "100%", label: "Visa Success Rate" },
-              ];
-              const landingStats =
-                (pubSettings?.landing_stats as
-                  | typeof defaultLandingStats
-                  | undefined) ?? defaultLandingStats;
-              return (
-                <div className="flex flex-wrap items-center justify-center gap-6 md:gap-12 mb-14">
-                  {landingStats.map((s) => (
+            {Array.isArray(pubSettings?.landing_stats) && pubSettings.landing_stats.length > 0 && (
+              <div className="mb-14 flex flex-wrap items-center justify-center gap-6 md:gap-12">
+                  {pubSettings.landing_stats.map((s: { val: string; label: string }) => (
                     <div key={s.label} className="text-center">
                       <p className="text-2xl font-black text-white leading-none">
                         {s.val}
                       </p>
-                      <p className="text-white/45 text-xs mt-1 font-medium">
+                      <p className="text-white/80 text-xs mt-1 font-medium">
                         {s.label}
                       </p>
                     </div>
                   ))}
                 </div>
-              );
-            })()}
+            )}
 
             {/* Cards */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
@@ -394,7 +417,7 @@ export default function Home() {
                 >
                   {/* Featured badge on center card */}
                   {i === 1 && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 bg-[#FF3B00] rounded-full text-white text-[10px] font-black uppercase tracking-wider whitespace-nowrap shadow-[0_4px_12px_rgba(255,59,0,0.4)]">
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 bg-[#C42D00] rounded-full text-white text-[10px] font-black uppercase tracking-wider whitespace-nowrap shadow-[0_4px_12px_rgba(255,59,0,0.4)]">
                       Most Helpful
                     </div>
                   )}
@@ -436,7 +459,7 @@ export default function Home() {
                           ? "bg-gradient-to-br from-[#2D3199] to-[#4C56B8]"
                           : i === 1
                             ? "bg-gradient-to-br from-[#FF3B00] to-[#FF6B35]"
-                            : "bg-gradient-to-br from-[#0EA5E9] to-[#2D3199]"
+                            : "bg-gradient-to-br from-[#1C1F66] to-[#2D3199]"
                       } text-white`}
                     >
                       {t.name.charAt(0)}
@@ -445,12 +468,12 @@ export default function Home() {
                       <p className="font-bold text-white text-sm leading-tight truncate">
                         {t.name}
                       </p>
-                      <p className="text-white/45 text-xs mt-0.5">{t.city}</p>
+                      <p className="text-white/80 text-xs mt-0.5">{t.city}</p>
                     </div>
                     <span
                       className={`text-[10px] font-bold px-3 py-1.5 rounded-full shrink-0 ${
                         i === 1
-                          ? "bg-[#FF3B00]/20 text-[#FF3B00] border border-[#FF3B00]/30"
+                          ? "bg-white/10 text-white border border-[#FF3B00]/30"
                           : "bg-white/8 text-white/60 border border-white/10"
                       }`}
                     >
@@ -466,23 +489,6 @@ export default function Home() {
 
       <Footer />
 
-      {/* WhatsApp float — hidden on hero, visible after scrolling into packages section */}
-      <a
-        href="https://wa.me/2348012345678?text=Assalamu%20Alaikum!%20I%20would%20like%20to%20enquire%20about%20your%20Hajj%20and%20Umrah%20packages."
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label="Chat on WhatsApp"
-        className={`fixed bottom-[calc(1.5rem+var(--raudah-safe-bottom))] right-6 z-50 flex items-center gap-2 bg-[#25D366] text-white rounded-full shadow-2xl hover:bg-[#20b958] hover:scale-105 active:scale-95 px-4 py-3.5 group transition-all duration-500 ${
-          showWhatsApp
-            ? "opacity-100 translate-y-0 pointer-events-auto"
-            : "opacity-0 translate-y-4 pointer-events-none"
-        }`}
-      >
-        <MessageCircle className="w-6 h-6 shrink-0" />
-        <span className="text-sm font-bold max-w-0 overflow-hidden group-hover:max-w-xs transition-all duration-300 whitespace-nowrap">
-          Chat with Us
-        </span>
-      </a>
     </div>
   );
 }

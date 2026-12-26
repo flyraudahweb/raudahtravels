@@ -156,7 +156,7 @@ export default function TravelSearchForm({
               setKind("packages");
               setError("");
             }}
-            className={`${landingTabClass} ${packagesTab ? "bg-white text-[#2D3199] shadow-sm ring-1 ring-slate-200/80" : inactiveLandingTabClass}`}
+            className={`${landingTabClass} ${packagesTab ? "bg-[#2D3199] text-white shadow-sm" : inactiveLandingTabClass}`}
           >
             <PackageIcon
               size={19}
@@ -236,7 +236,7 @@ export default function TravelSearchForm({
               }}
               className={
                 landingLayout
-                  ? `${landingTabClass} ${isSelected ? "bg-white text-[#2D3199] shadow-sm ring-1 ring-slate-200/80" : inactiveLandingTabClass}`
+                  ? `${landingTabClass} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : inactiveLandingTabClass}`
                   : `flex items-center gap-2 font-semibold transition-colors ${compact ? "rounded-xl px-3 py-1.5 text-xs" : "rounded-xl px-3 py-2.5 text-sm sm:px-5"} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : "border-transparent text-slate-500 hover:bg-indigo-50 hover:text-[#2D3199]"}`
               }
             >
@@ -284,7 +284,7 @@ export default function TravelSearchForm({
                   type="button"
                   aria-pressed={packageType === value}
                   onClick={() => setPackageType(value)}
-                  className={`min-h-10 rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${
+                  className={`min-h-11 rounded-xl border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] ${
                     packageType === value
                       ? "border-[#2D3199] bg-[#EEF0FF] text-[#2D3199]"
                       : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-[#2D3199]"
@@ -302,7 +302,7 @@ export default function TravelSearchForm({
                   ? "/packages"
                   : `/packages?type=${packageType}`
               }
-              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#FF4E00] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#E04400] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF4E00] focus-visible:ring-offset-2"
+              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#C42D00] px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#A92600] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF4E00] focus-visible:ring-offset-2"
             >
               <Search size={17} aria-hidden="true" />
               Explore Packages
@@ -625,7 +625,7 @@ export default function TravelSearchForm({
             type="submit"
             data-booking-submit=""
             disabled={multiCity && !multiCityEnabled}
-            className={`${travelButton} min-h-[62px] bg-[#FF3B00] text-[15px] shadow-[0_6px_18px_-8px_rgba(255,59,0,0.5)] hover:bg-[#dc3300] ${multiCity ? "col-span-2 lg:col-span-1 lg:col-start-5" : appLayout ? "sm:col-span-2" : ""}`}
+            className={`${travelButton} min-h-[62px] text-[15px] shadow-[0_6px_18px_-8px_rgba(255,59,0,0.5)] ${landingLayout ? "bg-[#C42D00] hover:bg-[#A92600]" : "bg-[#FF3B00] hover:bg-[#dc3300]"} ${multiCity ? "col-span-2 lg:col-span-1 lg:col-start-5" : appLayout ? "sm:col-span-2" : ""}`}
           >
             <Search size={21} />
             <span>Search {hotel ? "hotels" : "flights"}</span>

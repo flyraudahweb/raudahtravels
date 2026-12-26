@@ -18,7 +18,26 @@ interface PublicChannelLinks {
   telegramUrl?: string | null;
 }
 
+export function useRegistrationLinks() {
+  const { data: channels } = useQuery<PublicChannelLinks | null>({
+    queryKey: ["public-channel-registration-home"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/public/channel-registration");
+        if (!res.ok) return null;
+        return (await res.json()) as PublicChannelLinks;
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 60_000,
+  });
+
+  return channels;
+}
+
 export default function WhatsAppLaunchSection() {
+  const channels = useRegistrationLinks();
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(min-width: 768px)").matches
@@ -39,20 +58,6 @@ export default function WhatsAppLaunchSection() {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const { data: channels } = useQuery<PublicChannelLinks | null>({
-    queryKey: ["public-channel-registration-home"],
-    queryFn: async () => {
-      try {
-        const res = await fetch("/api/public/channel-registration");
-        if (!res.ok) return null;
-        return (await res.json()) as PublicChannelLinks;
-      } catch {
-        return null;
-      }
-    },
-    staleTime: 60_000,
-  });
-
   const handlePlayClick = () => {
     const el = videoRef.current;
     if (!el) return;
@@ -71,12 +76,12 @@ export default function WhatsAppLaunchSection() {
     <section
       id="whatsapp-experience"
       aria-labelledby="whatsapp-launch-heading"
-      className="bg-gradient-to-b from-[#F8FAFC] to-white py-12 md:py-16 border-t border-slate-200/70"
+      className="bg-gradient-to-b from-[#F6F8FE] to-white py-12 md:py-16 border-t border-slate-200/70"
     >
       <div className="mx-auto max-w-7xl px-4 md:px-8">
         <div className="mx-auto max-w-2xl text-center">
-          <span className="inline-flex items-center gap-2 rounded-full border border-[#25D366]/30 bg-[#25D366]/10 px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-[#0F766E]">
-            <span className="h-2 w-2 rounded-full bg-[#25D366]" />
+          <span className="inline-flex items-center gap-2 rounded-full border border-[#DCE3F0] bg-[#EEF0FF] px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-[#2D3199]">
+            <span className="h-2 w-2 rounded-full bg-[#F46421]" />
             New · WhatsApp &amp; Telegram
           </span>
           <h2
@@ -136,7 +141,7 @@ export default function WhatsAppLaunchSection() {
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#25D366] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#1FB858]"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#2D3199] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#25297F]"
             >
               <MessageCircle className="h-4 w-4" aria-hidden="true" />
               Register on WhatsApp
@@ -156,7 +161,7 @@ export default function WhatsAppLaunchSection() {
               href={telegramUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:border-[#26A5E4] hover:text-[#0284C7]"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:border-[#2D3199] hover:text-[#2D3199]"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               Also on Telegram

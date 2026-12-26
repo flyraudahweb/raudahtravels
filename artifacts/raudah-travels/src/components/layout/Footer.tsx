@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 
 const QUICK_LINKS = [
   { href: "/packages", label: "All Packages" },
-  { href: "/packages?type=hajj", label: "Hajj 2026" },
+  { href: "/packages?type=hajj", label: "Hajj Packages" },
   { href: "/packages?type=umrah", label: "Umrah Packages" },
   { href: "/about", label: "About Raudah" },
   { href: "/become-agent", label: "Become an Agent" },
@@ -35,14 +35,6 @@ const DEF_CONTACT = {
   address:  "14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria",
 };
 
-const DEF_BADGES = [
-  { icon: "🕌", label: "NAHCON Licensed" },
-  { icon: "📋", label: "RC No. 1234567" },
-  { icon: "🔐", label: "NIN Registered" },
-  { icon: "⭐", label: "15+ Years Experience" },
-  { icon: "🤝", label: "5,000+ Pilgrims Served" },
-];
-
 type SocialLinks  = Record<string, string>;
 type ContactInfo  = { phone?: string; whatsapp?: string; email?: string; address?: string };
 type Badge        = { icon: string; label: string };
@@ -64,7 +56,7 @@ export function Footer() {
 
   const ci      = pub?.contact_info  ?? {};
   const sl      = pub?.social_links  ?? {};
-  const badges  = pub?.trust_badges  ?? DEF_BADGES;
+  const badges  = pub?.trust_badges ?? [];
 
   const phone   = ci.phone    || DEF_CONTACT.phone;
   const whatsapp = ci.whatsapp || DEF_CONTACT.whatsapp;
@@ -77,7 +69,7 @@ export function Footer() {
   const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] || "#" }));
 
   return (
-    <footer className="relative overflow-hidden"
+    <footer className="relative overflow-hidden print:hidden"
       style={{ background: "linear-gradient(160deg, #07093A 0%, #0D0F52 40%, #12145C 100%)" }}>
 
       {/* Decorative blobs */}
@@ -105,14 +97,12 @@ export function Footer() {
               <img
                 src="/logo.png"
                 alt="Raudah Travels & Tours"
-                className="h-11 w-auto object-contain"
-                style={{ filter: "brightness(0) invert(1)" }}
+                className="h-11 w-auto object-contain brightness-0 invert"
               />
             </Link>
 
-            <p className="text-white/55 text-xs sm:text-sm leading-relaxed max-w-xs">
-              Nigeria's most trusted Hajj &amp; Umrah operator. NAHCON licensed, serving pilgrims
-              nationwide with premium, spiritually enriching journeys since 2009.
+            <p className="text-white/75 text-xs sm:text-sm leading-relaxed max-w-xs">
+              Plan Hajj and Umrah with Raudah. Explore packages, compare flights and find a place to stay.
             </p>
           </div>
 
@@ -122,7 +112,7 @@ export function Footer() {
               <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
               Contact &amp; Offices
             </h3>
-            <div className="space-y-2.5 text-xs text-white/60 leading-snug">
+            <div className="space-y-2.5 text-xs text-white/75 leading-snug">
               <a href={`tel:${primaryPhoneHref}`}
                 className="flex items-start gap-2.5 hover:text-white transition-colors group">
                 <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
@@ -160,7 +150,7 @@ export function Footer() {
                 <div className="min-w-0">
                   <p className="text-white font-bold">Abuja Office</p>
                   <p>City scape/Shariff plaza block A no 208A first floor, Alexandria crescent wuse 2, Abuja</p>
-                  <p className="text-[11px] text-white/50 mt-0.5">Tel: 08039789940 | WhatsApp: +2348035378973</p>
+                  <p className="text-[11px] text-white/75 mt-0.5">Tel: 08039789940 | WhatsApp: +2348035378973</p>
                 </div>
               </div>
               <div className="flex items-start gap-2.5">
@@ -170,8 +160,8 @@ export function Footer() {
                 <div className="min-w-0">
                   <p className="text-white font-bold">Niger Republic Office</p>
                   <p>Adresse: Any koira Niamey-Niger</p>
-                  <p className="text-[11px] text-white/50 mt-0.5">E-mail: Raudahniger@gmail.com</p>
-                  <p className="text-[11px] text-white/50">Tel: +227 90-59-28-28 | 80-31-11-42 | 98-39-79-79</p>
+                  <p className="text-[11px] text-white/75 mt-0.5">E-mail: Raudahniger@gmail.com</p>
+                  <p className="text-[11px] text-white/75">Tel: +227 90-59-28-28 | 80-31-11-42 | 98-39-79-79</p>
                 </div>
               </div>
             </div>
@@ -187,7 +177,7 @@ export function Footer() {
               {QUICK_LINKS.filter(link => location !== "/" || link.href !== "/become-agent").map((link) => (
                 <li key={link.href}>
                   <Link href={link.href}
-                    className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
+                    className="max-sm:min-h-11 text-white/75 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
                     <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
                       <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
                     </span>
@@ -208,7 +198,7 @@ export function Footer() {
               {SUPPORT_LINKS.map((link) => (
                 <li key={link.href}>
                   <Link href={link.href}
-                    className="text-white/50 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
+                    className="max-sm:min-h-11 text-white/75 hover:text-white text-sm font-medium transition-colors flex items-center gap-2 group">
                     <span className="w-0 group-hover:w-3 overflow-hidden transition-all duration-200 shrink-0">
                       <ArrowRight className="w-3 h-3 text-[#FF3B00]" />
                     </span>
@@ -225,7 +215,7 @@ export function Footer() {
               <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
               Stay Updated
             </h3>
-            <p className="text-white/45 text-xs leading-relaxed mb-3.5">
+            <p className="text-white/75 text-xs leading-relaxed mb-3.5">
               Get early access to new packages, Hajj dates, and exclusive agent offers.
             </p>
             {subscribed ? (
@@ -240,11 +230,12 @@ export function Footer() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  aria-label="Email for updates"
                   placeholder="your@email.com"
-                  className="w-full px-4 py-2.5 rounded-xl bg-white/6 border border-white/10 text-white text-sm placeholder:text-white/25 focus:outline-none focus:border-[#FF3B00]/50 focus:bg-white/8 transition-all"
+                  className="w-full px-4 py-2.5 rounded-xl bg-white/6 border border-white/10 text-white text-base md:text-sm placeholder:text-white/70 focus:outline-none focus:border-[#FF3B00]/50 focus:bg-white/8 transition-all"
                 />
                 <button type="submit"
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#FF3B00] hover:bg-[#D63200] text-white text-sm font-bold rounded-xl transition-colors">
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 min-h-11 bg-[#C42D00] hover:bg-[#D63200] text-white text-sm font-bold rounded-xl transition-colors">
                   Subscribe <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </form>
@@ -252,13 +243,13 @@ export function Footer() {
 
             {/* Dynamic social icons */}
             <div className="mt-5">
-              <p className="text-white/30 text-[10px] uppercase tracking-widest font-bold mb-2.5">Follow Us</p>
-              <div className="flex items-center gap-2">
+              <p className="text-white/75 text-[10px] uppercase tracking-widest font-bold mb-2.5">Follow Us</p>
+              <div className="flex flex-wrap items-center gap-2">
                 {socials.map(({ icon: Icon, label, href, color }) => (
                   <a key={label} href={href} aria-label={label}
                     target={href !== "#" ? "_blank" : undefined}
                     rel={href !== "#" ? "noopener noreferrer" : undefined}
-                    className={`w-9 h-9 rounded-xl bg-white/6 border border-white/8 flex items-center justify-center text-white/50 hover:text-white ${color} hover:border-transparent transition-all duration-200 hover:scale-110`}>
+                    className={`w-11 h-11 rounded-xl bg-white/6 border border-white/8 flex items-center justify-center text-white/75 hover:text-white ${color} hover:border-transparent transition-all duration-200 hover:scale-110`}>
                     <Icon className="w-3.5 h-3.5" />
                   </a>
                 ))}
@@ -267,30 +258,30 @@ export function Footer() {
           </div>
         </div>
 
-        {/* Dynamic trust badges */}
-        <div className="flex flex-wrap items-center gap-3 py-6 border-b border-white/8">
+        {/* Only display badges configured by Raudah. */}
+        {badges.length > 0 && <div className="flex flex-wrap items-center gap-3 py-6 border-b border-white/8">
           {badges.map((badge, i) => (
             <span key={i}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/8 text-white/45 text-xs font-semibold">
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/8 text-white/75 text-xs font-semibold">
               <span>{badge.icon}</span>
               {badge.label}
             </span>
           ))}
-        </div>
+        </div>}
 
         {/* Bottom bar */}
         <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-6">
-          <p className="text-white/30 text-xs">
+          <p className="text-white/75 text-xs">
             © {new Date().getFullYear()} Raudah Travels &amp; Tours Ltd. All rights reserved.
           </p>
-          <div className="flex items-center gap-4 text-xs text-white/25">
-            <Link href="/privacy" className="hover:text-white/60 transition-colors">Privacy</Link>
+          <div className="flex items-center gap-4 text-xs text-white/75">
+            <Link href="/privacy" className="hover:text-white/75 transition-colors">Privacy</Link>
             <span>·</span>
-            <Link href="/terms" className="hover:text-white/60 transition-colors">Terms</Link>
+            <Link href="/terms" className="hover:text-white/75 transition-colors">Terms</Link>
             <span>·</span>
-            <Link href="/contact" className="hover:text-white/60 transition-colors">Contact</Link>
+            <Link href="/contact" className="hover:text-white/75 transition-colors">Contact</Link>
           </div>
-          <p className="text-white/20 text-[10px] tracking-wider">
+          <p className="text-white/75 text-[10px] tracking-wider">
             Made with <span className="text-[#FF3B00]">♥</span> for Nigerian Pilgrims
           </p>
         </div>

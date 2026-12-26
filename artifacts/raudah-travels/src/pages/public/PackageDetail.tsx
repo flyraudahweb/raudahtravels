@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   CalendarDays,
-  MapPin,
+  Clock3,
+  Users,
   Star,
   Check,
   AlertCircle,
@@ -20,7 +21,7 @@ import { PackageAvailability } from "@/components/PackageAvailability";
 import { PackageCancellationPolicy } from "@/components/CancellationPolicy";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
-import { getPackageImage, packageBookingHref } from "@/lib/packagePresentation";
+import { getPackageImage, packageBookingHref, packageTypeLabels } from "@/lib/packagePresentation";
 
 export default function PackageDetail() {
   const [, params] = useRoute("/packages/:id");
@@ -87,60 +88,69 @@ export default function PackageDetail() {
       <Navbar />
 
       <main className="flex-1">
-        <header className="bg-[#F8F9FF] pb-9 pt-28 md:pt-32">
+        <header className="border-b border-[#DCE3F0] bg-[#F8F9FF] pb-6 pt-20 md:pt-24">
           <div className="mx-auto max-w-7xl px-4 md:px-8">
-            <Link
-              href="/packages"
-              className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[#2D3199]"
-            >
-              <ArrowLeft size={17} />
-              All Packages
+            <Link href="/packages" className="mb-2 inline-flex min-h-11 items-center gap-2 text-sm font-bold text-[#2D3199]">
+              <ArrowLeft size={17} aria-hidden="true" /> All Packages
             </Link>
-            <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-              <div>
-                <span className="mb-3 inline-flex rounded-full bg-[#EEF0FF] px-3 py-1.5 text-sm font-medium capitalize text-[#2D3199]">
-                  {pkg.type}
-                </span>
-                <h1 className="text-3xl font-bold leading-tight tracking-tight text-slate-900 md:text-4xl">
+            <div className="flex flex-col justify-between gap-3 md:flex-row md:items-end">
+              <div className="min-w-0">
+                <p className="mb-2 text-sm font-bold capitalize text-[#2D3199]">
+                  {packageTypeLabels[pkg.type] ?? pkg.type} · {pkg.category}
+                </p>
+                <h1 className="text-3xl font-bold tracking-tight text-[#1C1F66] wrap-anywhere md:text-4xl">
                   {pkg.name}
                 </h1>
-                <div className="mt-4 flex flex-wrap gap-5 text-sm text-slate-600">
-                  <span className="flex items-center gap-2">
-                    <Star size={17} className="text-[#2D3199]" />
-                    {pkg.starRating} Star
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <CalendarDays size={17} className="text-[#2D3199]" />
-                    {pkg.durationDays} Days
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <MapPin size={17} className="text-[#2D3199]" />
-                    Mecca &amp; Medina
-                  </span>
-                </div>
               </div>
-              <div className="shrink-0">
-                <p className="text-sm text-slate-500">Total Price</p>
-                <p className="mt-1 text-3xl font-bold text-[#2D3199]">
+              <div className="flex shrink-0 flex-wrap items-baseline gap-2 md:flex-col md:gap-0">
+                <p className="text-sm text-slate-600">Total Price</p>
+                <p className="text-2xl font-bold text-[#2D3199] tabular-nums md:text-3xl">
                   ₦{pkg.price.toLocaleString()}
                 </p>
               </div>
             </div>
           </div>
         </header>
-        <div className="mx-auto max-w-7xl px-4 pt-8 md:px-8 md:pt-10">
+        <div className="mx-auto max-w-7xl px-4 pt-6 md:px-8">
           <img
             src={getPackageImage(pkg.id, pkg.imageUrl)}
             alt={pkg.name}
-            className="max-h-[460px] w-full rounded-2xl object-cover aspect-[16/9] md:aspect-[16/6]"
+            fetchPriority="high"
+            className="aspect-[16/10] max-h-[420px] w-full rounded-3xl object-cover md:aspect-[16/5]"
           />
+          <dl className="mt-6 grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-4">
+            {([
+              [Clock3, "Duration", `${pkg.durationDays} Days`],
+              [CalendarDays, "Departure", new Date(pkg.departureDate).toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"})],
+              [Star, "Star rating", pkg.starRating ? `${pkg.starRating} Star` : "Not listed"],
+              [Users, "Availability", closed ? (pkg.isRegistrationClosed ? "Registration Closed" : "Sold Out") : `${spacesAvailable} spaces`],
+            ] as const).map(([Icon, label, value]) => (
+              <div key={label} className="grid grid-cols-[auto_1fr] items-center gap-x-2 sm:gap-x-3">
+                <dt className="contents">
+                  <span className="row-span-2 grid size-9 place-items-center rounded-full bg-[#EEF0FF] text-[#2D3199] sm:size-12">
+                    <Icon size={18} aria-hidden="true" />
+                  </span>
+                  <span className="text-xs text-slate-600 sm:text-sm">{label}</span>
+                </dt>
+                <dd className="text-sm font-bold text-[#1C1F66] sm:text-base">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <nav aria-label="Package sections" className="mt-7 flex gap-2 overflow-x-auto border-b border-[#DCE3F0] pb-4">
+            {["Overview", "Inclusions", "Schedule", "Cancellation"].map(label => (
+              <a key={label} href={`#${label.toLowerCase()}`}
+                className="inline-flex min-h-11 items-center rounded-full bg-[#F6F8FE] px-4 text-sm font-bold text-[#2D3199] hover:bg-[#EEF0FF] focus-visible:outline-offset-[-4px]">
+                {label}
+              </a>
+            ))}
+          </nav>
         </div>
 
         <div className="mx-auto max-w-7xl px-4 py-10 pb-28 md:px-8 lg:pb-14">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 lg:gap-12">
-            <div className="min-w-0 lg:col-span-2 space-y-12">
+            <div className="min-w-0 space-y-10 wrap-anywhere lg:col-span-2 [&>section]:scroll-mt-[calc(6rem+var(--raudah-safe-top))]">
               {/* Description */}
-              <section>
+              <section id="overview">
                 <h2 className="text-2xl font-bold text-slate-900 mb-5">
                   About This Package
                 </h2>
@@ -149,10 +159,8 @@ export default function PackageDetail() {
                 </div>
               </section>
 
-              <PackageCancellationPolicy detailed />
-
               {/* Inclusions */}
-              <section>
+              <section id="inclusions">
                 <h2 className="text-2xl font-bold text-slate-900 mb-5">
                   What's Included
                 </h2>
@@ -167,7 +175,7 @@ export default function PackageDetail() {
               </section>
 
               {/* Itinerary / Dates */}
-              <section>
+              <section id="schedule">
                 <h2 className="text-2xl font-bold text-slate-900 mb-5">
                   Schedule
                 </h2>
@@ -216,20 +224,28 @@ export default function PackageDetail() {
                   </Card>
                 </div>
               </section>
+              <section id="cancellation">
+                <details open className="rounded-2xl border border-[#DCE3F0] bg-white p-4">
+                  <summary className="min-h-11 cursor-pointer text-lg font-bold text-[#1C1F66]">
+                    Cancellation and refunds
+                  </summary>
+                  <PackageCancellationPolicy detailed />
+                </details>
+              </section>
             </div>
 
             {/* Booking Sidebar */}
             <aside>
-              <Card className="sticky top-28 rounded-2xl border-slate-200 shadow-none">
-                <CardContent className="p-6">
-                  <div className="mb-6">
-                    <div className="text-sm text-muted-foreground mb-1">
+              <Card className="rounded-3xl border-[#DCE3F0] pt-0 shadow-[0_8px_32px_rgba(28,31,102,.08)] lg:sticky lg:top-24">
+                <CardContent className="p-5 pt-0">
+                  <div className="raudah-gradient -mx-5 mb-5 rounded-t-3xl p-5 text-white">
+                    <div className="text-sm text-white/85 mb-1">
                       Total Price
                     </div>
-                    <div className="text-4xl font-bold text-primary">
+                    <div className="text-3xl font-bold tabular-nums">
                       ₦{pkg.price.toLocaleString()}
                     </div>
-                    <div className="text-sm text-muted-foreground mt-2">
+                    <div className="text-sm text-white/85 mt-2">
                       Required Deposit: ₦{pkg.depositAmount.toLocaleString()}
                     </div>
                   </div>
@@ -254,7 +270,7 @@ export default function PackageDetail() {
                     <Button
                       asChild
                       size="lg"
-                      className="w-full bg-accent text-accent-foreground hover:bg-accent/90 text-lg"
+                      className="min-h-12 w-full rounded-xl bg-[#C42D00] text-lg text-white hover:bg-[#A92600]"
                     >
                       <Link href={bookingHref}>Book Now</Link>
                     </Button>
@@ -286,14 +302,14 @@ export default function PackageDetail() {
         </div>
       </main>
 
-      <Footer />
+      <div className="pb-[calc(5rem+var(--raudah-safe-bottom))] lg:pb-0 print:pb-0"><Footer /></div>
       <div
         aria-label="Package booking"
-        className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-4 border-t border-slate-200 bg-white px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-4 border-t border-slate-200 bg-white px-4 py-3 pb-[calc(.75rem+var(--raudah-safe-bottom))] lg:hidden print:hidden"
       >
         <div className="min-w-0">
           <p className="text-xs text-slate-500">Total Price</p>
-          <p className="text-xl font-bold text-[#2D3199]">
+          <p className="text-xl font-bold text-[#2D3199] tabular-nums wrap-anywhere">
             ₦{pkg.price.toLocaleString()}
           </p>
         </div>
@@ -304,7 +320,7 @@ export default function PackageDetail() {
         ) : (
           <Button
             asChild
-            className="min-h-12 rounded-lg bg-[#FF4E00] px-6 text-white hover:bg-[#D63200]"
+            className="min-h-12 rounded-xl bg-[#C42D00] px-6 text-white hover:bg-[#D63200]"
           >
             <Link href={bookingHref}>Book Now</Link>
           </Button>

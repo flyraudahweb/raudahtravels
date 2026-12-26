@@ -21,10 +21,10 @@ export default function PackageCard({
   const spaces = Math.max(0, pkg.maxCapacity - pkg.currentBookings);
   const closed = pkg.isRegistrationClosed || spaces === 0;
   return (
-    <article className="flex h-full min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-[#2D3199]/40 sm:p-5">
+    <article className="flex h-full min-w-0 flex-col rounded-3xl border border-[#DCE3F0] bg-white p-3 shadow-[0_4px_18px_rgba(28,31,102,.05)] transition-colors hover:border-[#2D3199]/40">
       <Link
         href={`/packages/${pkg.id}`}
-        className="relative block overflow-hidden rounded-xl bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] focus-visible:ring-offset-4"
+        className="relative block overflow-hidden rounded-2xl bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] focus-visible:ring-offset-4"
         aria-label={`View ${pkg.name}`}
       >
         <img
@@ -37,7 +37,7 @@ export default function PackageCard({
           {packageTypeLabels[pkg.type] ?? pkg.type}
         </span>
       </Link>
-      <div className="flex flex-1 flex-col pt-5">
+      <div className="flex flex-1 flex-col px-1 pt-4 pb-1 wrap-anywhere">
         <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
           <span className="flex items-center gap-1.5">
             <Star size={16} className="text-[#2D3199]" aria-hidden="true" />
@@ -46,7 +46,7 @@ export default function PackageCard({
           <span className="capitalize">{pkg.category}</span>
           {pkg.season && <span>{pkg.season}</span>}
         </div>
-        <h3 className="text-xl font-bold leading-snug text-slate-900">
+        <h3 className="text-xl font-bold leading-snug text-[#1C1F66]">
           <Link
             href={`/packages/${pkg.id}`}
             className="rounded hover:text-[#2D3199] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199]"
@@ -65,7 +65,7 @@ export default function PackageCard({
             />
           </div>
         )}
-        <div className="mt-4 space-y-2 text-sm text-[#2D3199]">
+        <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-sm text-[#2D3199]">
           <p className="flex items-center gap-2">
             <CalendarDays size={17} aria-hidden="true" />
             {pkg.durationDays} Days
@@ -74,7 +74,7 @@ export default function PackageCard({
             <MapPin size={17} aria-hidden="true" />
             {detailed ? "Makkah + Madinah" : "Makkah"}
           </p>
-          <p className="flex items-start gap-2 text-slate-600">
+          <p className="flex w-full items-start gap-2 text-slate-600">
             <CalendarDays
               size={17}
               className="mt-0.5 shrink-0"
@@ -90,9 +90,9 @@ export default function PackageCard({
             </span>
           </p>
         </div>
-        <details className="my-5 border-y border-slate-100 py-1">
+        <details className="mt-4 mb-3 border-y border-slate-100 py-1">
           <summary className="cursor-pointer py-3 text-sm font-medium text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199]">
-            Package details · {spaces} spaces
+            Package details · {pkg.isRegistrationClosed ? "Registration closed" : `${spaces} spaces`}
           </summary>
           {detailed && (
             <div className="mt-4 space-y-2 text-sm text-slate-600">
@@ -141,39 +141,44 @@ export default function PackageCard({
           />
         </details>
         <div className="mt-auto">
-          <div className="border-t border-slate-100 pt-4">
+          <div className="rounded-xl bg-[#F6F8FE] px-3 py-3 tabular-nums">
             <p className="text-sm text-slate-500">Starting From</p>
             <p className="mt-1 flex flex-wrap items-baseline gap-x-2">
-              <span className="text-2xl font-bold tracking-tight text-slate-900">
+              <span className="text-2xl font-bold tracking-tight text-[#1C1F66]">
                 ₦{pkg.price.toLocaleString()}
               </span>
               <span className="text-xs text-slate-500">per person</span>
             </p>
+            {pkg.depositAmount > 0 && !closed && (
+              <p className="mt-1 text-xs text-slate-600">
+                Deposit · ₦{pkg.depositAmount.toLocaleString()}
+              </p>
+            )}
             {detailed && pkg.agentDiscount > 0 && (
               <p className="mt-1 text-xs text-slate-500">
                 Agent: ₦{(pkg.price - pkg.agentDiscount).toLocaleString()}
               </p>
             )}
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-3">
+          <div className="mt-4 grid grid-cols-2 gap-2">
             <Link
               href={`/packages/${pkg.id}`}
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-2 py-2.5 text-sm font-semibold text-slate-700 hover:border-[#2D3199] hover:text-[#2D3199] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199]"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 px-2 py-2.5 text-sm font-semibold text-slate-700 hover:border-[#2D3199] hover:text-[#2D3199] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199]"
             >
-              <Eye size={17} aria-hidden="true" />
+              <Eye size={17} className="hidden 2xl:block" aria-hidden="true" />
               View Details
             </Link>
             {closed ? (
               <button
                 disabled
-                className="min-h-11 rounded-lg bg-slate-100 px-2 text-sm font-semibold text-slate-500"
+                className="min-h-11 rounded-xl bg-slate-100 px-2 text-sm font-semibold text-slate-500"
               >
                 {pkg.isRegistrationClosed ? "Registration Closed" : "Sold Out"}
               </button>
             ) : (
               <Link
                 href={packageBookingHref(pkg.id, !!isSignedIn)}
-                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#2D3199] px-2 py-2.5 text-sm font-semibold text-white hover:bg-[#25297F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] focus-visible:ring-offset-2"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[#2D3199] px-2 py-2.5 text-sm font-semibold text-white hover:bg-[#25297F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199] focus-visible:ring-offset-2"
               >
                 Book Now
               </Link>

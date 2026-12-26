@@ -291,7 +291,9 @@
   box-shadow: 0 2px 16px rgba(45,49,153,.06);
 }
 .raudah-gradient {
-  background: linear-gradient(135deg, var(--raudah-navy-deep), var(--raudah-navy) 55%, var(--raudah-indigo));
+  background:
+    radial-gradient(ellipse 78% 145% at 106% 110%, rgba(255,255,255,.07) 44%, transparent 44.5% 55%, rgba(255,255,255,.08) 55.5%, transparent 56%),
+    linear-gradient(125deg, var(--raudah-navy-deep), var(--raudah-navy) 48%, var(--raudah-indigo));
 }
 .raudah-safe-tabs { padding-bottom: var(--raudah-safe-bottom); background: #fff; }
 @media screen and (width < 768px) {

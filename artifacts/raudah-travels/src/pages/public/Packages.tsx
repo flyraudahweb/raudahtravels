@@ -26,6 +26,14 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 
+const shortcuts = [
+  ["All", "all", "all"],
+  ["Hajj", "hajj", "all"],
+  ["Umrah", "umrah", "all"],
+  ["Ramadan", "all", "Ramadan"],
+  ["Visa Only", "visa_only", "all"],
+] as const;
+
 export default function Packages() {
   const searchString = useSearch();
   const searchParams = new URLSearchParams(searchString);
@@ -79,20 +87,20 @@ export default function Packages() {
   };
 
   const filterPanel = (
-    <div className="space-y-7">
+    <div className="space-y-5">
       {/* Package Type */}
       <div>
         <p className="text-sm font-semibold text-slate-700 mb-3">
           Package Type
         </p>
-        <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-2 gap-1">
           {(["all", "hajj", "umrah"] as const).map((t) => (
             <button
               key={t}
               type="button"
               aria-pressed={typeFilter === t}
               onClick={() => setTypeFilter(t)}
-              className={`flex min-h-11 items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`flex min-h-11 items-center justify-between px-2 py-2 rounded-xl text-sm font-medium transition-colors ${
                 typeFilter === t
                   ? "bg-[#EEF0FF] text-[#2D3199]"
                   : "bg-white text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2D3199]"
@@ -109,7 +117,8 @@ export default function Packages() {
             onValueChange={(v) => setTypeFilter(v)}
           >
             <SelectTrigger
-              className={`px-4 py-2.5 rounded-xl text-sm font-semibold transition-all h-auto ${!["hajj", "umrah", "all"].includes(typeFilter) ? "bg-[#EEF0FF] text-[#2D3199]" : "bg-white text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2D3199] border-none"}`}
+              aria-label="Other services"
+              className={`col-span-2 min-h-11 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all h-auto ${!["hajj", "umrah", "all"].includes(typeFilter) ? "bg-[#EEF0FF] text-[#2D3199]" : "bg-white text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2D3199] border-none"}`}
             >
               <SelectValue
                 placeholder={
@@ -119,7 +128,7 @@ export default function Packages() {
                 }
               />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="z-[70] max-h-[min(48dvh,var(--radix-select-content-available-height))] [&_[role=option]]:min-h-11">
               <SelectItem value="visa_only">Visa Only</SelectItem>
               <SelectItem value="ticket_only">Ticket Only</SelectItem>
               <SelectItem value="accommodation_only">
@@ -140,14 +149,14 @@ export default function Packages() {
       {/* Category */}
       <div>
         <p className="text-sm font-semibold text-slate-700 mb-3">Category</p>
-        <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-2 gap-1">
           {(["all", "premium", "standard", "budget"] as const).map((c) => (
             <button
               key={c}
               type="button"
               aria-pressed={categoryFilter === c}
               onClick={() => setCategoryFilter(c)}
-              className={`flex min-h-11 items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`flex min-h-11 items-center justify-between px-2 py-2 rounded-xl text-sm font-medium transition-colors ${
                 categoryFilter === c
                   ? "bg-[#EEF0FF] text-[#2D3199]"
                   : "bg-white text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2D3199]"
@@ -165,20 +174,20 @@ export default function Packages() {
       {/* Season */}
       <div>
         <p className="text-sm font-semibold text-slate-700 mb-3">Season</p>
-        <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-2 gap-1">
           {(["all", "hajj", "Ramadan", "Sha'ban"] as const).map((s) => (
             <button
               key={s}
               type="button"
               aria-pressed={seasonFilter === s}
               onClick={() => setSeasonFilter(s)}
-              className={`flex min-h-11 items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`flex min-h-11 items-center justify-between px-2 py-2 rounded-xl text-sm font-medium transition-colors ${
                 seasonFilter === s
                   ? "bg-[#EEF0FF] text-[#2D3199]"
                   : "bg-white text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2D3199]"
               }`}
             >
-              <span>{s === "all" ? "All Seasons" : s}</span>
+              <span>{s === "all" ? "All Seasons" : s === "hajj" ? "Hajj" : s}</span>
               {seasonFilter === s && <Check className="w-3.5 h-3.5" />}
             </button>
           ))}
@@ -194,7 +203,7 @@ export default function Packages() {
             max={10_000_000}
             step={500_000}
             onValueChange={(val) => setPriceRange([0, val[0]])}
-            className="mb-3"
+            className="mb-1 min-h-11"
             aria-label="Maximum package price"
           />
           <div className="flex justify-between text-xs font-semibold text-[#64748B]">
@@ -209,7 +218,7 @@ export default function Packages() {
       {activeFilters > 0 && (
         <button
           onClick={clearAll}
-          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold text-[#FF3B00] border border-[#FF3B00]/30 hover:bg-[#FF3B00]/5 transition-all"
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold text-[#C42D00] border border-[#FF3B00]/30 hover:bg-[#FF3B00]/5 transition-all"
         >
           <X className="w-3.5 h-3.5" /> Clear all filters
         </button>
@@ -222,101 +231,41 @@ export default function Packages() {
       <div className="min-h-[100dvh] flex flex-col bg-white">
         <Navbar />
 
-        {/* Page header */}
-        <div className="bg-[#F8F9FF] border-b border-[#DCE3F0] pt-28">
-          <div className="mx-auto max-w-7xl px-4 md:px-8 py-8 md:py-12">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div>
-                <p className="text-[#2D3199] text-[10px] font-black uppercase tracking-widest mb-1">
-                  Explore
-                </p>
-                <h1 className="text-2xl md:text-3xl font-black text-[#0F172A] leading-tight">
-                  Hajj &amp; Umrah Packages
-                </h1>
-                <p className="text-[#64748B] text-sm mt-0.5">
-                  Curated pilgrimage packages for every budget — economy to
-                  five-star.
-                </p>
-              </div>
-
-              {/* Quick type tabs (desktop) */}
-              <div className="hidden md:flex items-center gap-1.5 bg-[#F1F5F9] p-1 rounded-2xl shrink-0">
-                {(["all", "hajj", "umrah"] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    aria-pressed={typeFilter === t}
-                    onClick={() => setTypeFilter(t)}
-                    className={`px-4 py-1.5 rounded-xl text-sm font-bold transition-all ${
-                      typeFilter === t
-                        ? "bg-white text-[#2D3199] shadow-sm"
-                        : "text-[#64748B] hover:text-[#2D3199]"
-                    }`}
-                  >
-                    {TYPE_LABELS[t]}
+        <div className="border-b border-[#DCE3F0] bg-[#F8F9FF] pt-24 md:pt-28">
+          <div className="mx-auto max-w-7xl px-4 pb-5 md:px-8 md:pb-7">
+            <h1 className="text-3xl font-bold tracking-tight text-[#1C1F66] md:text-4xl">
+              Hajj &amp; Umrah Packages
+            </h1>
+            <p className="mt-2 text-sm text-slate-600 md:text-base">
+              Compare prices, departure dates and what each package includes.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              <div role="group" aria-label="Quick filters" className="flex w-full flex-wrap gap-1 py-1 sm:w-auto sm:gap-2">
+                {shortcuts.map(([label, type, season]) => (
+                  <button type="button" key={label}
+                    aria-pressed={type === "all" && season === "all" ? activeFilters === 0 : typeFilter === type && seasonFilter === season}
+                    onClick={() => {
+                      if (type === "all" && season === "all") return clearAll();
+                      setTypeFilter(type);
+                      setSeasonFilter(season);
+                    }}
+                    className="min-h-11 min-w-11 rounded-full border border-[#DCE3F0] bg-white px-2 text-[13px] font-bold text-[#334155] sm:px-4 sm:text-sm hover:border-[#2D3199] focus-visible:outline-offset-[-4px] aria-pressed:border-[#2D3199] aria-pressed:bg-[#2D3199] aria-pressed:text-white">
+                    {label}
                   </button>
                 ))}
-                <div className="relative">
-                  <Select
-                    value={
-                      ["hajj", "umrah", "all"].includes(typeFilter)
-                        ? ""
-                        : typeFilter
-                    }
-                    onValueChange={(v) => setTypeFilter(v)}
-                  >
-                    <SelectTrigger
-                      className={`px-4 py-1.5 rounded-xl text-sm font-bold transition-all border-none h-auto focus:ring-0 ${!["hajj", "umrah", "all"].includes(typeFilter) ? "bg-white text-[#2D3199] shadow-sm" : "bg-transparent text-[#64748B] hover:text-[#2D3199]"}`}
-                    >
-                      <SelectValue
-                        placeholder={
-                          !["hajj", "umrah", "all"].includes(typeFilter)
-                            ? TYPE_LABELS[typeFilter]
-                            : "Other Services"
-                        }
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="visa_only">Visa Only</SelectItem>
-                      <SelectItem value="ticket_only">Ticket Only</SelectItem>
-                      <SelectItem value="accommodation_only">
-                        Accommodation Only
-                      </SelectItem>
-                      <SelectItem value="visa_ticket">Visa + Ticket</SelectItem>
-                      <SelectItem value="visa_accommodation">
-                        Visa + Accommodation
-                      </SelectItem>
-                      <SelectItem value="accommodation_ticket">
-                        Accommodation + Ticket
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
               </div>
-            </div>
-
-            <div className="flex items-center justify-between mt-3 pt-3 border-t border-[#DCE3F0]">
-              <p className="text-xs text-[#64748B]">
-                {isLoading ? (
-                  "Loading…"
-                ) : (
-                  <>
-                    <span className="font-black text-[#0F172A]">
-                      {packages.length}
-                    </span>{" "}
-                    packages found
-                  </>
-                )}
+              <p aria-live="polite" className="text-sm font-semibold text-slate-600">
+                {isLoading ? "Loading…" : isError ? null : `${packages.length} ${packages.length === 1 ? "package" : "packages"} found`}
               </p>
               <SheetTrigger asChild>
                 <button
                   type="button"
-                  className="md:hidden flex min-h-11 items-center gap-2 px-4 py-2 bg-[#2D3199] text-white text-xs font-bold rounded-xl"
+                  className="lg:hidden flex min-h-11 items-center gap-2 px-4 py-2 bg-[#2D3199] text-white text-xs font-bold rounded-xl"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
                   Filters{" "}
                   {activeFilters > 0 && (
-                    <span className="bg-[#FF3B00] text-white text-xs px-1.5 py-0.5 rounded-full">
+                    <span className="bg-white text-[#1C1F66] text-xs px-1.5 py-0.5 rounded-full">
                       {activeFilters}
                     </span>
                   )}
@@ -327,32 +276,34 @@ export default function Packages() {
         </div>
 
         <SheetContent
-          side="right"
-          className="w-[min(90vw,360px)] overflow-y-auto bg-white"
+          side="bottom"
+          aria-describedby={undefined}
+          className="z-[60] flex max-h-[85dvh] flex-col gap-0 rounded-t-[28px] bg-white p-0 [&>button]:top-3 [&>button]:grid [&>button]:size-11 [&>button]:place-items-center"
         >
-          <SheetHeader className="mb-6">
+          <SheetHeader className="border-b border-[#DCE3F0] px-6 py-5 text-left">
             <SheetTitle>Filters</SheetTitle>
           </SheetHeader>
-          {filterPanel}
-          <Button
-            type="button"
-            onClick={() => setShowMobileFilters(false)}
-            className="mt-6 min-h-11 w-full bg-[#2D3199] text-white"
-          >
-            Show packages
-          </Button>
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-6 py-4">
+            {filterPanel}
+          </div>
+          <div className="border-t border-[#DCE3F0] px-6 pt-4 pb-[calc(1rem+var(--raudah-safe-bottom))]">
+            <Button type="button" onClick={() => setShowMobileFilters(false)}
+              className="min-h-12 w-full rounded-xl bg-[#2D3199] text-white hover:bg-[#25297F]">
+              Show packages
+            </Button>
+          </div>
         </SheetContent>
 
         <main className="flex-1">
-          <div className="mx-auto max-w-7xl px-4 md:px-8 py-10 md:py-14">
-            <div className="flex gap-8">
+          <div className="mx-auto max-w-7xl px-4 md:px-8 py-7 md:py-9">
+            <div className="flex gap-6">
               {/* Sidebar filters (desktop) */}
-              <aside className="hidden md:block w-60 shrink-0">
-                <div className="sticky top-28 max-h-[calc(100dvh-8rem)] overflow-y-auto bg-white pr-4 pb-4">
+              <aside className="hidden lg:block lg:w-72 shrink-0">
+                <div className="sticky top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-3xl border border-[#DCE3F0] bg-white p-4">
                   <div className="flex items-center justify-between mb-5">
                     <h3 className="font-black text-[#0F172A]">Filters</h3>
                     {activeFilters > 0 && (
-                      <span className="text-xs font-bold bg-[#FF3B00] text-white px-2 py-0.5 rounded-full">
+                      <span className="text-xs font-bold bg-[#EEF0FF] text-[#2D3199] px-2 py-0.5 rounded-full">
                         {activeFilters}
                       </span>
                     )}
@@ -364,7 +315,7 @@ export default function Packages() {
               {/* Package grid */}
               <div className="flex-1 min-w-0">
                 {isLoading ? (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                     {[1, 2, 3, 4].map((i) => (
                       <div
                         key={i}
@@ -408,7 +359,7 @@ export default function Packages() {
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                     {packages.map((pkg) => (
                       <PackageCard key={pkg.id} pkg={pkg} detailed />
                     ))}

@@ -113,7 +113,7 @@ export default function Contact() {
     <div className="min-h-[100dvh] flex flex-col bg-white">
 
       {/* ── HERO ── */}
-      <section className="relative min-h-[55vh] flex flex-col overflow-hidden bg-[#1C1F66]">
+      <section className="relative min-h-[45svh] flex flex-col overflow-hidden bg-[#1C1F66]">
         <img src={HERO_IMG} alt="" aria-hidden
           className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none" />
         <div className="absolute inset-0 pointer-events-none"
@@ -122,13 +122,13 @@ export default function Contact() {
         <Navbar />
 
         <div className="relative z-10 flex-1 flex items-center justify-center">
-          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-2xl md:px-8 md:pt-24">
+          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-2xl md:px-8 md:pt-32">
             <span className="inline-flex items-center gap-2 py-1.5 px-4 rounded-full bg-white/10 backdrop-blur border border-white/20 text-white/90 text-xs font-semibold mb-6">
               <span className="w-2 h-2 rounded-full bg-[#FF3B00] inline-block" />
               We're Here to Help
             </span>
             <h1 className="text-4xl md:text-5xl font-black text-white leading-tight mb-5">
-              Get in <span className="text-[#FF3B00]">Touch</span>
+              Get in <span className="text-[#FF966B]">Touch</span>
             </h1>
             <p className="text-white/70 text-lg leading-relaxed">
               Whether you have questions about packages, need help with a booking, or want to
@@ -140,7 +140,7 @@ export default function Contact() {
 
       {/* ── CONTACT METHODS ── */}
       <section className="py-20 bg-white">
-        <div className="container mx-auto px-4 md:px-6">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 max-w-5xl mx-auto">
             {METHODS.map((m) => (
               <a key={m.label} href={m.href}
@@ -163,7 +163,7 @@ export default function Contact() {
 
       {/* ── FORM + HOURS ── */}
       <section className="py-8 pb-24 bg-[#F8FAFC]">
-        <div className="container mx-auto px-4 md:px-6">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 max-w-5xl mx-auto">
 
             {/* Form */}
@@ -193,23 +193,23 @@ export default function Contact() {
                     <div>
                       <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider block mb-1">Full Name *</label>
                       <input required value={form.name} onChange={setF("name")} placeholder="Alhaji Musa Abubakar"
-                        className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
+                        className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
                     </div>
                     <div>
                       <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider block mb-1">Phone Number</label>
                       <input value={form.phone} onChange={setF("phone")} placeholder="+234 800 000 0000" type="tel"
-                        className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
+                        className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
                     </div>
                   </div>
                   <div>
                     <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider block mb-1">Email Address</label>
                     <input value={form.email} onChange={setF("email")} placeholder="your@email.com" type="email"
-                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
+                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all" />
                   </div>
                   <div>
                     <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider block mb-1">Subject *</label>
                     <select required value={form.subject} onChange={setF("subject")}
-                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-sm text-[#0F172A] bg-white focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all">
+                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] bg-white focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all">
                       {["General Enquiry", "Flight Enquiry", "Hajj Package", "Umrah Package", "Visa Assistance", "Payment & Pricing", "Become an Agent", "Other"].map(s => (
                         <option key={s} value={s}>{s}</option>
                       ))}
@@ -219,10 +219,10 @@ export default function Contact() {
                     <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider block mb-1">Message *</label>
                     <textarea required value={form.message} onChange={setF("message")} rows={5}
                       placeholder="Assalamu Alaikum! I would like to enquire about…"
-                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all resize-none" />
+                      className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all resize-none" />
                   </div>
                   <Button type="submit"
-                    className="w-full bg-[#FF3B00] hover:bg-[#D63200] text-white font-bold py-6 rounded-xl gap-2 shadow-[0_4px_20px_rgba(255,59,0,0.35)] hover:-translate-y-0.5 transition-all">
+                    className="min-h-11 w-full bg-[#C42D00] hover:bg-[#D63200] text-white font-bold py-6 rounded-xl gap-2 shadow-[0_4px_20px_rgba(255,59,0,0.35)] hover:-translate-y-0.5 transition-all">
                     <Send className="w-4 h-4" /> Send via WhatsApp
                   </Button>
                   <p className="text-xs text-[#94A3B8] text-center">
@@ -286,7 +286,7 @@ export default function Contact() {
                   Browse our Hajj and Umrah packages and secure your spot today.
                 </p>
                 <Button asChild
-                  className="w-full bg-[#FF3B00] hover:bg-[#D63200] text-white font-bold rounded-xl gap-2">
+                  className="min-h-11 w-full bg-[#C42D00] hover:bg-[#D63200] text-white font-bold rounded-xl gap-2">
                   <Link href="/packages" className="flex items-center gap-2">
                     View Packages <ArrowRight className="w-3.5 h-3.5" />
                   </Link>

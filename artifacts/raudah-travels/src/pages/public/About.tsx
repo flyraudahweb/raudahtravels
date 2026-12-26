@@ -51,7 +51,7 @@ export default function About() {
     <div className="min-h-[100dvh] flex flex-col bg-white">
 
       {/* ── HERO ── */}
-      <section className="relative min-h-[60vh] flex flex-col overflow-hidden bg-[#1C1F66]">
+      <section className="relative min-h-[45svh] flex flex-col overflow-hidden bg-[#1C1F66]">
         <img src={HERO_IMG} alt="" aria-hidden
           className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none" />
         <div className="absolute inset-0 pointer-events-none"
@@ -60,13 +60,13 @@ export default function About() {
         <Navbar />
 
         <div className="relative z-10 flex-1 flex items-center justify-center">
-          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-3xl md:px-8 md:pt-24">
+          <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-3xl md:px-8 md:pt-32">
             <span className="inline-flex items-center gap-2 py-1.5 px-4 rounded-full bg-white/10 backdrop-blur border border-white/20 text-white/90 text-xs font-semibold mb-6">
               <span className="w-2 h-2 rounded-full bg-[#FF3B00] inline-block" />
               NAHCON Licensed · Est. 2009
             </span>
             <h1 className="text-4xl md:text-5xl font-black text-white leading-tight mb-6">
-              About Raudah <span className="text-[#FF3B00]">Travels &amp; Tours</span>
+              About Raudah <span className="text-[#FF966B]">Travels &amp; Tours</span>
             </h1>
             <p className="text-white/70 text-lg leading-relaxed max-w-2xl mx-auto">
               For over 15 years, we have guided Nigerian Muslims on their most sacred journey —
@@ -78,7 +78,7 @@ export default function About() {
 
       {/* ── STATS ── */}
       <section className="py-16 bg-white border-b border-[#F1F5F9]">
-        <div className="container mx-auto px-4 md:px-6">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-8 max-w-3xl mx-auto text-center">
             {stats.map((s) => (
               <div key={s.label}>
@@ -92,13 +92,13 @@ export default function About() {
 
       {/* ── STORY ── */}
       <section className="py-24 bg-[#F8FAFC]">
-        <div className="container mx-auto px-4 md:px-6">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center max-w-5xl mx-auto">
             <div>
               <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">Our Mission</p>
               <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-6 leading-tight">
                 Making the Holy Journey{" "}
-                <span className="text-[#FF3B00]">Accessible to Every Nigerian</span>
+                <span className="text-[#FF966B]">Accessible to Every Nigerian</span>
               </h2>
               <div className="space-y-4 text-[#475569] leading-relaxed text-[15px]">
                 <p>
@@ -148,7 +148,7 @@ export default function About() {
 
       {/* ── VALUES ── */}
       <section className="py-24 bg-white">
-        <div className="container mx-auto px-4 md:px-6">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="text-center mb-16 max-w-2xl mx-auto">
             <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">What Drives Us</p>
             <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-4">Our Core Values</h2>
@@ -174,7 +174,7 @@ export default function About() {
       {/* ── TEAM ── */}
       {team.length > 0 && (
         <section className="py-24 bg-[#F8FAFC]">
-          <div className="container mx-auto px-4 md:px-6">
+          <div className="mx-auto max-w-7xl px-4 md:px-8">
             <div className="text-center mb-16 max-w-2xl mx-auto">
               <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">The People</p>
               <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-4">Our Leadership Team</h2>
@@ -222,7 +222,7 @@ export default function About() {
           <div className="absolute inset-0 opacity-[0.04]"
             style={{ backgroundImage: "radial-gradient(circle, white 1px, transparent 1px)", backgroundSize: "28px 28px" }} />
         </div>
-        <div className="relative container mx-auto px-4 md:px-6 text-center max-w-2xl">
+        <div className="relative mx-auto max-w-7xl px-4 md:px-8 text-center max-w-2xl">
           <div className="inline-flex items-center gap-1.5 mb-5">
             {[1,2,3,4,5].map(i => <Star key={i} className="w-5 h-5 fill-[#FF3B00] text-[#FF3B00]" />)}
           </div>

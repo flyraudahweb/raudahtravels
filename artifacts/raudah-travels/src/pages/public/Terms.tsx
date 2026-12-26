@@ -6,8 +6,8 @@ export default function Terms() {
   return (
     <div className="min-h-[100dvh] flex flex-col bg-white">
       <Navbar />
-      <main className="flex-1 container mx-auto px-4 md:px-8 py-12 max-w-4xl pt-32">
-        <h1 className="text-4xl font-black text-[#0F172A] mb-8">
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 pt-24 pb-14 md:px-8 md:pt-28">
+        <h1 className="mb-8 border-b border-[#DCE3F0] pb-6 text-3xl font-bold tracking-tight text-[#1C1F66] md:text-4xl">
           Terms &amp; Conditions
         </h1>
         <div className="prose prose-slate max-w-none space-y-6 text-[#475569]">
@@ -25,7 +25,7 @@ export default function Terms() {
           </p>
           <h2
             id="package-cancellations"
-            className="text-2xl font-bold text-[#0F172A] mt-8 mb-4 scroll-mt-32"
+            className="text-2xl font-bold text-[#0F172A] mt-8 mb-4 scroll-mt-[calc(6rem+var(--raudah-safe-top))]"
           >
             Package Cancellations and Refunds
           </h2>
@@ -46,7 +46,7 @@ export default function Terms() {
           </p>
           <h2
             id="travel-cancellations"
-            className="text-2xl font-bold text-[#0F172A] mt-8 mb-4 scroll-mt-32"
+            className="text-2xl font-bold text-[#0F172A] mt-8 mb-4 scroll-mt-[calc(6rem+var(--raudah-safe-top))]"
           >
             Flight and Hotel Cancellation Policy
           </h2>

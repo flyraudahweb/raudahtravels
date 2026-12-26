@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronRight, Clock } from "lucide-react";
 import { Link } from "wouter";
-import makkah from "@/assets/images/hero-kaaba.png";
-import madinah from "@/assets/images/medina-mosque.png";
+import makkah from "@/assets/images/hero-kaaba.webp";
+import madinah from "@/assets/images/medina-mosque.webp";
 import { ota } from "@/lib/ota";
 import { useOtaVisibility } from "@/lib/otaVisibility";
 
