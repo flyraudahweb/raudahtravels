@@ -122,14 +122,14 @@ const AGENT_PAGE_SIZE = 5;
 
 const LINK_CODE_RE = /^(?:\/start\s+|\/link\s+)?(LINK-[A-Z0-9]{4,12})$/i;
 const WELCOME_GREETING_RE =
-  /^(?:hi|hello|hey|salam|salaam|as-?salamu\s*alaikum|assalamualaikum|good\s*(?:morning|afternoon|evening)|\/?start|register|join\s+[a-z0-9-]+)$/i;
+  /^(?:hi|hello|hey|salam|salaam|(?:as-?)?salam(?:u)?\s*al(?:ai|ay)kum|assalam(?:u)?al(?:ai|ay)kum|good\s*(?:morning|afternoon|evening)|\/?start|register|join\s+[a-z0-9-]+)[!.?,\s]*$/i;
 const SPECIAL_REQ_OPEN_RE =
   /^(?:\/?special(?:_req|\s+requests?)?|(?:add|edit|change)\s+(?:special(?:\s+requests?)?|requests?))$/i;
 const SR_TOGGLE_CB_RE = /^sr_toggle:([a-zA-Z0-9_-]{1,64})$/i;
-const SR_DONE_RE = /^(?:\/?(?:sr_done|done|finish|finished|skip|none|ok|okay|confirm|yes|y|no|continue|next|back)|0)$/i;
-const SR_CLEAR_RE = /^(?:\/?(?:sr_clear|clear|reset)|remove\s+all)$/i;
+const SR_DONE_RE = /^(?:\/?(?:sr_done|done|finish|finished|skip|none|ok|okay|confirm|yes|y|no|continue|next|back)|0)[.)!\s]*$/i;
+const SR_CLEAR_RE = /^(?:\/?(?:sr_clear|clear|reset)|remove\s+all)[.!\s]*$/i;
 const INLINE_SPECIAL_NOTE_RE =
-  /^(?:actually\s+)?(?:my\s+)?(?:special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*(.+)$/i;
+  /^(?:actually\s+)?(?:my\s+)?(?:special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*([\s\S]+)$/i;
 const AGENT_CMD_RE = /^\/agent(?:\s+([A-Za-z0-9_-]{2,40}))?$/i;
 const PKG_DEEPLINK_RE = /^(?:\/start|register)\s+pkg_([A-Za-z0-9_-]+)$/i;
 const FOR_AGENT_CMD_RE = /^\/?for_agent(?:\s+(.+))?$/i;
@@ -364,6 +364,10 @@ function formatNaira(price: string | number | null | undefined): string {
   return Number.isFinite(n) && n > 0 ? `₦${n.toLocaleString("en-NG")}` : "Price on request";
 }
 
+function formatAddonLabel(addon: { name: string; price: number }): string {
+  return addon.price > 0 ? `${addon.name} (+${formatNaira(addon.price)})` : `${addon.name} (Included)`;
+}
+
 function formatExpiryTime(value: Date | string | null | undefined): string {
   if (!value) return "soon";
   const d = value instanceof Date ? value : new Date(value);
@@ -511,8 +515,9 @@ function resolveQuickChoice(session: AiRegistrationSession, rawText: string): st
     return trimmed;
   }
   const choices = Array.isArray(data.quickChoices) ? (data.quickChoices as QuickChoice[]) : [];
+  const normalizedKey = /^[0-9a-z][.)]$/i.test(trimmed) ? trimmed.slice(0, 1) : trimmed;
   const matched = choices.find(
-    (c) => typeof c?.key === "string" && c.key.toLowerCase() === trimmed.toLowerCase(),
+    (c) => typeof c?.key === "string" && c.key.toLowerCase() === normalizedKey.toLowerCase(),
   );
   return matched?.action ?? trimmed;
 }
@@ -1684,7 +1689,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       `• Phone: ${d.phone || "Not set yet"}`,
       `• Package: ${selectedPkg}`,
       ...(statusResolved.addons.length
-        ? [`• Special Upgrades: ${statusResolved.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+        ? [`• Special Upgrades: ${statusResolved.addons.map((a) => formatAddonLabel(a)).join(", ")}`]
         : []),
       ...(statusSpecialNote ? [`• Special Note: ${statusSpecialNote}`] : []),
       ...(d.agentId
@@ -2959,7 +2964,7 @@ async function handleStaffPaystackAction(
     const formattedAmt = formatNaira(checkout.amountNgn);
     const payLinkAddons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
     const payLinkAddonLine = payLinkAddons.length
-      ? `• Special Upgrades: ${payLinkAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`
+      ? `• Special Upgrades: ${payLinkAddons.map((a) => formatAddonLabel(a)).join(", ")}`
       : "";
     const payLinkNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
     const isMidDraft = hasStartedDraft(session);
@@ -3341,7 +3346,7 @@ async function renderAgentWalletReviewPrompt(
 
   const reviewAddons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
   const reviewAddonLine = reviewAddons.length
-    ? `• Special Upgrades: ${reviewAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`
+    ? `• Special Upgrades: ${reviewAddons.map((a) => formatAddonLabel(a)).join(", ")}`
     : "";
   const reviewSpecialNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
 
@@ -4034,7 +4039,7 @@ async function renderSpecialRequestPicker(
     ? [
         ...addons.map((addon) => ({
           id: `sr_toggle:${addon.id}`,
-          label: `${selectedSet.has(addon.id) ? "☑️" : "☐"} ${addon.name} (+${formatNaira(addon.price)})`,
+          label: `${selectedSet.has(addon.id) ? "☑️" : "☐"} ${formatAddonLabel(addon)}`,
         })),
         ...(hasAnything ? [{ id: "sr_clear", label: "🧹 Clear All Special Requests" }] : []),
         { id: "sr_done", label: "✅ Done — Back to Summary" },
@@ -4108,12 +4113,12 @@ async function handleSpecialRequestInput(
     return renderSpecialRequestPicker(
       updated,
       actor,
-      exists ? `☐ Removed ${matchedAddon.name}.` : `☑️ Added ${matchedAddon.name} (+${formatNaira(matchedAddon.price)}).`,
+      exists ? `☐ Removed ${matchedAddon.name}.` : `☑️ Added ${formatAddonLabel(matchedAddon)}.`,
     );
   }
 
-  // 4. WhatsApp numbered single or multi-select ("1", "2", "1,2", "1 2", "1 & 2", "1 and 2")
-  if (/^\d+(?:[\s,&+]+(?:and[\s]+)?\d+)*$/i.test(trimmed)) {
+  // 4. WhatsApp numbered single or multi-select ("1", "1.", "2)", "1,2", "1 2", "1 & 2", "1 and 2")
+  if (/^\d+[.)]?(?:[\s,&+]+(?:and[\s]+)?\d+[.)]?)*$/i.test(trimmed)) {
     if (addons.length === 0) {
       return renderSpecialRequestPicker(
         session,
@@ -5191,7 +5196,7 @@ async function handleStaffInstantBook(
   const pkg = staffSpecial.pkg ?? (await availablePackages()).find((p) => p.id === fields.packageId);
   const staffSpecialLines = [
     ...(staffResolvedAddons.addons.length
-      ? [`• Special Upgrades: ${staffResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      ? [`• Special Upgrades: ${staffResolvedAddons.addons.map((a) => formatAddonLabel(a)).join(", ")}`]
       : []),
     ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
   ];
@@ -5522,7 +5527,7 @@ async function handleAgentInstantBook(
   );
   const agentSpecialLines = [
     ...(agentResolvedAddons.addons.length
-      ? [`• Special Upgrades: ${agentResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      ? [`• Special Upgrades: ${agentResolvedAddons.addons.map((a) => formatAddonLabel(a)).join(", ")}`]
       : []),
     ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
   ];
@@ -5909,7 +5914,7 @@ async function handleNormalUserSmartAutoApprove(
   );
   const userSpecialLines = [
     ...(userResolvedAddons.addons.length
-      ? [`• Special Upgrades: ${userResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      ? [`• Special Upgrades: ${userResolvedAddons.addons.map((a) => formatAddonLabel(a)).join(", ")}`]
       : []),
     ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
   ];
@@ -6284,12 +6289,12 @@ async function buildReplyWithChoices(
         ...(specialInfo.includesRoom
           ? [
               roomAddon
-                ? `• Room: ${roomAddon.name} (+${formatNaira(roomAddon.price)})`
+                ? `• Room: ${formatAddonLabel(roomAddon)}`
                 : "• Room: Standard 4-Person Room (Included)",
             ]
           : []),
         ...(otherAddons.length > 0
-          ? [`• Upgrades: ${otherAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+          ? [`• Upgrades: ${otherAddons.map((a) => formatAddonLabel(a)).join(", ")}`]
           : []),
         ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
         ...(resolvedSpecial.perPilgrimTotalNgn > 0 && quotedBaseOrNet !== null
@@ -6538,7 +6543,8 @@ async function handleTextAnswer(
           lastFeedback: undefined,
         });
       }
-      if (/^(0|staff|skip)$/i.test(trimmed)) {
+      const pkgChoiceToken = trimmed.replace(/[.)]+$/, "");
+      if (/^(0|staff|skip)$/i.test(pkgChoiceToken)) {
         return mergeCollectedData(session.id, {
           packageId: "staff_assign",
           specialRequestAddonIds: undefined,
@@ -6548,9 +6554,9 @@ async function handleTextAnswer(
         });
       }
 
-      // Direct numeric selection fallback (1..5 on current page)
-      if (/^[1-9]\d?$/.test(trimmed)) {
-        const idx = Number(trimmed) - 1;
+      // Direct numeric selection fallback (1..5 on current page, allowing "1." / "1)")
+      if (/^[1-9]\d?$/.test(pkgChoiceToken)) {
+        const idx = Number(pkgChoiceToken) - 1;
         const pagePkgs = allPkgs.slice(curPage * PACKAGE_PAGE_SIZE, (curPage + 1) * PACKAGE_PAGE_SIZE);
         if (idx >= 0 && idx < pagePkgs.length) {
           const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, pagePkgs[idx].id);

@@ -47,6 +47,10 @@ function formatNgn(amount: number): string {
   return `₦${safe.toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
 }
 
+function formatAddonPriceLabel(addon: { name: string; price: number }): string {
+  return addon.price > 0 ? `${addon.name} (+${formatNgn(addon.price)})` : `${addon.name} (Included)`;
+}
+
 function formatMethodLabel(method: string): string {
   switch (method) {
     case "paystack":
@@ -293,7 +297,7 @@ export async function enqueueChannelPaymentLink(
   const pilgrimName = booking.fullName?.trim() || "";
   const addons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
   const addonSummary = addons.length
-    ? addons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+    ? addons.map((a) => formatAddonPriceLabel(a)).join(", ")
     : "";
   const specialNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
   const regConfig = await getRegistrationConfig().catch(() => null);
@@ -499,7 +503,7 @@ export async function enqueueChannelPaymentReceipt(
 
   const receiptAddons = parseBookingSpecialRequestSnapshots(params.booking.specialRequestAddons);
   const receiptAddonSummary = receiptAddons.length
-    ? receiptAddons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+    ? receiptAddons.map((a) => formatAddonPriceLabel(a)).join(", ")
     : "";
 
   let enqueued = 0;
@@ -616,7 +620,7 @@ export async function notifyAgentWalletRequest(
 
     const walletAddons = parseBookingSpecialRequestSnapshots(params.booking.specialRequestAddons);
     const walletAddonSummary = walletAddons.length
-      ? walletAddons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+      ? walletAddons.map((a) => formatAddonPriceLabel(a)).join(", ")
       : "";
     const walletSpecialNote =
       typeof params.booking.specialRequests === "string"

@@ -4422,5 +4422,64 @@ describe("real PostgreSQL + Express E2E layer", () => {
     ).rows;
     expect(paidBk.status).toBe("confirmed");
     expect(Number(paidBk.amount_paid)).toBe(842500);
+
+    // 4. Real-world WhatsApp edge cases: "Assalamu alaykum!" greeting, dotted menu picks ("1.", "2.", "0."),
+    //    multi-line "request: ..." notes, and ₦0 custom Admin add-on displaying "(Included)" (never "+Price on request")
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value, updated_at)
+       VALUES ($1, 'special_request_addons', $2::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [
+        randomUUID(),
+        JSON.stringify([
+          { id: "two_person_room", name: "2-Person Room Upgrade", description: "2-bed room", price: 500000, enabled: true, category: "accommodation" },
+          { id: "speed_train", name: "Speed Train", description: "High-speed rail", price: 200000, enabled: true, category: "transport" },
+          { id: "wheelchair_assist", name: "Wheelchair Assistance", description: "Airport mobility", price: 0, enabled: true, category: "other" },
+        ]),
+      ],
+    );
+    const edgeWa = "2348097778899";
+    mocks.twilioSend.mockClear();
+    await waTurn(edgeWa, "Assalamu alaykum!");
+    expect(String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "")).toContain("Welcome to FlyRaudah Pilgrim Registration");
+
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Nafisa",
+        lastName: "Bello",
+        documentNumber: "F12349876",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1994-11-05",
+        sex: "F",
+        dateOfIssue: "2024-01-01",
+        dateOfExpiry: "2031-01-01",
+      },
+    });
+    await waTurn(edgeWa, "", "image");
+    await waTurn(edgeWa, "08037778899");
+    await waTurn(edgeWa, "1."); // dotted package pick
+    await waTurn(edgeWa, "2."); // dotted Final Check button -> Special Request picker
+    mocks.twilioSend.mockClear();
+    await waTurn(edgeWa, "3."); // dotted toggle of ₦0 custom add-on (Wheelchair Assistance)
+    const afterFreeToggle = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(afterFreeToggle).toContain("☑️ Wheelchair Assistance (Included)");
+    expect(afterFreeToggle).not.toContain("Price on request");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(edgeWa, "0."); // dotted Done -> back to Final Check
+    const edgeFinal = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(edgeFinal).toContain("Final Check");
+    expect(edgeFinal).toContain("Wheelchair Assistance (Included)");
+    expect(edgeFinal).not.toContain("Price on request");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(edgeWa, "request: Wheelchair at gate\nAlso diabetic meal");
+    const afterMultiline = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(afterMultiline).toContain("Wheelchair at gate\nAlso diabetic meal");
   });
 });

@@ -90,7 +90,7 @@ export function isCompanyQuestion(
     return false;
   }
   // Never hijack field correction syntax ("name: ...", "phone: ...", "package: ...", "agent: ...", "request: ...", etc.)
-  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?|package|agent|special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*.+$/i.test(text)) {
+  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?|package|agent|special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*[\s\S]+$/i.test(text)) {
     return false;
   }
   if (/^(?:add|edit|change)\s+(name|phone|email|passport|package|agent|special(?:\s+requests?)?|requests?)\b/i.test(text)) {
@@ -149,7 +149,9 @@ function formatSpecialAddonContextLine(addon: SpecialRequestAddonConfig): string
   if (addon.id === "two_person_room") {
     return `- ${addon.name}: Standard room is 4 people/room (included). Upgrading to a 2-person room is ${formatNaira(roomPrices.luxury)} on Luxury packages, ${formatNaira(roomPrices.economy)} on Economy packages, or ${formatNaira(addon.price)} on other packages (per pilgrim; only for packages with accommodation).`;
   }
-  return `- ${addon.name}: +${formatNaira(addon.price)} per pilgrim${addon.description ? ` — ${addon.description}` : ""}`;
+  return addon.price > 0
+    ? `- ${addon.name}: +${formatNaira(addon.price)} per pilgrim${addon.description ? ` — ${addon.description}` : ""}`
+    : `- ${addon.name}: Included${addon.description ? ` — ${addon.description}` : ""}`;
 }
 
 function buildContextPrompt(ctx: LiveCompanyContext): string {

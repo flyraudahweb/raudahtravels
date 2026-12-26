@@ -2413,9 +2413,14 @@ export default function AdminAiRegistrations() {
                 )}
                 {(() => {
                   const bkAddons = parseBookingSpecialRequests(detail.booking?.specialRequestAddons);
+                  const draftAddonIds = Array.isArray(detail.submission.reviewData?.specialRequestAddonIds)
+                    ? (detail.submission.reviewData.specialRequestAddonIds as string[])
+                    : Array.isArray(detail.submission.snapshot?.specialRequestAddonIds)
+                      ? (detail.submission.snapshot.specialRequestAddonIds as string[])
+                      : [];
                   const bkNote = String(detail.booking?.specialRequests ?? mergedData.specialRequests ?? "").trim();
                   const bkRoom = detail.booking?.roomPreference;
-                  if (!bkAddons.length && !bkNote && !bkRoom) return null;
+                  if (!bkAddons.length && !draftAddonIds.length && !bkNote && !bkRoom) return null;
                   return (
                     <div className="grid grid-cols-3 gap-3 text-sm pt-2 border-t border-[#E2E8F0]">
                       <span className="text-[#64748B] font-semibold text-xs">Special Requests</span>
@@ -2425,7 +2430,7 @@ export default function AdminAiRegistrations() {
                             Room: <strong className="text-[#0F172A]">{bkRoom === "Double" ? "2-Person Room (Double)" : bkRoom}</strong>
                           </p>
                         )}
-                        {bkAddons.length > 0 && (
+                        {bkAddons.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {bkAddons.map((a) => (
                               <span
@@ -2433,11 +2438,23 @@ export default function AdminAiRegistrations() {
                                 className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]"
                               >
                                 <Sparkles className="w-2.5 h-2.5" />
-                                {a.name} (+{formatNgn(a.price)})
+                                {a.price > 0 ? `${a.name} (+${formatNgn(a.price)})` : `${a.name} (Included)`}
                               </span>
                             ))}
                           </div>
-                        )}
+                        ) : draftAddonIds.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {draftAddonIds.map((id) => (
+                              <span
+                                key={id}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                {id.replace(/_/g, " ")}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
                         {bkNote && <p className="text-xs text-[#334155]">{bkNote}</p>}
                       </div>
                     </div>
@@ -2807,9 +2824,10 @@ export default function AdminAiRegistrations() {
                     />
                   </div>
                   {selectedPkgObj && specialRequestsTotalNgn > 0 && (
-                    <div className="flex items-center justify-between text-xs bg-white border border-[#DCE3F0] rounded-lg px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs bg-white border border-[#DCE3F0] rounded-lg px-3 py-2">
                       <span className="text-[#64748B]">
                         Package ({formatNgn(Number(selectedPkgObj.price || 0))}) + Upgrades (+{formatNgn(specialRequestsTotalNgn)})
+                        {effectiveAgentId ? " · before agency discount" : ""}
                       </span>
                       <strong className="text-[#2D3199]">
                         Est. {formatNgn(Number(selectedPkgObj.price || 0) + specialRequestsTotalNgn)}
