@@ -35,6 +35,8 @@ export const TRANSIENT_UI_KEYS = new Set([
   "activeBookingAction",
   "awaitingDeptInput",
   "awaitingSpecialRequest",
+  "upgradeMenu",
+  "displayedQuote",
 ]);
 
 async function newExpiry(): Promise<Date> {

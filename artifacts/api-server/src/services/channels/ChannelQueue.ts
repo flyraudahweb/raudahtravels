@@ -49,6 +49,17 @@ export async function enqueueInbound(messages: NormalizedInboundMessage[]) {
       await db.execute(sql`INSERT INTO ai_registration_jobs(dedupe_key, direction, channel, channel_user_id, payload, status, completed_at)
         VALUES (${key}, 'inbound', ${msg.channel}, ${msg.channelUserId}, ${JSON.stringify(throttled ? {} : msg)}::jsonb,
           ${throttled ? 'completed' : 'pending'}, ${throttled ? new Date() : null}) ON CONFLICT (dedupe_key) DO NOTHING`);
+      if (throttled) {
+        // The sender lock above also serializes notices across workers and webhook retries.
+        const recent = rowsOf(await db.execute(sql`SELECT 1 FROM ai_registration_jobs
+          WHERE channel = ${msg.channel} AND channel_user_id = ${msg.channelUserId}
+            AND direction = 'outbound' AND dedupe_key LIKE 'slow-down:%'
+            AND created_at > now() - interval '1 minute' LIMIT 1`));
+        if (!recent.length) await enqueueReply(msg.channel, msg.channelUserId, {
+          text: "Too many messages at once. Your latest reply was not processed. Wait one minute, then send /status to check your progress before trying again.",
+          suppressButtonMenu: true,
+        }, `slow-down:${key}`);
+      }
     }
   });
 }

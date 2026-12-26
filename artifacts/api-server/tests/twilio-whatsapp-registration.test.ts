@@ -3511,6 +3511,25 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(Number(rows[0].total_price)).toBe(135000);
   });
 
+  it("keeps long Telegram upgrade IDs selectable and limits the callback size", async () => {
+    const chat = "781111222";
+    const id = "a".repeat(64);
+    await dbModule.pool.query(
+      "INSERT INTO site_settings(id,key,value) VALUES ($1,'special_request_addons',$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+      [randomUUID(), JSON.stringify([{id,name:"Airport assistance",category:"other",price:0,enabled:true}])]);
+    await tgTurn(chat, "", "image");
+    await tgTurn(chat, "08091112222");
+    await tgTurn(chat, packageIds[0]);
+    await tgTurn(chat, "special_req", "button");
+    const button = mocks.telegramSend.mock.calls.at(-1)?.[1].buttons.find((b: {label:string}) => b.label.includes("Airport assistance"));
+    expect(Buffer.byteLength(button.id)).toBeLessThanOrEqual(64);
+    await tgTurn(chat, button.id, "button");
+    await tgTurn(chat, "sr_done", "button");
+    await tgTurn(chat, "confirm", "button");
+    const {rows} = await dbModule.pool.query("SELECT snapshot FROM ai_registration_submissions");
+    expect(rows[0].snapshot.specialRequestAddonIds).toEqual([id]);
+  });
+
   it.each(["staff", "agent"])("books Telegram upgrades for linked %s with the correct room and total", async role => {
     const chat = "787654321";
     await linkDirectly("telegram", chat, role === "agent" ? agentProfileId : staffProfileId);
