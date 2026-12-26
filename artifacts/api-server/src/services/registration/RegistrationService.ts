@@ -15,6 +15,11 @@ import { normalizePassport } from "./normalizers";
 
 const nullify = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 
+// Compare the package, net agency rate and individual upgrades, even if the total is unchanged.
+export function channelQuote(packageId: string, base: number, addons: readonly {id:string; name:string; price:number}[]) {
+  return JSON.stringify([packageId, Math.round(base * 100), addons.map(a => [a.id, a.name, a.price])]);
+}
+
 export interface CreateBookingInput {
   packageId: string;
   packageDateId?: string | null;
@@ -37,6 +42,7 @@ export interface CreateBookingInput {
   phone?: string; email?: string; country?: string; city?: string; address?: string;
   departureCity?: string; roomPreference?: string; specialRequests?: string;
   specialRequestAddonIds?: string[];
+  expectedChannelQuote?: string;
   emergencyContactName?: string; emergencyContactPhone?: string; emergencyContactRelationship?: string;
   meningitisVaccineDate?: string; fathersName?: string; mothersName?: string;
   mahramName?: string; mahramRelationship?: string; mahramPassport?: string;
@@ -187,6 +193,10 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       input.specialRequestAddonIds,
       pkgRow.name,
     );
+    if (input.expectedChannelQuote !== undefined &&
+        input.expectedChannelQuote !== channelQuote(input.packageId, price, resolvedSpecialRequests.addons)) {
+      throw new RegistrationError("The booking price or selected services changed. Review the latest total before booking.", 409);
+    }
     const assignedRoom = resolveBookingRoom(parentRoom ? undefined : input.roomPreference, input.specialRequestAddonIds, resolvedSpecialRequests.addons, pkgRow.type);
     if (assignedRoom === null) throw new RegistrationError("Please review the room and transport options before booking.", 400);
     const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;

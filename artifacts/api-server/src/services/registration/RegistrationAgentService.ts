@@ -27,7 +27,7 @@ import { isR2Configured, uploadToR2 } from "../../lib/r2";
 import { extractPassport } from "../passport/PassportExtractionService";
 import { detectDuplicate } from "./DuplicateDetectionService";
 import { answerCompanyQuestion, isCompanyQuestion } from "./CompanyAssistantService";
-import { createBooking, RegistrationError } from "./RegistrationService";
+import { channelQuote, createBooking, RegistrationError } from "./RegistrationService";
 import {
   getSpecialRequestAddons,
   parseBookingSpecialRequestSnapshots,
@@ -125,7 +125,7 @@ const WELCOME_GREETING_RE =
   /^(?:hi|hello|hey|salam|salaam|(?:as-?)?salam(?:u)?\s*al(?:ai|ay)kum|assalam(?:u)?al(?:ai|ay)kum|good\s*(?:morning|afternoon|evening)|\/?start|register|join\s+[a-z0-9-]+)[!.?,\s]*$/i;
 const SPECIAL_REQ_OPEN_RE =
   /^(?:\/?special(?:_req|\s+requests?)?|(?:add|edit|change)\s+(?:special(?:\s+requests?)?|requests?))$/i;
-const SR_TOGGLE_CB_RE = /^sr_toggle:([a-zA-Z0-9_-]{1,64})$/i;
+const SR_TOGGLE_CB_RE = /^(?:sr_toggle:[a-zA-Z0-9_-]{1,64}|sr_long:[a-f0-9]{32})$/i;
 const SR_DONE_RE = /^(?:\/?(?:sr_done|done|finish|finished|skip|none|ok|okay|confirm|yes|y|no|continue|next|back)|0)[.)!\s]*$/i;
 const SR_CLEAR_RE = /^(?:\/?(?:sr_clear|clear|reset)|remove\s+all)[.!\s]*$/i;
 const INLINE_SPECIAL_NOTE_RE =
@@ -556,6 +556,7 @@ async function persistQuickChoices(
   session: AiRegistrationSession,
   choices: QuickChoice[] | undefined,
   clearFeedback = false,
+  displayedQuote?: string,
 ): Promise<AiRegistrationSession> {
   if (!["collecting", "pending_review", "approved", "rejected", "cancelled", "expired"].includes(session.status)) {
     return session;
@@ -569,6 +570,17 @@ async function persistQuickChoices(
   const nextData = { ...data };
   let changed = false;
 
+  // /status and resumed sessions may show Final Check while the picker was open.
+  // The next number must follow the displayed menu, never toggle a paid upgrade.
+  if (displayedQuote !== undefined && data.awaitingSpecialRequest) {
+    delete nextData.awaitingSpecialRequest;
+    delete nextData.upgradeMenu;
+    changed = true;
+  }
+  if (displayedQuote !== undefined && data.displayedQuote !== displayedQuote) {
+    nextData.displayedQuote = displayedQuote;
+    changed = true;
+  }
   if (shouldClearFeedback) {
     delete nextData.lastFeedback;
     changed = true;
@@ -1130,7 +1142,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   if (resumed) {
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -1462,7 +1474,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         lastFeedback: undefined,
       });
       const built = await buildReplyWithChoices(session, actor);
-      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
       return {
         session,
         deduped: false,
@@ -1699,7 +1711,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       `• Passport No.: ${d.passportNumber ? maskedPassport(d.passportNumber) : "Pending OCR / review"}`,
     ];
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return {
       session,
       deduped: false,
@@ -1729,7 +1741,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       };
     }
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -1842,6 +1854,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       /^sr_clear$/i.test(trimmedCmd) ||
       /^sr_done$/i.test(trimmedCmd)
     ) {
+      if (!activeData.awaitingSpecialRequest) {
+        return { session, deduped: false, reply: { text: "That menu is closed. Send /special to review the current options." } };
+      }
       return handleSpecialRequestInput(session, trimmedCmd, actor);
     }
     const inlineSpecialMatch = trimmedCmd.match(INLINE_SPECIAL_NOTE_RE);
@@ -1867,7 +1882,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           : `✅ Special request note saved: "${rawNote}"`,
       });
       const built = await buildReplyWithChoices(updated, actor);
-      const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+      const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
       return { session: saved, deduped: false, reply: built.reply };
     }
   }
@@ -1907,7 +1922,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         : built.quickChoices;
       const cancelHint =
         !alreadyHasCancel && !canAppendCancelButton ? "\n\n(Send /cancel anytime to start fresh.)" : "";
-      session = await persistQuickChoices(session, choices, built.hadFeedback);
+      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote);
       return {
         session,
         deduped: false,
@@ -2136,7 +2151,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       }
     }
     const built = await buildReplyWithChoices(stepped, actor);
-    stepped = await persistQuickChoices(stepped, built.quickChoices, built.hadFeedback);
+    stepped = await persistQuickChoices(stepped, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session: stepped, deduped: false, reply: built.reply };
   }
 
@@ -2156,7 +2171,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     }
     if (isWelcomeTrigger) {
       const built = await buildReplyWithChoices(session, actor, true);
-      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
       return { session, deduped: false, reply: built.reply };
     }
   }
@@ -2183,7 +2198,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         ? quickChoicesFromButtons(buttons)
         : built.quickChoices;
       const cancelHint = !alreadyHasCancel && !canAppendCancelButton ? "\n\n(Send /cancel anytime to start fresh.)" : "";
-      session = await persistQuickChoices(session, choices, built.hadFeedback);
+      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote);
       return {
         session,
         deduped: false,
@@ -2204,7 +2219,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
     }
     const built = await buildReplyWithChoices(session, actor, true);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -2264,6 +2279,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     // Handle active optional Special Request & Upgrades panel BEFORE Company Q&A so free-text notes
     // like "wheelchair needed" or "medical assistance" are captured rather than hijacked as Q&A.
     if (curData.awaitingSpecialRequest) {
+      if (msg.type === "button" && !SR_DONE_RE.test(trimmedCmd) && !SR_CLEAR_RE.test(trimmedCmd)) {
+        return renderSpecialRequestPicker(current, actor, "Finish your special requests before confirming the booking.");
+      }
       const explicitQuestion = /^\/?ask(?:\s|$)/i.test(trimmedCmd) || trimmedCmd.endsWith("?");
       if (explicitQuestion) {
         const answer = await answerCompanyQuestion(trimmedCmd);
@@ -2396,7 +2414,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const hasStarted = Boolean(data.fullName || data.phone || current.passportImageR2Key || data.bulkId);
       if (hasStarted) {
         const built = await buildReplyWithChoices(current, actor);
-        current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback);
+        current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote);
         return {
           session: current,
           deduped: false,
@@ -2440,6 +2458,25 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           buttons,
         },
       };
+    }
+
+    // Rebuild the same quote shown to the sender before any instant or reviewed submission.
+    if (current.currentStep === "awaiting_confirmation" &&
+        /^(yes|confirm|y|instant_book|agent_instant_book)$/i.test(trimmedCmd) &&
+        (curData.displayedQuote || curData.specialRequestAddonIds?.length)) {
+      const latest = await buildReplyWithChoices(current, actor);
+      const selected = latest.availableSelections ?? [];
+      if (selected.length !== (curData.specialRequestAddonIds?.length ?? 0) ||
+          curData.displayedQuote !== latest.displayedQuote) {
+        const refreshed = await mergeCollectedData(current.id, {
+          specialRequestAddonIds: selected.length ? selected : undefined,
+          confirmed: false,
+          lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
+        });
+        const built = await buildReplyWithChoices(refreshed, actor);
+        const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote);
+        return { session: saved, deduped: false, reply: built.reply };
+      }
     }
 
     // Verified Staff Instant Direct Booking action at confirmation step
@@ -2500,7 +2537,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   }
 
   const built = await buildReplyWithChoices(current, actor);
-  current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback);
+  current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote);
   return { session: current, deduped: false, reply: built.reply };
 }
 
@@ -2530,7 +2567,7 @@ async function applySelectedAgent(
 
   if (midDraft) {
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return {
       session: saved,
       deduped: false,
@@ -2590,7 +2627,7 @@ async function handleSwitchToDirect(
 
   if (midDraft) {
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return {
       session: saved,
       deduped: false,
@@ -3922,7 +3959,7 @@ async function getEligibleSpecialAddons(
     return { pkg: null, addons: [], includesRoom: false };
   }
   const includesRoom = packageIncludesRoom(pkg.type ?? "");
-  const catalog = await getSpecialRequestAddons(db).catch((): SpecialRequestAddonConfig[] => []);
+  const catalog = await getSpecialRequestAddons(db);
   const addons = packageAddons(catalog, pkg.name).filter(
     (item) => item.enabled && (includesRoom || item.id !== roomUpgrade.id),
   );
@@ -3961,6 +3998,15 @@ async function pruneAddonsForPackage(
   return kept.length > 0 ? kept : undefined;
 }
 
+function addonMenuKey(addons: SpecialRequestAddonConfig[]) {
+  return createHash("sha256").update(JSON.stringify(addons.map(a => [a.id, a.name, a.price]))).digest("hex");
+}
+
+function addonAction(id: string) {
+  const action = "sr_toggle:" + id;
+  return Buffer.byteLength(action) <= 64 ? action : "sr_long:" + createHash("sha256").update(id).digest("hex").slice(0, 32);
+}
+
 async function renderSpecialRequestPicker(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
@@ -3976,6 +4022,8 @@ async function renderSpecialRequestPicker(
 
   const updated = await mergeCollectedData(session.id, {
     awaitingSpecialRequest: true,
+    upgradeMenu: addonMenuKey(addons),
+    displayedQuote: undefined,
     awaitingAgentSelect: undefined,
     awaitingBulkCount: undefined,
     confirmed: false,
@@ -4038,7 +4086,7 @@ async function renderSpecialRequestPicker(
   const buttons = isTg
     ? [
         ...addons.map((addon) => ({
-          id: `sr_toggle:${addon.id}`,
+          id: addonAction(addon.id),
           label: `${selectedSet.has(addon.id) ? "☑️" : "☐"} ${formatAddonLabel(addon)}`,
         })),
         ...(hasAnything ? [{ id: "sr_clear", label: "🧹 Clear All Special Requests" }] : []),
@@ -4076,7 +4124,7 @@ async function handleSpecialRequestInput(
       lastFeedback: undefined,
     });
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4090,11 +4138,14 @@ async function handleSpecialRequestInput(
     return renderSpecialRequestPicker(updated, actor, "🧹 Cleared all special requests.");
   }
 
+  if (data.upgradeMenu !== addonMenuKey(addons) && (SR_TOGGLE_CB_RE.test(trimmed) || /^\d/.test(trimmed))) {
+    return renderSpecialRequestPicker(session, actor, "Upgrade options changed. Please choose again from this updated list.");
+  }
+
   // 3. Telegram inline toggle button callback (sr_toggle:<addonId>)
   const cbMatch = trimmed.match(SR_TOGGLE_CB_RE);
   if (cbMatch) {
-    const targetId = cbMatch[1];
-    const matchedAddon = addons.find((a) => a.id === targetId);
+    const matchedAddon = addons.find((a) => addonAction(a.id) === trimmed);
     if (!matchedAddon) {
       return renderSpecialRequestPicker(
         session,
@@ -4103,6 +4154,8 @@ async function handleSpecialRequestInput(
       );
     }
     const exists = currentIds.includes(matchedAddon.id);
+    if (!exists && currentIds.length >= 20)
+      return renderSpecialRequestPicker(session, actor, "Select up to 20 upgrades. Remove one before adding another.");
     const nextIds = exists
       ? currentIds.filter((id) => id !== matchedAddon.id)
       : [...currentIds, matchedAddon.id];
@@ -4148,6 +4201,8 @@ async function handleSpecialRequestInput(
         changes.push(`Added ${addon.name}`);
       }
     }
+    if (nextSet.size > 20)
+      return renderSpecialRequestPicker(session, actor, "Select up to 20 upgrades. Remove one before adding another.");
     const nextIds = addons.filter((a) => nextSet.has(a.id)).map((a) => a.id);
     const updated = await mergeCollectedData(session.id, {
       specialRequestAddonIds: nextIds.length > 0 ? nextIds : undefined,
@@ -5100,6 +5155,9 @@ async function handleStaffInstantBook(
 
   const staffSpecial = await getEligibleSpecialAddons(fields.packageId);
   const staffAddonIds = sanitizeAddonIdsForPackage(fields.specialRequestAddonIds, staffSpecial.addons);
+  if (staffAddonIds.length !== (fields.specialRequestAddonIds?.length ?? 0)) {
+    return fallbackToReview("a selected special request upgrade requires staff confirmation");
+  }
   const staffResolvedAddons = resolveSelectedSpecialRequests(
     staffSpecial.addons,
     staffAddonIds,
@@ -5113,6 +5171,7 @@ async function handleStaffInstantBook(
       ...fields,
       packageId: fields.packageId!,
       specialRequestAddonIds: staffAddonIds.length > 0 ? staffAddonIds : undefined,
+      expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       agentId: selectedAgentId,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       registeredByStaffId: actor.profileId,
@@ -5520,6 +5579,9 @@ async function handleAgentInstantBook(
 
   const agentSpecial = await getEligibleSpecialAddons(fields.packageId);
   const agentAddonIds = sanitizeAddonIdsForPackage(fields.specialRequestAddonIds, agentSpecial.addons);
+  if (agentAddonIds.length !== (fields.specialRequestAddonIds?.length ?? 0)) {
+    return fallbackToReview("a selected special request upgrade requires staff confirmation");
+  }
   const agentResolvedAddons = resolveSelectedSpecialRequests(
     agentSpecial.addons,
     agentAddonIds,
@@ -5539,6 +5601,7 @@ async function handleAgentInstantBook(
       ...fields,
       packageId: fields.packageId!,
       specialRequestAddonIds: agentAddonIds.length > 0 ? agentAddonIds : undefined,
+      expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       agentId: agentRow.id,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
@@ -5779,7 +5842,7 @@ async function handleNormalUserSmartAutoApprove(
       };
     }
     const built = await buildReplyWithChoices(submitted, actor);
-    const saved = await persistQuickChoices(submitted, built.quickChoices, built.hadFeedback);
+    const saved = await persistQuickChoices(submitted, built.quickChoices, built.hadFeedback, built.displayedQuote);
     return { session: saved, deduped: false, reply: built.reply };
   };
 
@@ -5927,6 +5990,7 @@ async function handleNormalUserSmartAutoApprove(
       ...fields,
       packageId: fields.packageId,
       specialRequestAddonIds: userAddonIds.length > 0 ? userAddonIds : undefined,
+      expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       userId: actor.isLinked && actor.profileId ? actor.profileId : undefined,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
@@ -6056,7 +6120,7 @@ async function buildReplyWithChoices(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
   showWelcomeGuide = false,
-): Promise<{ reply?: OutboundReply; quickChoices?: QuickChoice[]; hadFeedback?: boolean }> {
+): Promise<{ reply?: OutboundReply; quickChoices?: QuickChoice[]; availableSelections?: string[]; displayedQuote?: string; hadFeedback?: boolean }> {
   if (session.status === "pending_review") {
     const data = (session.collectedData as Record<string, any>) || {};
     const isAgent = data.actorRole === "agent" || actor.actorRole === "agent";
@@ -6383,6 +6447,8 @@ async function buildReplyWithChoices(
             ];
 
       return {
+        availableSelections: selectedAddonIds,
+        displayedQuote: channelQuote(String(data.packageId), quotedBaseOrNet ?? 0, resolvedSpecial.addons),
         reply: { text: summaryLines.join("\n"), buttons },
         quickChoices: quickChoicesFromButtons(buttons),
         hadFeedback,

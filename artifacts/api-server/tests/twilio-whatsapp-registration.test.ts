@@ -3446,6 +3446,94 @@ describe("real PostgreSQL + Express E2E layer", () => {
     }
   });
 
+  it("warns once when a chat exceeds its limit and preserves the booking draft", async () => {
+    expect((await api("/admin/registration-settings", "PUT", {rateLimitPerMin: 2})).status).toBe(200);
+    const sender = "2348050001111";
+    await waTurn(sender, "/start");
+    await waTurn(sender, "Musa Kano");
+    mocks.twilioSend.mockClear();
+    await waTurn(sender, "08055551212");
+    await waTurn(sender, "1");
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    expect(mocks.twilioSend.mock.calls[0][1].text).toContain("not processed");
+    const draft = (await dbModule.pool.query("SELECT collected_data FROM ai_registration_sessions WHERE channel_user_id=$1", [sender])).rows[0];
+    expect(draft.collected_data.fullName).toBe("Musa Kano");
+    expect(draft.collected_data.packageId).toBeFalsy();
+  });
+
+  it("refreshes a renumbered WhatsApp menu without buying the wrong upgrade", async () => {
+    const sender = "2348055553322";
+    await waTurn(sender, "", "image", jpg);
+    await waTurn(sender, "08091112222");
+    await waTurn(sender, "1");
+    await waTurn(sender, "/special");
+    await dbModule.pool.query(
+      "INSERT INTO site_settings(id,key,value) VALUES ($1,'special_request_addons',$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+      [randomUUID(), JSON.stringify([{id:"two_person_room",name:"Room",category:"accommodation",price:500000,enabled:false}])]);
+    await waTurn(sender, "1");
+    const refreshed = mocks.twilioSend.mock.calls.at(-1)?.[1].text;
+    expect(refreshed).toContain("Upgrade options changed");
+    expect(refreshed).not.toContain("☑️ Speed Train");
+    await waTurn(sender, "1");
+    await waTurn(sender, "/status");
+    expect(mocks.twilioSend.mock.calls.at(-1)?.[1].text).toContain("₦350,000");
+    await waTurn(sender, "1");
+    const { rows } = await dbModule.pool.query("SELECT snapshot FROM ai_registration_submissions");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].snapshot.specialRequestAddonIds).toEqual(["speed_train"]);
+  });
+
+  it("reconfirms removed upgrades before an agent booking", async () => {
+      const agentWa = "2348055553311";
+      await linkDirectly("whatsapp", agentWa, agentProfileId);
+      await waTurn(agentWa, "", "image", jpg);
+      await waTurn(agentWa, "08091112222");
+      await waTurn(agentWa, "1");
+      // A disabled upgrade must be removed visibly, before creating the agency booking.
+      await waTurn(agentWa, "3");
+      await waTurn(agentWa, "2");
+      await waTurn(agentWa, "0");
+      await dbModule.pool.query(
+        "INSERT INTO site_settings(id,key,value) VALUES ($1,'special_request_addons',$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+        [randomUUID(), JSON.stringify([{id:"speed_train",name:"Speed Train",category:"transport",price:200000,enabled:false}])]);
+      await waTurn(agentWa, "1");
+      expect(mocks.twilioSend.mock.calls.at(-1)?.[1].text).toContain("pricing changed");
+      expect((await dbModule.pool.query("SELECT id FROM bookings")).rows).toHaveLength(0);
+      await dbModule.pool.query("DELETE FROM site_settings WHERE key='special_request_addons'");
+      await dbModule.pool.query("UPDATE agents SET commission_rate=10 WHERE id=$1", [agentId]);
+      await waTurn(agentWa, "1");
+      expect(mocks.twilioSend.mock.calls.at(-1)?.[1].text).toContain("₦135,000");
+      expect((await dbModule.pool.query("SELECT id FROM bookings")).rows).toHaveLength(0);
+      await waTurn(agentWa, "1");
+      const { rows } = await dbModule.pool.query("SELECT total_price,special_request_total FROM bookings");
+      expect(rows).toHaveLength(1);
+      expect(Number(rows[0].special_request_total)).toBe(0);
+      expect(Number(rows[0].total_price)).toBe(135000);
+  });
+
+  it.each(["staff", "agent"])("books Telegram upgrades for linked %s with the correct room and total", async role => {
+    const chat = "787654321";
+    await linkDirectly("telegram", chat, role === "agent" ? agentProfileId : staffProfileId);
+    await tgTurn(chat, "", "image");
+    await tgTurn(chat, "08091112222");
+    await tgTurn(chat, packageIds[0]);
+    await tgTurn(chat, "special_req", "button");
+    await tgTurn(chat, "sr_toggle:two_person_room", "button");
+    await tgTurn(chat, "sr_toggle:speed_train", "button");
+    await tgTurn(chat, "Wheelchair at arrival");
+    await tgTurn(chat, "instant_book", "button");
+    expect(mocks.telegramSend.mock.calls.at(-1)?.[1].text).toContain("Finish your special requests");
+    await tgTurn(chat, "/status");
+    expect(mocks.telegramSend.mock.calls.at(-1)?.[1].text).toContain("Final Check");
+    await tgTurn(chat, role === "agent" ? "agent_instant_book" : "instant_book", "button");
+    const { rows } = await dbModule.pool.query("SELECT agent_id,room_preference,special_requests,total_price,special_request_total FROM bookings");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({room_preference:"Double", special_requests:"Wheelchair at arrival",
+      agent_id:role === "agent" ? agentId : null});
+    expect(Number(rows[0].special_request_total)).toBe(700000);
+    expect(Number(rows[0].total_price)).toBe(role === "agent" ? 842500 : 850000);
+  });
+
   it("Linked Travel Agent instant payment choice: Pay from My Agent Wallet (atomic debit + receipt + idempotency) vs Full-Amount Paystack Link + admin toggle off", async () => {
     await dbModule.pool.query(`INSERT INTO agent_wallets(id, agent_id, balance) VALUES ($1, $2, 500000)`, [
       randomUUID(),
@@ -4197,6 +4285,16 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(staffWa, "/special");
     await waTurn(staffWa, "2"); // Speed Train (+200,000)
     await waTurn(staffWa, "0"); // Done
+    for (const price of [220000, 200000]) {
+      await dbModule.pool.query(
+        "INSERT INTO site_settings(id,key,value) VALUES ($1,'special_request_addons',$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+        [randomUUID(), JSON.stringify([{id:"speed_train",name:"Speed Train",category:"transport",price,enabled:true}])]);
+      await waTurn(staffWa, "instant_book", "button");
+      const refreshed = mocks.twilioSend.mock.calls.at(-1)?.[1].text;
+      expect(refreshed).toContain("pricing changed");
+      expect(refreshed).toContain(price === 220000 ? "₦370,000" : "₦350,000");
+      expect((await dbModule.pool.query("SELECT id FROM bookings WHERE passport_number='B77766554'")).rows).toHaveLength(0);
+    }
     mocks.twilioSend.mockClear();
     await waTurn(staffWa, "instant_book", "button");
     const staffBookText = mocks.twilioSend.mock.calls.map(([, r]) => String(r?.text || "")).join("\n");
@@ -4254,6 +4352,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await tgTurn(tgChat, "sr_toggle:two_person_room", "button");
     await tgTurn(tgChat, "sr_toggle:speed_train", "button");
     await tgTurn(tgChat, "sr_done", "button");
+    await tgTurn(tgChat, "sr_clear", "button");
+    expect(mocks.telegramSend.mock.calls.at(-1)?.[1].text).toContain("menu is closed");
     // Switch package to visa_only -> two_person_room must be pruned automatically while speed_train stays
     mocks.telegramSend.mockClear();
     await tgTurn(tgChat, `package: ${visaPkgId}`);
@@ -4262,6 +4362,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(String(tgAfterSwitch?.text || "")).not.toContain("2-Person Room Upgrade");
     expect(String(tgAfterSwitch?.text || "")).toContain("Speed Train (+₦200,000)");
     expect(String(tgAfterSwitch?.text || "")).toContain("Total Amount Due: ₦320,000");
+    await tgTurn(tgChat, "confirm", "button");
+    const tgSubmission = (await dbModule.pool.query(
+      "SELECT snapshot FROM ai_registration_submissions WHERE snapshot->>'passportNumber'='C55443322'")).rows[0];
+    expect(tgSubmission.snapshot.specialRequestAddonIds).toEqual(["speed_train"]);
+    expect(tgSubmission.snapshot).not.toHaveProperty("upgradeMenu");
   });
 
   it("verifies WhatsApp Staff-for-Agent Special Requests + Wallet Approval + Receipts, custom start message greeting, picker exit keywords, and /for_agent switch", async () => {
