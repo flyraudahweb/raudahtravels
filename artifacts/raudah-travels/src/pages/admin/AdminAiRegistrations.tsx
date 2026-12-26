@@ -1,5 +1,5 @@
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearch } from "wouter";
 import ReactCrop, { type Crop, type PercentCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
@@ -26,6 +26,13 @@ import { uploadFile } from "@/lib/upload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import ChannelConversationsInbox from "@/components/admin/ChannelConversationsInbox";
 import WalletApprovals from "@/components/booking/WalletApprovals";
+import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
+import {
+  parseSpecialRequestAddons,
+  parseBookingSpecialRequests,
+  calculateSpecialRequestsTotal,
+  type SpecialRequestAddonSnapshot,
+} from "@/lib/specialRequests";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
@@ -67,6 +74,10 @@ interface BookingPaymentSummary {
   passportStatusNotes?: string | null;
   visaStatus?: string | null;
   visaNumber?: string | null;
+  roomPreference?: string | null;
+  specialRequests?: string | null;
+  specialRequestAddons?: SpecialRequestAddonSnapshot[];
+  specialRequestTotal?: number;
   departmentLogs?: DepartmentLogEntry[];
 }
 
@@ -450,6 +461,16 @@ async function fetchPackages(): Promise<{ packages: PackageOption[] }> {
   return r.json();
 }
 
+async function fetchPublicSettings(): Promise<Record<string, unknown>> {
+  try {
+    const r = await fetch("/api/public/settings", { credentials: "include" });
+    if (!r.ok) return {};
+    return (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
 async function fetchActiveAgents(): Promise<{ agents: AgentOption[] }> {
   try {
     const r = await fetch("/api/admin/agents-list", { credentials: "include" });
@@ -603,6 +624,8 @@ export default function AdminAiRegistrations() {
   const [selectedPackageId, setSelectedPackageId] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [agentSelectionTouched, setAgentSelectionTouched] = useState(false);
+  const [selectedSpecialRequestIds, setSelectedSpecialRequestIds] = useState<string[]>([]);
+  const [specialRequestsTouched, setSpecialRequestsTouched] = useState(false);
   const [approvalPaymentMode, setApprovalPaymentMode] = useState<"paystack" | "wallet">("paystack");
   const [duplicateOverrideReason, setDuplicateOverrideReason] = useState("");
   const [mode, setMode] = useState<"review" | "confirm_crop" | "reject" | "approved_done">("review");
@@ -662,6 +685,13 @@ export default function AdminAiRegistrations() {
     enabled: !!reviewingId,
   });
 
+  const { data: pubSettings, isFetched: pubSettingsLoaded } = useQuery({
+    queryKey: ["public-settings-for-ai-registration"],
+    queryFn: fetchPublicSettings,
+    enabled: !!reviewingId,
+    staleTime: 60_000,
+  });
+
   const { data: agentsData } = useQuery({
     queryKey: ["admin-agents-list-for-ai-registration"],
     queryFn: fetchActiveAgents,
@@ -715,6 +745,7 @@ export default function AdminAiRegistrations() {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       toast({ title: "Changes saved" });
       setEditedFields({});
+      setSpecialRequestsTouched(false);
     },
     onError: (e: any) => toast({ title: "Save failed", description: e.message, variant: "destructive" }),
   });
@@ -951,6 +982,8 @@ export default function AdminAiRegistrations() {
     setSelectedPackageId("");
     setSelectedAgentId("");
     setAgentSelectionTouched(false);
+    setSelectedSpecialRequestIds([]);
+    setSpecialRequestsTouched(false);
     setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
     setApprovedOutcome(null);
@@ -964,6 +997,8 @@ export default function AdminAiRegistrations() {
     setSelectedPackageId("");
     setSelectedAgentId("");
     setAgentSelectionTouched(false);
+    setSelectedSpecialRequestIds([]);
+    setSpecialRequestsTouched(false);
     setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
     setApprovedOutcome(null);
@@ -1013,6 +1048,42 @@ export default function AdminAiRegistrations() {
     ? { ...(detail.submission.snapshot || {}), ...(detail.submission.reviewData || {}), ...editedFields }
     : {};
 
+  const packages = pkgData?.packages || [];
+  const effectivePackageId = selectedPackageId || String(mergedData.packageId || "");
+  const selectedPkgObj = packages.find((p) => p.id === effectivePackageId);
+  const specialRequestAddons = useMemo(
+    () =>
+      parseSpecialRequestAddons(
+        pubSettings?.special_request_addons,
+        selectedPkgObj?.name,
+        selectedPkgObj?.type,
+      ),
+    [pubSettings?.special_request_addons, selectedPkgObj?.name, selectedPkgObj?.type],
+  );
+  const initialSpecialRequestIds = useMemo(() => {
+    const revIds = detail?.submission?.reviewData?.specialRequestAddonIds;
+    if (Array.isArray(revIds)) {
+      return revIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+    }
+    const snapIds = detail?.submission?.snapshot?.specialRequestAddonIds;
+    if (Array.isArray(snapIds)) {
+      return snapIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+    }
+    return [];
+  }, [detail?.submission?.reviewData?.specialRequestAddonIds, detail?.submission?.snapshot?.specialRequestAddonIds]);
+  const rawSpecialRequestIds = specialRequestsTouched ? selectedSpecialRequestIds : initialSpecialRequestIds;
+  const effectiveSpecialRequestIds =
+    pubSettingsLoaded || specialRequestsTouched
+      ? rawSpecialRequestIds.filter((id) =>
+          specialRequestAddons.some((a) => a.enabled && a.id === id),
+        )
+      : rawSpecialRequestIds;
+  const specialRequestsTotalNgn = calculateSpecialRequestsTotal(
+    specialRequestAddons,
+    effectiveSpecialRequestIds,
+  );
+  const hasUnsavedReviewEdits = Object.keys(editedFields).length > 0 || specialRequestsTouched;
+
   const rawReviewAgentId = detail?.submission?.reviewData?.agentId;
   const reviewClearedAgent = typeof rawReviewAgentId === "string" && rawReviewAgentId.trim() === "";
   const initialAgentId =
@@ -1043,8 +1114,16 @@ export default function AdminAiRegistrations() {
   const wantsWalletOnApproval = canRequestWalletOnApproval && approvalPaymentMode === "wallet";
 
   function handleSaveEdits() {
-    if (!reviewingId || Object.keys(editedFields).length === 0) return;
-    save.mutate({ id: reviewingId, data: editedFields });
+    if (!reviewingId || !hasUnsavedReviewEdits) return;
+    save.mutate({
+      id: reviewingId,
+      data: {
+        ...editedFields,
+        ...(specialRequestsTouched || Boolean(editedFields.packageId)
+          ? { specialRequestAddonIds: effectiveSpecialRequestIds }
+          : {}),
+      },
+    });
   }
 
   async function uploadConfirmedCrop(): Promise<string | null> {
@@ -1097,6 +1176,9 @@ export default function AdminAiRegistrations() {
         ...editedFields,
         packageId,
         agentId: effectiveAgentId || (agentExplicitlyCleared ? "" : undefined),
+        ...(pubSettingsLoaded || specialRequestsTouched || Boolean(editedFields.packageId)
+          ? { specialRequestAddonIds: effectiveSpecialRequestIds }
+          : {}),
         requestWalletApproval: wantsWalletOnApproval ? true : undefined,
         duplicateOverrideReason: duplicateOverrideReason || undefined,
         profilePhotoUrl: photoUrl || undefined,
@@ -1130,7 +1212,6 @@ export default function AdminAiRegistrations() {
     reject.mutate({ id: reviewingId, reason: rejectReason.trim() });
   }
 
-  const packages = pkgData?.packages || [];
   const duplicateConfirmed = detail?.submission.duplicateStatus === "duplicate_confirmed";
   const convStats = (stats as any)?.conversations as
     | { active?: number; needsAssistance?: number; humanTakeover?: number; failedJobs?: number }
@@ -1524,6 +1605,51 @@ export default function AdminAiRegistrations() {
                           </span>
                         </div>
                       ))}
+                    {(() => {
+                      const rowAddons = parseBookingSpecialRequests(booking?.specialRequestAddons);
+                      const draftAddonIds = Array.isArray(s.reviewData?.specialRequestAddonIds)
+                        ? (s.reviewData.specialRequestAddonIds as string[])
+                        : Array.isArray(s.snapshot?.specialRequestAddonIds)
+                          ? (s.snapshot.specialRequestAddonIds as string[])
+                          : [];
+                      const rowNote = String(
+                        booking?.specialRequests ?? s.reviewData?.specialRequests ?? s.snapshot?.specialRequests ?? "",
+                      ).trim();
+                      if (!rowAddons.length && !draftAddonIds.length && !rowNote) return null;
+                      return (
+                        <div className="grid grid-cols-3 gap-3 text-sm pt-1 border-t border-[#E2E8F0]">
+                          <span className="text-[#64748B] font-semibold">Special Requests</span>
+                          <div className="col-span-2 space-y-1">
+                            {rowAddons.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {rowAddons.map((a) => (
+                                  <span
+                                    key={a.id || a.name}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]"
+                                  >
+                                    <Sparkles className="w-2.5 h-2.5" />
+                                    {a.name} (+{formatNgn(a.price)})
+                                  </span>
+                                ))}
+                              </div>
+                            ) : draftAddonIds.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {draftAddonIds.map((id) => (
+                                  <span
+                                    key={id}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]"
+                                  >
+                                    <Sparkles className="w-2.5 h-2.5" />
+                                    {id.replace(/_/g, " ")}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                            {rowNote && <p className="text-xs text-[#334155]">{rowNote}</p>}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {s.status === "approved" && booking && (
                       <div className="mt-3 pt-3 border-t border-[#DCE3F0] flex flex-wrap items-center justify-between gap-2">
                         <div className="text-xs text-[#475569] flex flex-wrap gap-x-3 gap-y-1">
@@ -2285,6 +2411,38 @@ export default function AdminAiRegistrations() {
                     </span>
                   </div>
                 )}
+                {(() => {
+                  const bkAddons = parseBookingSpecialRequests(detail.booking?.specialRequestAddons);
+                  const bkNote = String(detail.booking?.specialRequests ?? mergedData.specialRequests ?? "").trim();
+                  const bkRoom = detail.booking?.roomPreference;
+                  if (!bkAddons.length && !bkNote && !bkRoom) return null;
+                  return (
+                    <div className="grid grid-cols-3 gap-3 text-sm pt-2 border-t border-[#E2E8F0]">
+                      <span className="text-[#64748B] font-semibold text-xs">Special Requests</span>
+                      <div className="col-span-2 space-y-1.5">
+                        {bkRoom && (
+                          <p className="text-xs text-[#334155]">
+                            Room: <strong className="text-[#0F172A]">{bkRoom === "Double" ? "2-Person Room (Double)" : bkRoom}</strong>
+                          </p>
+                        )}
+                        {bkAddons.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {bkAddons.map((a) => (
+                              <span
+                                key={a.id || a.name}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0FF] text-[#2D3199] border border-[#C7CCF5]"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                {a.name} (+{formatNgn(a.price)})
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {bkNote && <p className="text-xs text-[#334155]">{bkNote}</p>}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {detail.submission.status === "rejected" && detail.submission.rejectionReason && (
@@ -2624,7 +2782,42 @@ export default function AdminAiRegistrations() {
                     </SelectContent>
                   </Select>
                 </div>
-                {Object.keys(editedFields).length > 0 && (
+                <div className="pt-2 border-t border-[#DCE3F0] space-y-3">
+                  {selectedPkgObj && (
+                    <SpecialRequestSelector
+                      addons={specialRequestAddons}
+                      selectedIds={effectiveSpecialRequestIds}
+                      onChange={(nextIds) => {
+                        setSpecialRequestsTouched(true);
+                        setSelectedSpecialRequestIds(nextIds);
+                      }}
+                      compact
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <label className="text-[#64748B] font-semibold text-xs block">
+                      Additional Special Request Notes (Optional)
+                    </label>
+                    <Textarea
+                      value={editedFields.specialRequests ?? mergedData.specialRequests ?? ""}
+                      onChange={(e) => setEditedFields((f) => ({ ...f, specialRequests: e.target.value }))}
+                      placeholder="Dietary requirements, wheelchair access, medical needs, roommate preference…"
+                      rows={2}
+                      className="rounded-lg text-sm bg-white resize-none"
+                    />
+                  </div>
+                  {selectedPkgObj && specialRequestsTotalNgn > 0 && (
+                    <div className="flex items-center justify-between text-xs bg-white border border-[#DCE3F0] rounded-lg px-3 py-2">
+                      <span className="text-[#64748B]">
+                        Package ({formatNgn(Number(selectedPkgObj.price || 0))}) + Upgrades (+{formatNgn(specialRequestsTotalNgn)})
+                      </span>
+                      <strong className="text-[#2D3199]">
+                        Est. {formatNgn(Number(selectedPkgObj.price || 0) + specialRequestsTotalNgn)}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+                {hasUnsavedReviewEdits && (
                   <Button size="sm" variant="outline" onClick={handleSaveEdits} disabled={save.isPending} className="rounded-xl text-xs h-7">
                     Save Edits
                   </Button>

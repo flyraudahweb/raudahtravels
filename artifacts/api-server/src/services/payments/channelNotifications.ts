@@ -15,6 +15,7 @@ import {
 import type { AiChannel, OutboundReply } from "../channels/ChannelAdapter";
 import { agentCommission } from "../commissions/rates";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../registration/config";
+import { parseBookingSpecialRequestSnapshots } from "../specialRequests";
 import type { ChannelPaystackCheckout } from "./channelPaystack";
 import { packageBalanceKobo } from "./packagePaystack";
 
@@ -276,7 +277,13 @@ export async function quoteAgentPackagePrice(
  */
 export async function enqueueChannelPaymentLink(
   session: { id: string; channel: "whatsapp" | "telegram"; channelUserId: string },
-  booking: { id: string; reference: string | null; fullName?: string | null },
+  booking: {
+    id: string;
+    reference: string | null;
+    fullName?: string | null;
+    specialRequests?: string | null;
+    specialRequestAddons?: unknown;
+  },
   paymentCheckout: ChannelPaystackCheckout,
   options: { dedupeKey: string; customMessage?: string; packageName?: string | null },
   executor: DbExecutor = db,
@@ -284,6 +291,11 @@ export async function enqueueChannelPaymentLink(
   const formattedAmt = formatNgn(paymentCheckout.amountNgn);
   const bookingRef = booking.reference || booking.id.slice(0, 8);
   const pilgrimName = booking.fullName?.trim() || "";
+  const addons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
+  const addonSummary = addons.length
+    ? addons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+    : "";
+  const specialNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
   const regConfig = await getRegistrationConfig().catch(() => null);
   const useTwilioTemplate =
     !options.customMessage &&
@@ -307,6 +319,8 @@ export async function enqueueChannelPaymentLink(
   const detailsLines = [
     `• Booking Ref: ${bookingRef}`,
     ...(options.packageName ? [`• Package: ${options.packageName}`] : []),
+    ...(addonSummary ? [`• Special Upgrades: ${addonSummary}`] : []),
+    ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
     `• Full Amount Due: ${formattedAmt}`,
   ].join("\n");
   const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
@@ -359,6 +373,8 @@ export async function enqueueChannelPaymentReceipt(
       aiSessionId?: string | null;
       agentId?: string | null;
       registeredByStaffId?: string | null;
+      specialRequestAddons?: unknown;
+      specialRequests?: string | null;
     };
     payment: {
       id: string;
@@ -481,6 +497,11 @@ export async function enqueueChannelPaymentReceipt(
         ? "Your booking is confirmed and our team will proceed with your travel & visa arrangements. Send /my anytime to view your registrations."
         : "Your payment has been verified and credited to your booking. Send /my anytime to view your registrations.";
 
+  const receiptAddons = parseBookingSpecialRequestSnapshots(params.booking.specialRequestAddons);
+  const receiptAddonSummary = receiptAddons.length
+    ? receiptAddons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+    : "";
+
   let enqueued = 0;
   for (const recipient of recipients.values()) {
     const lines = [
@@ -490,6 +511,7 @@ export async function enqueueChannelPaymentReceipt(
       `• Booking Ref: ${bookingRef}`,
       `• Pilgrim: ${pilgrimName}`,
       ...(packageName ? [`• Package: ${packageName}`] : []),
+      ...(receiptAddonSummary ? [`• Special Upgrades: ${receiptAddonSummary}`] : []),
       `• Amount Paid: ${amountPaidStr}`,
       `• Payment Method: ${methodLabel}`,
       ...(params.payment.reference ? [`• Receipt Ref: ${params.payment.reference}`] : []),
@@ -592,6 +614,15 @@ export async function notifyAgentWalletRequest(
       });
     }
 
+    const walletAddons = parseBookingSpecialRequestSnapshots(params.booking.specialRequestAddons);
+    const walletAddonSummary = walletAddons.length
+      ? walletAddons.map((a) => `${a.name} (+${formatNgn(a.price)})`).join(", ")
+      : "";
+    const walletSpecialNote =
+      typeof params.booking.specialRequests === "string"
+        ? params.booking.specialRequests.trim()
+        : "";
+
     const lines = [
       "🏦 Wallet Approval Request — FlyRaudah",
       "",
@@ -600,6 +631,8 @@ export async function notifyAgentWalletRequest(
         ? [`• Passport No.: ${params.booking.passportNumber}`]
         : []),
       ...(packageName ? [`• Package: ${packageName}`] : []),
+      ...(walletAddonSummary ? [`• Special Upgrades: ${walletAddonSummary}`] : []),
+      ...(walletSpecialNote ? [`• Special Request: ${walletSpecialNote}`] : []),
       `• Booking Ref: ${bookingRef}`,
       `• Requested by: ${params.staffName}`,
       `• Full Amount to Debit: ${formattedAmt}`,

@@ -17,6 +17,7 @@ import {
 } from "@workspace/db";
 import { registrationDb as db, registrationTransaction } from "./database";
 import { enqueueReply } from "../channels/ChannelQueue";
+import { parseBookingSpecialRequestSnapshots, type SpecialRequestAddonSnapshot } from "../specialRequests";
 import type { StaffDepartment } from "./ChannelIdentityService";
 
 export type { StaffDepartment };
@@ -81,6 +82,9 @@ export interface StaffBookingHubCard {
   registeredByStaffId: string | null;
   agentId: string | null;
   isArchived: boolean;
+  roomPreference: string | null;
+  specialRequests: string | null;
+  specialRequestAddons: SpecialRequestAddonSnapshot[];
 }
 
 const VALID_DEPARTMENTS = new Set<StaffDepartment>([
@@ -312,6 +316,9 @@ function toHubCard(
     registeredByStaffId: booking.registeredByStaffId ?? null,
     agentId: booking.agentId ?? null,
     isArchived: Boolean(booking.isArchived),
+    roomPreference: booking.roomPreference ?? null,
+    specialRequests: booking.specialRequests ?? null,
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(booking.specialRequestAddons),
   };
 }
 

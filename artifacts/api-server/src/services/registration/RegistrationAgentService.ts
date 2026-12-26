@@ -29,6 +29,17 @@ import { detectDuplicate } from "./DuplicateDetectionService";
 import { answerCompanyQuestion, isCompanyQuestion } from "./CompanyAssistantService";
 import { createBooking, RegistrationError } from "./RegistrationService";
 import {
+  getSpecialRequestAddons,
+  parseBookingSpecialRequestSnapshots,
+  resolveSelectedSpecialRequests,
+  type SpecialRequestAddonConfig,
+} from "../specialRequests";
+import {
+  packageAddons,
+  packageIncludesRoom,
+  roomUpgrade,
+} from "../roomUpgradePricing";
+import {
   resolveChannelActor,
   redeemLinkCode,
   linkByAgentCode,
@@ -110,6 +121,15 @@ const PACKAGE_PAGE_SIZE = 5;
 const AGENT_PAGE_SIZE = 5;
 
 const LINK_CODE_RE = /^(?:\/start\s+|\/link\s+)?(LINK-[A-Z0-9]{4,12})$/i;
+const WELCOME_GREETING_RE =
+  /^(?:hi|hello|hey|salam|salaam|as-?salamu\s*alaikum|assalamualaikum|good\s*(?:morning|afternoon|evening)|\/?start|register|join\s+[a-z0-9-]+)$/i;
+const SPECIAL_REQ_OPEN_RE =
+  /^(?:\/?special(?:_req|\s+requests?)?|(?:add|edit|change)\s+(?:special(?:\s+requests?)?|requests?))$/i;
+const SR_TOGGLE_CB_RE = /^sr_toggle:([a-zA-Z0-9_-]{1,64})$/i;
+const SR_DONE_RE = /^(?:\/?(?:sr_done|done|finish|finished|skip|none|ok|okay|confirm|yes|y|no|continue|next|back)|0)$/i;
+const SR_CLEAR_RE = /^(?:\/?(?:sr_clear|clear|reset)|remove\s+all)$/i;
+const INLINE_SPECIAL_NOTE_RE =
+  /^(?:actually\s+)?(?:my\s+)?(?:special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*(.+)$/i;
 const AGENT_CMD_RE = /^\/agent(?:\s+([A-Za-z0-9_-]{2,40}))?$/i;
 const PKG_DEEPLINK_RE = /^(?:\/start|register)\s+pkg_([A-Za-z0-9_-]+)$/i;
 const FOR_AGENT_CMD_RE = /^\/?for_agent(?:\s+(.+))?$/i;
@@ -481,8 +501,11 @@ function resolveQuickChoice(session: AiRegistrationSession, rawText: string): st
   const trimmed = rawText.trim();
   if (!trimmed) return trimmed;
   const data = (session.collectedData as Record<string, unknown>) || {};
-  // Never remap numbers when user is entering a custom group size (2–20) or typing a department note
-  if (data.awaitingBulkCount || data.awaitingDeptInput === "note") return trimmed;
+  // Never remap numbers when user is entering a custom group size (2–20), typing a department note,
+  // or toggling numbered special request upgrades
+  if (data.awaitingBulkCount || data.awaitingDeptInput === "note" || data.awaitingSpecialRequest) {
+    return trimmed;
+  }
   // Never remap a full phone number when awaiting contact
   if (session.currentStep === "awaiting_contact" && /^\+?[\d\s()-]{7,25}$/.test(trimmed)) {
     return trimmed;
@@ -731,6 +754,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
     "• /human — Pause bot & request live assistance from a FlyRaudah team member",
     "• /bot — Resume the automated assistant after human support",
     "• /status — See what details you've entered so far",
+    "• /special — Add or edit optional special requests (room upgrade, speed train, notes)",
     "• /back — Go back to the previous step",
     "• /cancel — Cancel current draft and start over",
     "• /whoami — View your connected Staff/Agent/Pilgrim account",
@@ -740,8 +764,8 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
     "• /help — Show this guide anytime",
     "",
     actor.actorRole === "staff"
-      ? "Tip: Send 'name: ...', 'phone: ...', 'edit package', or 'edit agent' anytime to update details."
-      : "Tip: Send 'name: ...', 'phone: ...', or 'edit package' anytime to update details.",
+      ? "Tip: Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', 'special', or 'edit agent' anytime to update details."
+      : "Tip: Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', or 'special' anytime to update details.",
   ];
   return lines.join("\n");
 }
@@ -774,6 +798,8 @@ function schedulePostCommitPaystackLink(
           totalPrice: true,
           amountPaid: true,
           packageId: true,
+          specialRequests: true,
+          specialRequestAddons: true,
         },
       });
       if (!committed) {
@@ -815,6 +841,8 @@ function schedulePostCommitPaystackLink(
           id: committed.id,
           reference: committed.reference,
           fullName: committed.fullName,
+          specialRequests: committed.specialRequests,
+          specialRequestAddons: committed.specialRequestAddons,
         },
         checkout,
         {
@@ -1155,6 +1183,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await patchTransientSessionData(session, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         activeBookingId: undefined,
@@ -1413,10 +1442,14 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           },
         };
       }
+      const curData = (session.collectedData as Record<string, unknown>) || {};
+      const prunedAddons = await pruneAddonsForPackage(curData.specialRequestAddonIds, pkg.id);
       session = await mergeCollectedData(session.id, {
         packageId: pkg.id,
+        specialRequestAddonIds: prunedAddons,
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         packagePage: undefined,
@@ -1636,12 +1669,24 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         ? "Let staff choose"
         : (await availablePackages()).find((p) => p.id === d.packageId)?.name || String(d.packageId)
       : "Not selected yet";
+    const statusSpecial = await getEligibleSpecialAddons(typeof d.packageId === "string" ? d.packageId : null);
+    const statusSelectedIds = sanitizeAddonIdsForPackage(d.specialRequestAddonIds, statusSpecial.addons);
+    const statusResolved = resolveSelectedSpecialRequests(
+      statusSpecial.addons,
+      statusSelectedIds,
+      statusSpecial.pkg?.name,
+    );
+    const statusSpecialNote = typeof d.specialRequests === "string" ? d.specialRequests.trim() : "";
     const statusLines = [
       "Current Registration Progress:",
       `• Status: ${session.status.replace(/_/g, " ")}`,
       `• Full Name: ${d.fullName || "Not set yet"}`,
       `• Phone: ${d.phone || "Not set yet"}`,
       `• Package: ${selectedPkg}`,
+      ...(statusResolved.addons.length
+        ? [`• Special Upgrades: ${statusResolved.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+        : []),
+      ...(statusSpecialNote ? [`• Special Note: ${statusSpecialNote}`] : []),
       ...(d.agentId
         ? [`• Agency: ${agentLabel(String(d.agentName || d.agentId), typeof d.agentCode === "string" ? d.agentCode : undefined)}`]
         : []),
@@ -1782,6 +1827,44 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         query: typeof activeData.agentSearchQuery === "string" ? activeData.agentSearchQuery : undefined,
       });
     }
+
+    // 3d. Optional Special Requests & Upgrades (works anytime during collecting without adding a 5th step!)
+    if (SPECIAL_REQ_OPEN_RE.test(trimmedCmd)) {
+      return renderSpecialRequestPicker(session, actor);
+    }
+    if (
+      SR_TOGGLE_CB_RE.test(trimmedCmd) ||
+      /^sr_clear$/i.test(trimmedCmd) ||
+      /^sr_done$/i.test(trimmedCmd)
+    ) {
+      return handleSpecialRequestInput(session, trimmedCmd, actor);
+    }
+    const inlineSpecialMatch = trimmedCmd.match(INLINE_SPECIAL_NOTE_RE);
+    if (inlineSpecialMatch) {
+      const rawNote = inlineSpecialMatch[1].trim();
+      const clearing = /^(?:none|clear|remove|no|n\/a|-)$/i.test(rawNote);
+      if (!clearing && rawNote.length > 2000) {
+        return {
+          session,
+          deduped: false,
+          reply: {
+            text: "Special request notes must be 2,000 characters or less. Please shorten your note and try again.",
+          },
+        };
+      }
+      const updated = await mergeCollectedData(session.id, {
+        specialRequests: clearing ? undefined : rawNote,
+        awaitingSpecialRequest: undefined,
+        confirmed: false,
+        quickChoices: undefined,
+        lastFeedback: clearing
+          ? "🧹 Cleared special request note."
+          : `✅ Special request note saved: "${rawNote}"`,
+      });
+      const built = await buildReplyWithChoices(updated, actor);
+      const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+      return { session: saved, deduped: false, reply: built.reply };
+    }
   }
 
   if (/^\/?(single|1\s*pilgrim|1\s*client)$/i.test(trimmedCmd)) {
@@ -1833,6 +1916,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     if (
       activeData.awaitingBulkCount ||
       activeData.awaitingAgentSelect ||
+      activeData.awaitingSpecialRequest ||
       activeData.bulkId ||
       activeData.quickChoices ||
       activeData.activeBookingId ||
@@ -1842,6 +1926,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         activeBookingId: undefined,
@@ -1888,6 +1973,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     session = await mergeCollectedData(session.id, {
       awaitingBulkCount: true,
       awaitingAgentSelect: undefined,
+      awaitingSpecialRequest: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
       quickChoices: undefined,
@@ -1967,6 +2053,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     session = await mergeCollectedData(session.id, {
       awaitingBulkCount: undefined,
       awaitingAgentSelect: undefined,
+      awaitingSpecialRequest: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
       quickChoices: undefined,
@@ -1995,6 +2082,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         activeBookingId: undefined,
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
+        quickChoices: undefined,
+        lastFeedback: undefined,
+      });
+    } else if (activeData.awaitingSpecialRequest) {
+      stepped = await mergeCollectedData(session.id, {
+        awaitingSpecialRequest: undefined,
         quickChoices: undefined,
         lastFeedback: undefined,
       });
@@ -2042,10 +2135,25 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     return { session: stepped, deduped: false, reply: built.reply };
   }
 
-  if (firstTurn && /^(hi|hello|hey|\/start)$/i.test(trimmedCmd)) {
-    const built = await buildReplyWithChoices(session, actor, true);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
-    return { session, deduped: false, reply: built.reply };
+  if (
+    (firstTurn || (!hasStartedCurrent && session.currentStep === "awaiting_name")) &&
+    !activeData.awaitingBulkCount &&
+    !activeData.awaitingAgentSelect &&
+    !activeData.awaitingSpecialRequest
+  ) {
+    let isWelcomeTrigger = WELCOME_GREETING_RE.test(trimmedCmd);
+    if (!isWelcomeTrigger && session.channel === "whatsapp" && trimmedCmd.length <= 240) {
+      const cfg = await getRegistrationConfig().catch(() => null);
+      const customStart = cfg?.whatsappStartMessage?.trim();
+      if (customStart && trimmedCmd.toLowerCase() === customStart.toLowerCase()) {
+        isWelcomeTrigger = true;
+      }
+    }
+    if (isWelcomeTrigger) {
+      const built = await buildReplyWithChoices(session, actor, true);
+      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback);
+      return { session, deduped: false, reply: built.reply };
+    }
   }
 
   if (/^\/?(start|new|new registration|register (?:another|1)(?:\s+pilgrim)?)$/i.test(trimmedCmd)) {
@@ -2081,10 +2189,11 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         },
       };
     }
-    if (activeData.awaitingBulkCount || activeData.awaitingAgentSelect) {
+    if (activeData.awaitingBulkCount || activeData.awaitingAgentSelect || activeData.awaitingSpecialRequest) {
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
       });
@@ -2120,6 +2229,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     if (
       curImgData.awaitingBulkCount ||
       curImgData.awaitingAgentSelect ||
+      curImgData.awaitingSpecialRequest ||
       curImgData.activeBookingId ||
       curImgData.activeBookingAction ||
       curImgData.awaitingDeptInput
@@ -2127,6 +2237,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       current = await mergeCollectedData(current.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         activeBookingId: undefined,
@@ -2143,6 +2254,28 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
       });
+    }
+
+    // Handle active optional Special Request & Upgrades panel BEFORE Company Q&A so free-text notes
+    // like "wheelchair needed" or "medical assistance" are captured rather than hijacked as Q&A.
+    if (curData.awaitingSpecialRequest) {
+      const explicitQuestion = /^\/?ask(?:\s|$)/i.test(trimmedCmd) || trimmedCmd.endsWith("?");
+      if (explicitQuestion) {
+        const answer = await answerCompanyQuestion(trimmedCmd);
+        const panel = await renderSpecialRequestPicker(current, actor);
+        return {
+          session: panel.session,
+          deduped: false,
+          reply: {
+            text: panel.reply?.text ? `${answer}\n\n—\n${panel.reply.text}` : answer,
+            buttons: panel.reply?.buttons,
+            suppressButtonMenu: panel.reply?.suppressButtonMenu,
+          },
+        };
+      }
+      if (!trimmedCmd.startsWith("/") || SR_DONE_RE.test(trimmedCmd) || SR_CLEAR_RE.test(trimmedCmd)) {
+        return handleSpecialRequestInput(current, trimmedCmd, actor);
+      }
     }
 
     // Handle active Travel Agent selection BEFORE Company Q&A so agency names are never hijacked!
@@ -2382,6 +2515,7 @@ async function applySelectedAgent(
     agentName: displayName,
     agentCode: agent.agentCode ?? undefined,
     awaitingAgentSelect: undefined,
+    awaitingSpecialRequest: undefined,
     agentSearchQuery: undefined,
     agentPage: undefined,
     quickChoices: undefined,
@@ -2441,6 +2575,7 @@ async function handleSwitchToDirect(
     agentName: undefined,
     agentCode: undefined,
     awaitingAgentSelect: undefined,
+    awaitingSpecialRequest: undefined,
     agentSearchQuery: undefined,
     agentPage: undefined,
     quickChoices: undefined,
@@ -2489,6 +2624,7 @@ async function renderAgentPicker(
   if (result.total === 0) {
     const updated = await mergeCollectedData(session.id, {
       awaitingAgentSelect: undefined,
+      awaitingSpecialRequest: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
     });
@@ -2508,6 +2644,7 @@ async function renderAgentPicker(
 
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
+    awaitingSpecialRequest: undefined,
     agentPage: result.page,
     agentSearchQuery: options.query || undefined,
     awaitingBulkCount: undefined,
@@ -2579,6 +2716,7 @@ async function renderAgentShortlist(
 ): Promise<AgentTurnResult> {
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
+    awaitingSpecialRequest: undefined,
     agentPage: 0,
     agentSearchQuery: query,
     awaitingBulkCount: undefined,
@@ -2629,6 +2767,7 @@ async function renderAgentNoMatch(
 ): Promise<AgentTurnResult> {
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
+    awaitingSpecialRequest: undefined,
     agentPage: 0,
     agentSearchQuery: undefined,
     awaitingBulkCount: undefined,
@@ -2785,7 +2924,13 @@ async function handleStaffPaystackAction(
             channel: bookingSession.channel,
             channelUserId: bookingSession.channelUserId,
           },
-          { id: booking.id, reference: booking.reference, fullName: booking.fullName },
+          {
+            id: booking.id,
+            reference: booking.reference,
+            fullName: booking.fullName,
+            specialRequests: booking.specialRequests,
+            specialRequestAddons: booking.specialRequestAddons,
+          },
           checkout,
           {
             dedupeKey: `paystack_link:${booking.id}:${checkout.reference}:${randomUUID().slice(0, 8)}`,
@@ -2812,6 +2957,11 @@ async function handleStaffPaystackAction(
 
     const refLabel = booking.reference || booking.id.slice(0, 8);
     const formattedAmt = formatNaira(checkout.amountNgn);
+    const payLinkAddons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
+    const payLinkAddonLine = payLinkAddons.length
+      ? `• Special Upgrades: ${payLinkAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`
+      : "";
+    const payLinkNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
     const isMidDraft = hasStartedDraft(session);
     const buttons: Array<{ id: string; label: string; url?: string }> | undefined =
       session.channel === "telegram"
@@ -2837,6 +2987,8 @@ async function handleStaffPaystackAction(
           `• Booking Ref: ${refLabel}`,
           `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
           ...(packageName ? [`• Package: ${packageName}`] : []),
+          ...(payLinkAddonLine ? [payLinkAddonLine] : []),
+          ...(payLinkNote ? [`• Special Request: ${payLinkNote}`] : []),
           `• Full Amount: ${formattedAmt}`,
           "",
           checkout.checkoutUrl,
@@ -3187,6 +3339,12 @@ async function renderAgentWalletReviewPrompt(
     ? await persistQuickChoices(session, quickChoicesFromButtons(buttons))
     : session;
 
+  const reviewAddons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
+  const reviewAddonLine = reviewAddons.length
+    ? `• Special Upgrades: ${reviewAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`
+    : "";
+  const reviewSpecialNote = typeof booking.specialRequests === "string" ? booking.specialRequests.trim() : "";
+
   return {
     session: saved,
     deduped: false,
@@ -3198,6 +3356,8 @@ async function renderAgentWalletReviewPrompt(
         `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
         ...(booking.passportNumber ? [`• Passport No.: ${maskedPassport(booking.passportNumber)}`] : []),
         ...(pkgRow?.name ? [`• Package: ${pkgRow.name}`] : []),
+        ...(reviewAddonLine ? [reviewAddonLine] : []),
+        ...(reviewSpecialNote ? [`• Special Request: ${reviewSpecialNote}`] : []),
         ...(staffRow?.fullName ? [`• Registered by Staff: ${staffRow.fullName}`] : []),
         `• Full Amount to Debit: ${formatNaira(balanceNgn)}`,
         `• Current Wallet Balance: ${formatNaira(walletBal)}`,
@@ -3730,6 +3890,291 @@ const STAFF_ONLY_COLLAB_MSG =
 const STAFF_NO_DEPT_COLLAB_MSG =
   "⚠️ Your Staff account does not have operational department permissions to access the Booking Hub. Ask an Admin to grant a department permission.";
 
+/* ── Optional Special Requests & Upgrades Helpers ─────────────────────────── */
+
+interface EligibleSpecialAddonsResult {
+  pkg: { id: string; name: string; price: string | number; type?: string | null } | null;
+  addons: SpecialRequestAddonConfig[];
+  includesRoom: boolean;
+}
+
+async function getEligibleSpecialAddons(
+  packageId?: string | null,
+): Promise<EligibleSpecialAddonsResult> {
+  if (!packageId || packageId === "staff_assign") {
+    return { pkg: null, addons: [], includesRoom: false };
+  }
+  let pkg: { id: string; name: string; price: string | number; type?: string | null } | undefined =
+    (await availablePackages()).find((p) => p.id === packageId);
+  if (!pkg) {
+    const row = await db.query.packagesTable.findFirst({
+      where: eq(packagesTable.id, packageId),
+      columns: { id: true, name: true, price: true, type: true },
+    });
+    if (row) pkg = row;
+  }
+  if (!pkg) {
+    return { pkg: null, addons: [], includesRoom: false };
+  }
+  const includesRoom = packageIncludesRoom(pkg.type ?? "");
+  const catalog = await getSpecialRequestAddons(db).catch((): SpecialRequestAddonConfig[] => []);
+  const addons = packageAddons(catalog, pkg.name).filter(
+    (item) => item.enabled && (includesRoom || item.id !== roomUpgrade.id),
+  );
+  return { pkg, addons, includesRoom };
+}
+
+function sanitizeAddonIdsForPackage(
+  rawIds: unknown,
+  eligibleAddons: SpecialRequestAddonConfig[],
+): string[] {
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || eligibleAddons.length === 0) {
+    return [];
+  }
+  const allowed = new Set(eligibleAddons.map((a) => a.id));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawIds) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (id && allowed.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+async function pruneAddonsForPackage(
+  rawIds: unknown,
+  nextPackageId?: string | null,
+): Promise<string[] | undefined> {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return undefined;
+  if (!nextPackageId || nextPackageId === "staff_assign") return undefined;
+  const { addons } = await getEligibleSpecialAddons(nextPackageId);
+  const kept = sanitizeAddonIdsForPackage(rawIds, addons);
+  return kept.length > 0 ? kept : undefined;
+}
+
+async function renderSpecialRequestPicker(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  feedback?: string,
+): Promise<AgentTurnResult> {
+  const rawData = (session.collectedData as Record<string, unknown>) || {};
+  const packageId = typeof rawData.packageId === "string" ? rawData.packageId : null;
+  const { pkg, addons, includesRoom } = await getEligibleSpecialAddons(packageId);
+  const selectedIds = sanitizeAddonIdsForPackage(rawData.specialRequestAddonIds, addons);
+  const selectedSet = new Set(selectedIds);
+  const resolved = resolveSelectedSpecialRequests(addons, selectedIds, pkg?.name);
+  const currentNote = typeof rawData.specialRequests === "string" ? rawData.specialRequests.trim() : "";
+
+  const updated = await mergeCollectedData(session.id, {
+    awaitingSpecialRequest: true,
+    awaitingAgentSelect: undefined,
+    awaitingBulkCount: undefined,
+    confirmed: false,
+    quickChoices: undefined,
+    lastFeedback: undefined,
+    specialRequestAddonIds: selectedIds.length > 0 ? selectedIds : undefined,
+  });
+
+  const isTg = session.channel === "telegram";
+  const hasAnything = selectedIds.length > 0 || Boolean(currentNote);
+
+  const lines: string[] = [
+    ...(feedback ? [feedback, ""] : []),
+    `✨ Optional Special Requests & Upgrades${pkg ? ` · ${pkg.name}` : ""}`,
+  ];
+
+  if (addons.length > 0) {
+    lines.push("", "Available Upgrades (per pilgrim):");
+    addons.forEach((addon, idx) => {
+      const checked = selectedSet.has(addon.id) ? "☑️" : "☐";
+      const priceTag = addon.price > 0 ? `+${formatNaira(addon.price)}` : "Included";
+      const desc = addon.description ? ` — ${addon.description}` : "";
+      lines.push(`${idx + 1}. ${checked} ${addon.name} (${priceTag})${desc}`);
+    });
+    if (includesRoom) {
+      lines.push("(Standard 4-person shared room is already included at ₦0.)");
+    }
+    if (resolved.perPilgrimTotalNgn > 0) {
+      lines.push(`Selected Upgrades Total: +${formatNaira(resolved.perPilgrimTotalNgn)}`);
+    }
+  } else {
+    lines.push(
+      "",
+      pkg
+        ? "No paid upgrades are currently configured for this package — you can still add a note below."
+        : "Paid upgrades (like 2-Person Room or Speed Train) appear after you pick a package — you can still add a note below.",
+    );
+  }
+
+  lines.push("", `Special Note: ${currentNote || "None"}`);
+
+  if (isTg) {
+    lines.push(
+      "",
+      addons.length > 0
+        ? "Tap any upgrade below to add/remove it, type any note (e.g. wheelchair access, dietary/medical need), or tap Done when ready."
+        : "Type any note (e.g. wheelchair access, dietary/medical need), or tap Done when ready.",
+    );
+  } else {
+    lines.push(
+      "",
+      ...(addons.length > 0
+        ? ["• Reply a number (e.g. 1 or 1,2) to add/remove an upgrade"]
+        : []),
+      "• Or type any note (e.g. Wheelchair access, diabetic meal, medical need)",
+      `• Reply 0 (Done) to return to summary${hasAnything ? " · Reply 'clear' to remove all" : ""}`,
+    );
+  }
+
+  const buttons = isTg
+    ? [
+        ...addons.map((addon) => ({
+          id: `sr_toggle:${addon.id}`,
+          label: `${selectedSet.has(addon.id) ? "☑️" : "☐"} ${addon.name} (+${formatNaira(addon.price)})`,
+        })),
+        ...(hasAnything ? [{ id: "sr_clear", label: "🧹 Clear All Special Requests" }] : []),
+        { id: "sr_done", label: "✅ Done — Back to Summary" },
+      ]
+    : undefined;
+
+  return {
+    session: updated,
+    deduped: false,
+    reply: {
+      text: lines.join("\n"),
+      buttons,
+      suppressButtonMenu: !isTg ? true : undefined,
+    },
+  };
+}
+
+async function handleSpecialRequestInput(
+  session: AiRegistrationSession,
+  rawInput: string,
+  actor: ResolvedChannelActor,
+): Promise<AgentTurnResult> {
+  const trimmed = rawInput.trim();
+  const data = (session.collectedData as Record<string, unknown>) || {};
+  const packageId = typeof data.packageId === "string" ? data.packageId : null;
+  const { addons } = await getEligibleSpecialAddons(packageId);
+  const currentIds = sanitizeAddonIdsForPackage(data.specialRequestAddonIds, addons);
+
+  // 1. Done / Exit panel -> return cleanly to Final Check (or current registration step)
+  if (SR_DONE_RE.test(trimmed)) {
+    const updated = await mergeCollectedData(session.id, {
+      awaitingSpecialRequest: undefined,
+      quickChoices: undefined,
+      lastFeedback: undefined,
+    });
+    const built = await buildReplyWithChoices(updated, actor);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback);
+    return { session: saved, deduped: false, reply: built.reply };
+  }
+
+  // 2. Clear all upgrades + free-text note
+  if (SR_CLEAR_RE.test(trimmed)) {
+    const updated = await mergeCollectedData(session.id, {
+      specialRequestAddonIds: undefined,
+      specialRequests: undefined,
+      confirmed: false,
+    });
+    return renderSpecialRequestPicker(updated, actor, "🧹 Cleared all special requests.");
+  }
+
+  // 3. Telegram inline toggle button callback (sr_toggle:<addonId>)
+  const cbMatch = trimmed.match(SR_TOGGLE_CB_RE);
+  if (cbMatch) {
+    const targetId = cbMatch[1];
+    const matchedAddon = addons.find((a) => a.id === targetId);
+    if (!matchedAddon) {
+      return renderSpecialRequestPicker(
+        session,
+        actor,
+        "That upgrade is not available for the selected package.",
+      );
+    }
+    const exists = currentIds.includes(matchedAddon.id);
+    const nextIds = exists
+      ? currentIds.filter((id) => id !== matchedAddon.id)
+      : [...currentIds, matchedAddon.id];
+    const updated = await mergeCollectedData(session.id, {
+      specialRequestAddonIds: nextIds.length > 0 ? nextIds : undefined,
+      confirmed: false,
+    });
+    return renderSpecialRequestPicker(
+      updated,
+      actor,
+      exists ? `☐ Removed ${matchedAddon.name}.` : `☑️ Added ${matchedAddon.name} (+${formatNaira(matchedAddon.price)}).`,
+    );
+  }
+
+  // 4. WhatsApp numbered single or multi-select ("1", "2", "1,2", "1 2", "1 & 2", "1 and 2")
+  if (/^\d+(?:[\s,&+]+(?:and[\s]+)?\d+)*$/i.test(trimmed)) {
+    if (addons.length === 0) {
+      return renderSpecialRequestPicker(
+        session,
+        actor,
+        "There are no numbered upgrades to toggle here — type a special note or reply 0 (Done).",
+      );
+    }
+    const nums = Array.from(new Set((trimmed.match(/\d+/g) ?? []).map(Number)));
+    const invalid = nums.filter((n) => !Number.isInteger(n) || n < 1 || n > addons.length);
+    if (invalid.length > 0) {
+      return renderSpecialRequestPicker(
+        session,
+        actor,
+        `Please pick a number between 1 and ${addons.length}, type a note, or reply 0 (Done).`,
+      );
+    }
+    const nextSet = new Set(currentIds);
+    const changes: string[] = [];
+    for (const num of nums) {
+      const addon = addons[num - 1];
+      if (!addon) continue;
+      if (nextSet.has(addon.id)) {
+        nextSet.delete(addon.id);
+        changes.push(`Removed ${addon.name}`);
+      } else {
+        nextSet.add(addon.id);
+        changes.push(`Added ${addon.name}`);
+      }
+    }
+    const nextIds = addons.filter((a) => nextSet.has(a.id)).map((a) => a.id);
+    const updated = await mergeCollectedData(session.id, {
+      specialRequestAddonIds: nextIds.length > 0 ? nextIds : undefined,
+      confirmed: false,
+    });
+    return renderSpecialRequestPicker(updated, actor, `✅ Updated: ${changes.join(" · ")}`);
+  }
+
+  // 5. Free-text special note (strip optional "request:" / "special:" prefix if user typed it)
+  const noteMatch = trimmed.match(INLINE_SPECIAL_NOTE_RE);
+  const noteText = (noteMatch ? noteMatch[1] : trimmed).trim();
+  if (!noteText) {
+    return renderSpecialRequestPicker(session, actor);
+  }
+  if (noteText.length > 2000) {
+    return renderSpecialRequestPicker(
+      session,
+      actor,
+      "Please keep your special request note under 2,000 characters.",
+    );
+  }
+  const updated = await mergeCollectedData(session.id, {
+    specialRequests: noteText,
+    confirmed: false,
+  });
+  return renderSpecialRequestPicker(
+    updated,
+    actor,
+    `✅ Special note saved: "${noteText}"`,
+  );
+}
+
 function checkBookingHubAccess(actor: ResolvedChannelActor): string | null {
   if (!isLinkedStaff(actor)) return STAFF_ONLY_COLLAB_MSG;
   if (!canUseBookingHub(actor)) return STAFF_NO_DEPT_COLLAB_MSG;
@@ -3817,12 +4262,20 @@ async function renderStaffBookingHubCard(
         ]
       : [];
 
+  const hubAddonSummary = card.specialRequestAddons?.length
+    ? card.specialRequestAddons.map((a) => a.name).join(", ")
+    : "";
+  const hubSpecialNote = card.specialRequests?.trim() || "";
+
   const lines = [
     ...(notice ? [notice, ""] : []),
     `📋 Booking Hub · ${card.reference}${card.isArchived ? " [ARCHIVED — read-only]" : ""}`,
     `• Pilgrim: ${card.fullName}`,
     ...(canPassport && card.passportNumber ? [`• Passport ending: ${maskedPassport(card.passportNumber)}`] : []),
     `• Package: ${card.packageName || "Not assigned"}`,
+    ...(card.roomPreference ? [`• Room: ${card.roomPreference === "Double" ? "2-Person Room (Double)" : card.roomPreference}`] : []),
+    ...(hubAddonSummary ? [`• Special Upgrades: ${hubAddonSummary}`] : []),
+    ...(hubSpecialNote ? [`• Special Request: ${hubSpecialNote}`] : []),
     ...(card.agentName ? [`• Agency: ${agentLabel(card.agentName, card.agentCode)}`] : []),
     `• Booking Status: ${formatBookingStatusLabel(card.bookingStatus)}`,
     ...(canFinance ? [`• Payment: ${payLabel}`] : []),
@@ -4640,12 +5093,21 @@ async function handleStaffInstantBook(
     resolvedAgentLabel = agentLabel(agentDisplayName(agentRow), agentRow.agentCode);
   }
 
+  const staffSpecial = await getEligibleSpecialAddons(fields.packageId);
+  const staffAddonIds = sanitizeAddonIdsForPackage(fields.specialRequestAddonIds, staffSpecial.addons);
+  const staffResolvedAddons = resolveSelectedSpecialRequests(
+    staffSpecial.addons,
+    staffAddonIds,
+    staffSpecial.pkg?.name,
+  );
+
   const submissionId = randomUUID();
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId!,
+      specialRequestAddonIds: staffAddonIds.length > 0 ? staffAddonIds : undefined,
       agentId: selectedAgentId,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       registeredByStaffId: actor.profileId,
@@ -4686,9 +5148,13 @@ async function handleStaffInstantBook(
     snapshot: {
       ...cleanSnapshotData(data),
       packageId: fields.packageId,
+      ...(staffAddonIds.length > 0 ? { specialRequestAddonIds: staffAddonIds } : {}),
       extractionResult: session.extractionResult,
     },
-    reviewData: fields,
+    reviewData: {
+      ...fields,
+      ...(staffAddonIds.length > 0 ? { specialRequestAddonIds: staffAddonIds } : { specialRequestAddonIds: undefined }),
+    },
     passportImageR2Key: session.passportImageR2Key,
     passportImageHash: session.passportImageHash,
     extractionProvider: session.extractionProvider,
@@ -4722,7 +5188,13 @@ async function handleStaffInstantBook(
     bookingId: booking.id,
   });
 
-  const pkg = (await availablePackages()).find((p) => p.id === fields.packageId);
+  const pkg = staffSpecial.pkg ?? (await availablePackages()).find((p) => p.id === fields.packageId);
+  const staffSpecialLines = [
+    ...(staffResolvedAddons.addons.length
+      ? [`• Special Upgrades: ${staffResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      : []),
+    ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
+  ];
   const dupNote =
     duplicate.status === "possible_duplicate"
       ? "\nℹ️ Note: A possible duplicate match was logged on the booking for staff awareness."
@@ -4752,7 +5224,8 @@ async function handleStaffInstantBook(
             `⚡ Pilgrim ${bulkData.bulkIndex} Booked!`,
             `• Pilgrim: ${booking.fullName || fields.fullName}`,
             `• Booking Ref: ${booking.reference}`,
-            ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
+            ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(booking.totalPrice)})`] : []),
+            ...staffSpecialLines,
             dupNote,
             "",
             `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
@@ -4784,7 +5257,8 @@ async function handleStaffInstantBook(
           "⚡ Booking Created Immediately!",
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
-          ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(pkg.price)})`] : []),
+          ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(booking.totalPrice)})`] : []),
+          ...staffSpecialLines,
           ...(dupNote ? [dupNote] : []),
           "",
           "If online payment is enabled, a Paystack checkout link will follow right here.",
@@ -4828,6 +5302,7 @@ async function handleStaffInstantBook(
           `• Booking Ref: ${booking.reference}`,
           `• Agency: ${agencyDisplay}`,
           ...(pkg ? [`• Package: ${pkg.name}`] : []),
+          ...staffSpecialLines,
           `• Net Amount Due: ${formattedNet}`,
           ...(dupNote ? [dupNote] : []),
           "",
@@ -4903,6 +5378,7 @@ async function handleStaffInstantBook(
         `• Booking Ref: ${booking.reference}`,
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         ...(pkg ? [`• Package: ${pkg.name}`] : []),
+        ...staffSpecialLines,
         `• Agency: ${agencyDisplay}`,
         `• Net Amount Due: ${formattedNet}`,
         ...(dupNote ? [dupNote] : []),
@@ -5037,12 +5513,27 @@ async function handleAgentInstantBook(
     return fallbackToReview("a confirmed duplicate was detected and requires staff review");
   }
 
+  const agentSpecial = await getEligibleSpecialAddons(fields.packageId);
+  const agentAddonIds = sanitizeAddonIdsForPackage(fields.specialRequestAddonIds, agentSpecial.addons);
+  const agentResolvedAddons = resolveSelectedSpecialRequests(
+    agentSpecial.addons,
+    agentAddonIds,
+    agentSpecial.pkg?.name,
+  );
+  const agentSpecialLines = [
+    ...(agentResolvedAddons.addons.length
+      ? [`• Special Upgrades: ${agentResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      : []),
+    ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
+  ];
+
   const submissionId = randomUUID();
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId!,
+      specialRequestAddonIds: agentAddonIds.length > 0 ? agentAddonIds : undefined,
       agentId: agentRow.id,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
@@ -5081,11 +5572,15 @@ async function handleAgentInstantBook(
     snapshot: {
       ...cleanSnapshotData(data),
       packageId: fields.packageId,
+      ...(agentAddonIds.length > 0 ? { specialRequestAddonIds: agentAddonIds } : {}),
       extractionResult: session.extractionResult,
       agentInstantBooked: true,
       needsPassportSpotCheck: true,
     },
-    reviewData: fields,
+    reviewData: {
+      ...fields,
+      ...(agentAddonIds.length > 0 ? { specialRequestAddonIds: agentAddonIds } : { specialRequestAddonIds: undefined }),
+    },
     passportImageR2Key: session.passportImageR2Key,
     passportImageHash: session.passportImageHash,
     extractionProvider: session.extractionProvider,
@@ -5151,6 +5646,7 @@ async function handleAgentInstantBook(
           `• Booking Ref: ${booking.reference}`,
           `• Agency: ${agencyDisplay}`,
           ...(pkg ? [`• Package: ${pkg.name}`] : []),
+          ...agentSpecialLines,
           `• Net Amount Due: ${formattedNet}`,
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
@@ -5221,6 +5717,7 @@ async function handleAgentInstantBook(
         `• Booking Ref: ${booking.reference}`,
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         ...(pkg ? [`• Package: ${pkg.name}`] : []),
+        ...agentSpecialLines,
         `• Agency: ${agencyDisplay}`,
         `• Agency Net Amount: ${formattedNet}`,
         ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatNaira(walletBalance)}`] : []),
@@ -5397,6 +5894,26 @@ async function handleNormalUserSmartAutoApprove(
     );
   }
 
+  const userSpecial = await getEligibleSpecialAddons(fields.packageId);
+  const requestedUserAddons = Array.isArray(fields.specialRequestAddonIds)
+    ? Array.from(new Set(fields.specialRequestAddonIds.map((id) => id.trim()).filter(Boolean)))
+    : [];
+  const userAddonIds = sanitizeAddonIdsForPackage(requestedUserAddons, userSpecial.addons);
+  if (requestedUserAddons.length > 0 && userAddonIds.length !== requestedUserAddons.length) {
+    return fallbackToManualReview("a selected special request upgrade requires staff confirmation");
+  }
+  const userResolvedAddons = resolveSelectedSpecialRequests(
+    userSpecial.addons,
+    userAddonIds,
+    pkgRow.name,
+  );
+  const userSpecialLines = [
+    ...(userResolvedAddons.addons.length
+      ? [`• Special Upgrades: ${userResolvedAddons.addons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+      : []),
+    ...(fields.specialRequests ? [`• Special Request: ${fields.specialRequests}`] : []),
+  ];
+
   // All guardrails passed! Create pending booking and immediately auto-send full-amount Paystack link
   const submissionId = randomUUID();
   let booking: any;
@@ -5404,6 +5921,7 @@ async function handleNormalUserSmartAutoApprove(
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId,
+      specialRequestAddonIds: userAddonIds.length > 0 ? userAddonIds : undefined,
       userId: actor.isLinked && actor.profileId ? actor.profileId : undefined,
       batchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
       source: session.channel === "whatsapp" ? "whatsapp_ai" : "telegram_ai",
@@ -5440,11 +5958,15 @@ async function handleNormalUserSmartAutoApprove(
     snapshot: {
       ...cleanSnapshotData(data),
       packageId: fields.packageId,
+      ...(userAddonIds.length > 0 ? { specialRequestAddonIds: userAddonIds } : {}),
       extractionResult: session.extractionResult,
       autoApproved: true,
       needsPassportSpotCheck: true,
     },
-    reviewData: fields,
+    reviewData: {
+      ...fields,
+      ...(userAddonIds.length > 0 ? { specialRequestAddonIds: userAddonIds } : { specialRequestAddonIds: undefined }),
+    },
     passportImageR2Key: session.passportImageR2Key,
     passportImageHash: session.passportImageHash,
     extractionProvider: session.extractionProvider,
@@ -5493,7 +6015,8 @@ async function handleNormalUserSmartAutoApprove(
           `✅ Pilgrim ${bulkData.bulkIndex} Confirmed & Booked!`,
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
-          `• Package: ${pkgRow.name} (${formatNaira(pkgRow.price)})`,
+          `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+          ...userSpecialLines,
           "• Your full-amount Paystack payment link is on its way right here.",
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
@@ -5512,7 +6035,8 @@ async function handleNormalUserSmartAutoApprove(
         "✅ Registration Confirmed & Booking Created!",
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         `• Booking Ref: ${booking.reference}`,
-        `• Package: ${pkgRow.name} (${formatNaira(pkgRow.price)})`,
+        `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+        ...userSpecialLines,
         "",
         "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
       ].join("\n"),
@@ -5716,17 +6240,23 @@ async function buildReplyWithChoices(
     case "awaiting_confirmation": {
       const effectiveAgentId = effectiveAgentIdFor(data, actor);
       let packageDisplay = "To be assigned by staff";
+      let quotedBaseOrNet: number | null = null;
+      const specialInfo = await getEligibleSpecialAddons(
+        typeof data.packageId === "string" ? data.packageId : null,
+      );
       if (data.packageId && data.packageId !== "staff_assign") {
-        const pkg = (await availablePackages()).find((p) => p.id === data.packageId);
+        const pkg = specialInfo.pkg ?? (await availablePackages()).find((p) => p.id === data.packageId);
         if (pkg) {
           const basePrice = Number(pkg.price || 0);
           if (effectiveAgentId && Number.isFinite(basePrice) && basePrice > 0) {
             const quote = await quoteAgentPackagePrice(effectiveAgentId, pkg.id, basePrice).catch(() => null);
+            quotedBaseOrNet = quote ? quote.netPrice : basePrice;
             packageDisplay =
               quote && quote.netPrice < quote.basePrice
                 ? `${pkg.name} — ${formatNaira(quote.netPrice)} (Agency rate; std ${formatNaira(quote.basePrice)})`
                 : `${pkg.name} — ${formatNaira(pkg.price)}`;
           } else {
+            quotedBaseOrNet = Number.isFinite(basePrice) && basePrice > 0 ? basePrice : null;
             packageDisplay = `${pkg.name} — ${formatNaira(pkg.price)}`;
           }
         } else {
@@ -5734,12 +6264,37 @@ async function buildReplyWithChoices(
         }
       }
 
+      const selectedAddonIds = sanitizeAddonIdsForPackage(data.specialRequestAddonIds, specialInfo.addons);
+      const resolvedSpecial = resolveSelectedSpecialRequests(
+        specialInfo.addons,
+        selectedAddonIds,
+        specialInfo.pkg?.name,
+      );
+      const roomAddon = resolvedSpecial.addons.find((a) => a.id === roomUpgrade.id);
+      const otherAddons = resolvedSpecial.addons.filter((a) => a.id !== roomUpgrade.id);
+      const specialNote = typeof data.specialRequests === "string" ? data.specialRequests.trim() : "";
+      const hasAnySpecial = resolvedSpecial.addons.length > 0 || Boolean(specialNote);
+
       const summaryLines = [
         ...(feedbackPrefix ? [feedbackPrefix.trim(), ""] : []),
         `Final Check${bulkTag} — Please review and confirm:`,
         `• Name: ${data.fullName || "—"}`,
         `• Phone: ${data.phone || "—"}`,
         `• Package: ${packageDisplay}`,
+        ...(specialInfo.includesRoom
+          ? [
+              roomAddon
+                ? `• Room: ${roomAddon.name} (+${formatNaira(roomAddon.price)})`
+                : "• Room: Standard 4-Person Room (Included)",
+            ]
+          : []),
+        ...(otherAddons.length > 0
+          ? [`• Upgrades: ${otherAddons.map((a) => `${a.name} (+${formatNaira(a.price)})`).join(", ")}`]
+          : []),
+        ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
+        ...(resolvedSpecial.perPilgrimTotalNgn > 0 && quotedBaseOrNet !== null
+          ? [`• Total Amount Due: ${formatNaira(quotedBaseOrNet + resolvedSpecial.perPilgrimTotalNgn)}`]
+          : []),
         ...(data.passportNumber
           ? [`• Passport No.: ${maskedPassport(data.passportNumber)}`]
           : data.manualReview
@@ -5759,8 +6314,8 @@ async function buildReplyWithChoices(
             : []),
         "",
         actor.actorRole === "staff"
-          ? "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', 'edit agent', or /back."
-          : "Need to edit? Send 'name: ...', 'phone: ...', 'edit package', or /back.",
+          ? "Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', 'special', 'edit agent', or /back."
+          : "Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', 'special', or /back.",
       ];
 
       const cfg = await getRegistrationConfig();
@@ -5773,16 +6328,27 @@ async function buildReplyWithChoices(
           data.packageId !== "staff_assign",
       );
 
+      const specialBtnWa = {
+        id: "special_req",
+        label: hasAnySpecial ? "Edit Special" : "Special Request",
+      };
+      const specialBtnTg = {
+        id: "special_req",
+        label: hasAnySpecial ? "✨ Edit Special Request" : "✨ Add Special Request",
+      };
+
       const buttons = actor.canDirectBook
         ? session.channel === "whatsapp"
           ? [
               { id: "instant_book", label: "Confirm & Book Now" },
               { id: "confirm", label: "Submit for Review" },
+              specialBtnWa,
               { id: "/cancel", label: "Cancel" },
             ]
           : [
               { id: "instant_book", label: "⚡ Confirm & Book Now" },
               { id: "confirm", label: "📝 Submit for Review" },
+              specialBtnTg,
               { id: "/cancel", label: "Cancel & start over" },
             ]
         : canAgentInstantBook
@@ -5790,11 +6356,13 @@ async function buildReplyWithChoices(
             ? [
                 { id: "agent_instant_book", label: "Confirm & Choose Payment" },
                 { id: "confirm", label: "Submit for Review" },
+                specialBtnWa,
                 { id: "/cancel", label: "Cancel" },
               ]
             : [
                 { id: "agent_instant_book", label: "⚡ Confirm & Choose Payment" },
                 { id: "confirm", label: "📝 Submit for Review" },
+                specialBtnTg,
                 { id: "/cancel", label: "Cancel & start over" },
               ]
           : [
@@ -5802,6 +6370,7 @@ async function buildReplyWithChoices(
                 id: "confirm",
                 label: session.channel === "whatsapp" ? "Yes, submit" : "Yes, submit registration",
               },
+              session.channel === "whatsapp" ? specialBtnWa : specialBtnTg,
               {
                 id: "/cancel",
                 label: session.channel === "whatsapp" ? "Cancel" : "Cancel & start over",
@@ -5835,6 +6404,7 @@ async function handleTextAnswer(
   if (/^(?:edit|change)\s+package$/i.test(trimmed)) {
     return mergeCollectedData(session.id, {
       packageId: undefined,
+      awaitingSpecialRequest: undefined,
       confirmed: false,
       packagePage: 0,
       quickChoices: undefined,
@@ -5850,9 +6420,11 @@ async function handleTextAnswer(
     const rawKey = correction[1].toLowerCase();
     const rawVal = correction[2].trim();
     if (rawKey === "package") {
+      const prevData = (session.collectedData as Record<string, unknown>) || {};
       if (/^(staff|skip)$/i.test(rawVal)) {
         return mergeCollectedData(session.id, {
           packageId: "staff_assign",
+          specialRequestAddonIds: undefined,
           confirmed: false,
           packagePage: undefined,
           quickChoices: undefined,
@@ -5867,8 +6439,10 @@ async function handleTextAnswer(
           p.name.toLowerCase().includes(rawVal.toLowerCase()),
       );
       if (matched) {
+        const pruned = await pruneAddonsForPackage(prevData.specialRequestAddonIds, matched.id);
         return mergeCollectedData(session.id, {
           packageId: matched.id,
+          specialRequestAddonIds: pruned,
           confirmed: false,
           packagePage: undefined,
           quickChoices: undefined,
@@ -5967,6 +6541,7 @@ async function handleTextAnswer(
       if (/^(0|staff|skip)$/i.test(trimmed)) {
         return mergeCollectedData(session.id, {
           packageId: "staff_assign",
+          specialRequestAddonIds: undefined,
           packagePage: undefined,
           quickChoices: undefined,
           lastFeedback: undefined,
@@ -5978,8 +6553,10 @@ async function handleTextAnswer(
         const idx = Number(trimmed) - 1;
         const pagePkgs = allPkgs.slice(curPage * PACKAGE_PAGE_SIZE, (curPage + 1) * PACKAGE_PAGE_SIZE);
         if (idx >= 0 && idx < pagePkgs.length) {
+          const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, pagePkgs[idx].id);
           return mergeCollectedData(session.id, {
             packageId: pagePkgs[idx].id,
+            specialRequestAddonIds: pruned,
             packagePage: undefined,
             quickChoices: undefined,
             lastFeedback: undefined,
@@ -5991,8 +6568,10 @@ async function handleTextAnswer(
         (p) => p.id === trimmed || p.name.toLowerCase() === trimmed.toLowerCase(),
       );
       if (selected) {
+        const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, selected.id);
         return mergeCollectedData(session.id, {
           packageId: selected.id,
+          specialRequestAddonIds: pruned,
           packagePage: undefined,
           quickChoices: undefined,
           lastFeedback: undefined,

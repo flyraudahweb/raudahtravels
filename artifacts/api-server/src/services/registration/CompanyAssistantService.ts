@@ -1,6 +1,8 @@
 import { registrationDb as db } from "./database";
 import { getRegistrationConfig } from "./config";
 import { availablePackages } from "./packages";
+import { getSpecialRequestAddons, type SpecialRequestAddonConfig } from "../specialRequests";
+import { roomPrices } from "../roomUpgradePricing";
 import { siteSettingsTable } from "@workspace/db";
 import { inArray } from "drizzle-orm";
 import { Mistral } from "@mistralai/mistralai";
@@ -15,6 +17,7 @@ interface LiveCompanyContext {
   facebook: string;
   whatsappChannel: string;
   packages: Array<{ id: string; name: string; type?: string; price: string | number | null }>;
+  specialRequestAddons: SpecialRequestAddonConfig[];
 }
 
 function cleanKey(raw: unknown): string | null {
@@ -32,7 +35,7 @@ const QUESTION_OPENER_RE =
   /^(what|where|when|who|why|how|which|can i|can you|could you|do you|does|is there|are there|tell me|explain|give me info|i want to know|i have a question|about)\b/i;
 
 const COMPANY_TOPIC_RE =
-  /\b(prices?|pricing|costs?|how much|packages?|umrah|hajj|visas?|offices?|address|locations?|branch(?:es)?|kano|abuja|lagos|contacts?|phone number|whatsapp|email|website|payments?|paystack|banks?|transfers?|installments?|refunds?|policy|requirements?|documents?|about raudah|about flyraudah|raudah travels|flyraudah|company|agents?|commissions?|airlines?|flights?|hotels?|makkah|madinah|mecca|medina|departures?|schedules?|support|customer care|services?)\b/i;
+  /\b(prices?|pricing|costs?|how much|packages?|umrah|hajj|visas?|offices?|address|locations?|branch(?:es)?|kano|abuja|lagos|contacts?|phone number|whatsapp|email|website|payments?|paystack|banks?|transfers?|installments?|refunds?|policy|requirements?|documents?|about raudah|about flyraudah|raudah travels|flyraudah|company|agents?|commissions?|airlines?|flights?|hotels?|makkah|madinah|mecca|medina|departures?|schedules?|support|customer care|services?|speed\s*train|room\s*upgrade)\b/i;
 
 /**
  * Determines whether an inbound text message is a question/enquiry about
@@ -51,11 +54,11 @@ export function isCompanyQuestion(
   if (/^\/?ask(?:\s|$)/i.test(text)) return true;
 
   // Never hijack explicit zero-arg bot commands or confirmation/selection keywords
-  if (/^\/?(start|new|single|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|direct|approvals|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)$/i.test(text)) {
+  if (/^\/?(start|new|single|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|direct|approvals|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot|special|special_req|sr_done|sr_clear)$/i.test(text)) {
     return false;
   }
   // Never hijack slash-prefixed commands or argument-taking commands with structured arguments
-  if (/^\/(start|new|single|bulk|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot)(?:\s|$)/i.test(text)) {
+  if (/^\/(start|new|single|bulk|bulk_custom|status|cancel|help|help_human|resume|restart|confirm|yes|no|y|staff|skip|back|agent|for_agent|direct|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|approvals|link|unlink|logout|whoami|my|recent|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|agent_next|agent_prev|menu|human|bot|resume_bot|special)(?:\s|$)/i.test(text)) {
     return false;
   }
   if (/^(?:bulk|for_agent|agent|pay_wallet|pay_my_wallet|approve_wallet|decline_wallet|revoke_wallet|request_wallet|pay_link|link)$/i.test(text)) {
@@ -78,19 +81,22 @@ export function isCompanyQuestion(
   if (/^(?:booking|visa|passport|handoff|note)\s+RDH-[A-Z0-9]{4,20}(?:\s|$)/i.test(text)) {
     return false;
   }
-  // Never hijack structured chat callback action IDs (Paystack / Wallet / Agent / Booking Hub)
-  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent|agent_pay_paystack|agent_pay_wallet|bk_open|bk_visa|bk_visa_set|bk_pass|bk_pass_set|bk_handoff|bk_ho_set|bk_note):[A-Za-z0-9_:-]+$/i.test(text)) {
+  // Never hijack structured chat callback action IDs (Paystack / Wallet / Agent / Booking Hub / Special Requests)
+  if (/^(?:pay_paystack|req_wallet|wa_app|wa_dec|pay_wal|select_agent|agent_pay_paystack|agent_pay_wallet|bk_open|bk_visa|bk_visa_set|bk_pass|bk_pass_set|bk_handoff|bk_ho_set|bk_note|sr_toggle):[A-Za-z0-9_:-]+$/i.test(text)) {
     return false;
   }
   // Never hijack portal link codes or package deep links
   if (/^(LINK-[A-Z0-9]{4,12}|register\s+pkg_[A-Za-z0-9_-]+)$/i.test(text)) {
     return false;
   }
-  // Never hijack field correction syntax ("name: ...", "phone: ...", "package: ...", "agent: ...", etc.)
-  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?|package|agent)\s*(?:is|:|=)\s*.+$/i.test(text)) {
+  // Never hijack field correction syntax ("name: ...", "phone: ...", "package: ...", "agent: ...", "request: ...", etc.)
+  if (/^(?:actually\s+)?(?:my\s+)?(name|phone|email|passport(?: number)?|package|agent|special(?:\s+requests?)?|requests?)\s*(?:is|:|=)\s*.+$/i.test(text)) {
     return false;
   }
-  if (/^(?:edit|change)\s+(name|phone|email|passport|package|agent)\b/i.test(text)) {
+  if (/^(?:add|edit|change)\s+(name|phone|email|passport|package|agent|special(?:\s+requests?)?|requests?)\b/i.test(text)) {
+    return false;
+  }
+  if (/^special\s+requests?$/i.test(text)) {
     return false;
   }
   // Never hijack a phone number when awaiting contact
@@ -111,13 +117,14 @@ export function isCompanyQuestion(
 }
 
 async function loadCompanyContext(): Promise<LiveCompanyContext> {
-  const [settingsRows, pkgs] = await Promise.all([
+  const [settingsRows, pkgs, specialAddons] = await Promise.all([
     db.query.siteSettingsTable
       .findMany({
         where: inArray(siteSettingsTable.key, ["contact_info", "social_links"]),
       })
       .catch(() => []),
     availablePackages().catch(() => []),
+    getSpecialRequestAddons(db).catch((): SpecialRequestAddonConfig[] => []),
   ]);
 
   const map = Object.fromEntries(settingsRows.map((r) => [r.key, r.value as Record<string, any>]));
@@ -134,13 +141,24 @@ async function loadCompanyContext(): Promise<LiveCompanyContext> {
     facebook: String(social.facebook || "").trim(),
     whatsappChannel: String(social.whatsapp_url || "").trim(),
     packages: pkgs,
+    specialRequestAddons: specialAddons.filter((a) => a.enabled),
   };
+}
+
+function formatSpecialAddonContextLine(addon: SpecialRequestAddonConfig): string {
+  if (addon.id === "two_person_room") {
+    return `- ${addon.name}: Standard room is 4 people/room (included). Upgrading to a 2-person room is ${formatNaira(roomPrices.luxury)} on Luxury packages, ${formatNaira(roomPrices.economy)} on Economy packages, or ${formatNaira(addon.price)} on other packages (per pilgrim; only for packages with accommodation).`;
+  }
+  return `- ${addon.name}: +${formatNaira(addon.price)} per pilgrim${addon.description ? ` — ${addon.description}` : ""}`;
 }
 
 function buildContextPrompt(ctx: LiveCompanyContext): string {
   const pkgLines = ctx.packages.length
     ? ctx.packages.map((p) => `- ${p.name}${p.type ? ` (${p.type.toUpperCase()})` : ""}: ${formatNaira(p.price)}`).join("\n")
     : "- Packages are currently being updated (contact our office or tap 'Let staff choose package').";
+  const addonLines = ctx.specialRequestAddons.length
+    ? ctx.specialRequestAddons.map(formatSpecialAddonContextLine).join("\n")
+    : "- Pilgrims can add optional notes (wheelchair, dietary, medical needs) during registration.";
 
   return [
     "You are the friendly, knowledgeable customer service agent for Raudah Travels & Tours (FlyRaudah) — a trusted Nigerian Hajj, Umrah, and travel agency.",
@@ -155,6 +173,10 @@ function buildContextPrompt(ctx: LiveCompanyContext): string {
     "",
     "CURRENT ACTIVE PACKAGES:",
     pkgLines,
+    "",
+    "OPTIONAL SPECIAL REQUESTS & UPGRADES:",
+    addonLines,
+    "- Pilgrims can add optional upgrades or special notes (wheelchair, dietary, medical needs) at the Final Check screen or anytime by sending /special.",
     "",
     "REGISTRATION & PAYMENT PROCESS:",
     "- Pilgrims or agents can register directly in this chat by sending a clear photo of the passport data page (or typing /start or /new for a new pilgrim, or /bulk 3 for a group of 2–20 pilgrims).",
@@ -178,6 +200,20 @@ function buildFallbackReply(question: string, ctx: LiveCompanyContext): string {
     ...(ctx.email ? [`✉️ Email: ${ctx.email}`] : []),
     `🌐 Website: ${ctx.website}`,
   ].join("\n");
+
+  // 1a. Special requests / Room upgrades / Speed train
+  if (/\b(2[- ]?person|two[- ]?person|double room|room upgrade|speed train|haramain|wheelchair|dietary|special request|upgrade)\b/i.test(q)) {
+    const addonSummary = ctx.specialRequestAddons.length
+      ? ctx.specialRequestAddons.map(formatSpecialAddonContextLine).join("\n")
+      : "• You can add any optional note (wheelchair access, dietary, medical needs) during registration.";
+    return [
+      "Here are our optional Special Requests & Upgrades at Raudah Travels & Tours (FlyRaudah):",
+      "",
+      addonSummary,
+      "",
+      "You can add any upgrade or note right from the Final Check screen (or send /special anytime while registering).",
+    ].join("\n");
+  }
 
   // 1. Packages / Pricing / Hajj / Umrah
   if (/\b(price|prices|pricing|cost|how much|package|packages|umrah|hajj|schedule|departure)\b/i.test(q)) {

@@ -555,10 +555,10 @@ export type AgentProfileStatus =
   (typeof AgentProfileStatus)[keyof typeof AgentProfileStatus];
 
 export const AgentProfileStatus = {
-  blocked: "blocked",
   pending: "pending",
   active: "active",
   suspended: "suspended",
+  blocked: "blocked",
 } as const;
 
 export interface AgentProfile {
@@ -972,6 +972,7 @@ export interface AiRegistrationReviewFields {
   city?: string;
   address?: string;
   specialRequests?: string;
+  specialRequestAddonIds?: string[];
 }
 
 export interface AiRegistrationApproval {
@@ -991,6 +992,7 @@ export interface AiRegistrationApproval {
   city?: string;
   address?: string;
   specialRequests?: string;
+  specialRequestAddonIds?: string[];
   packageDateId?: string;
   agentId?: string;
   duplicateOverrideReason?: string;

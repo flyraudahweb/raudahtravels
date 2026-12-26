@@ -2919,6 +2919,7 @@ export const UpdateAiRegistrationBody = zod.object({
   city: zod.string().optional(),
   address: zod.string().optional(),
   specialRequests: zod.string().optional(),
+  specialRequestAddonIds: zod.array(zod.string()).optional(),
 });
 
 export const UpdateAiRegistrationResponse = zod.object({
@@ -2969,6 +2970,7 @@ export const ApproveAiRegistrationBody = zod.object({
   city: zod.string().optional(),
   address: zod.string().optional(),
   specialRequests: zod.string().optional(),
+  specialRequestAddonIds: zod.array(zod.string()).optional(),
   packageDateId: zod.string().optional(),
   agentId: zod.string().optional(),
   duplicateOverrideReason: zod.string().optional(),

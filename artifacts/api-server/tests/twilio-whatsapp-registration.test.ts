@@ -1333,9 +1333,9 @@ describe("real PostgreSQL + Express E2E layer", () => {
     });
     await waTurn(staffWa, "", "image", jpg);
 
-    // Confirmation offers both instant_book and confirm (review queue)
+    // Confirmation offers instant_book, confirm (review queue), optional special_req, and /cancel
     const confirmReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
-    expect(confirmReply?.buttons?.map((b: any) => b.id)).toEqual(["instant_book", "confirm", "/cancel"]);
+    expect(confirmReply?.buttons?.map((b: any) => b.id)).toEqual(["instant_book", "confirm", "special_req", "/cancel"]);
 
     // 3. Tap instant_book -> creates booking RDH-... + approved submission immediately AND chains to Pilgrim 2
     await waTurn(staffWa, "instant_book", "button");
@@ -1650,6 +1650,28 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(countAfter).toBe(countBefore);
   });
 
+  it("only shows linked registration history while staff have the passport grant", async () => {
+    const sender = "2348055551212";
+    for (const message of ["/start", "Sadiq Abubakar", "08055551212", "1"]) await waTurn(sender, message);
+    await waTurn(sender, "", "image", jpg);
+    await waTurn(sender, "1");
+    const sub = (await dbModule.pool.query("SELECT * FROM ai_registration_submissions")).rows[0];
+    await dbModule.pool.query(
+      "INSERT INTO bookings(id, package_id, full_name, passport_number, total_price) VALUES ($1,$2,$3,$4,150000)",
+      [randomUUID(), packageIds[0], "Previous traveller", "A90011223"]);
+    const history = async () => {
+      const result = await api(`/admin/ai-registrations/${sub.id}`, "GET", undefined, "clerk-staff");
+      expect(result.status).toBe(200);
+      return (await result.json()).passportHistory;
+    };
+    expect(await history()).toBeNull();
+    const grantId = randomUUID();
+    await dbModule.pool.query("INSERT INTO staff_permissions(id,user_id,permission) VALUES ($1,$2,'passports')", [grantId,staffProfileId]);
+    expect(await history()).toMatchObject({found:true, latestRecord:{fullName:"Previous traveller", passportCopyUrl:null, profilePhotoUrl:null}});
+    await dbModule.pool.query("DELETE FROM staff_permissions WHERE id=$1", [grantId]);
+    expect(await history()).toBeNull();
+  });
+
   it("generates, reuses, regenerates and sends Paystack payment links from Admin AI Registrations to WhatsApp", async () => {
     const sender = "2348055551212";
     await waTurn(sender, "/start");
@@ -1678,6 +1700,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
 
     const realFetch = globalThis.fetch;
     let initSeq = 0;
+    let duringInit: (() => Promise<unknown>) | undefined;
     const paystackCalls: Array<{ url: string; body?: any }> = [];
     vi.stubGlobal("fetch", async (input: any, init?: any) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
@@ -1688,6 +1711,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
         initSeq++;
         const body = JSON.parse(String(init?.body || "{}"));
         paystackCalls.push({ url, body });
+        await duringInit?.();
         return Response.json({
           status: true,
           data: {
@@ -1699,7 +1723,9 @@ describe("real PostgreSQL + Express E2E layer", () => {
       }
       if (url.startsWith("https://api.paystack.co/transaction/verify/")) {
         const ref = decodeURIComponent(url.split("/transaction/verify/")[1]);
-        return Response.json({ status: true, data: { reference: ref, status: "abandoned", domain: "test", currency: "NGN" } });
+        const original = paystackCalls.find(call => call.body.reference === ref)?.body;
+        return Response.json({ status: true, data: { reference: ref, status: "timeout", domain: "test", currency: "NGN",
+          amount: original?.amount, metadata: original?.metadata } });
       }
       return realFetch(input, init);
     });
@@ -1762,6 +1788,32 @@ describe("real PostgreSQL + Express E2E layer", () => {
         api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", { sendToChat: false, regenerate: true })));
       expect(attempts.map(r => r.status)).toEqual([409, 409]);
       expect(paystackCalls).toHaveLength(1);
+
+      const bookingId = approveBody.booking.id;
+      const expire = () => dbModule.pool.query(
+        "UPDATE payments SET checkout_expires_at=now()-interval '1 hour', checkout_initialized_at=now()-interval '2 hours' WHERE booking_id=$1 AND checkout_retired_at IS NULL",
+        [bookingId]);
+      const replace = () => api(`/admin/ai-registrations/${sub.id}/payment-link`, "POST", {sendToChat:false, regenerate:true});
+      await expire();
+      const replacements = await Promise.all([replace(), replace()]);
+      expect(replacements.map(r => r.status).sort()).toEqual([200,409]);
+      expect(paystackCalls).toHaveLength(2);
+      const active = async () => (await dbModule.pool.query(
+        "SELECT checkout_url FROM payments WHERE booking_id=$1 AND checkout_retired_at IS NULL", [bookingId])).rows;
+      expect(await active()).toEqual([{checkout_url:"https://checkout.paystack.com/link-2"}]);
+
+      // Change the booking after initialization begins and before the gateway returns.
+      for (const change of ["amount_paid=50000", "is_archived=true"]) {
+        await expire();
+        duringInit = () => dbModule.pool.query("UPDATE bookings SET " + change + " WHERE id=$1", [bookingId]);
+        const blocked = await replace();
+        expect(blocked.status).toBe(409);
+        expect((await blocked.json()).error).toContain("booking changed");
+        expect(await active()).toEqual([{checkout_url:null}]);
+        await dbModule.pool.query("UPDATE bookings SET amount_paid=0, is_archived=false WHERE id=$1", [bookingId]);
+      }
+      duringInit = undefined;
+      expect(paystackCalls).toHaveLength(4);
 
       // 8. Rejects payment link once booking is fully paid (409)
       await dbModule.pool.query("UPDATE bookings SET amount_paid = total_price, status = 'confirmed' WHERE id = $1", [
@@ -2493,6 +2545,23 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(pdf.status).toBe(200);
       expect(pdf.headers.get("content-type")).toContain("application/pdf");
       expect(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString()).toBe("%PDF-");
+      expect(pdf.headers.get("cache-control")).toContain("no-store");
+      const signature = media.searchParams.get("sig")!;
+      media.searchParams.set("sig", (signature[0] === "a" ? "b" : "a") + signature.slice(1));
+      expect((await fetch(media.href)).status).toBe(404);
+      media.searchParams.set("sig", signature);
+      const clock = vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() - 3600000);
+      let expired: string;
+      try { expired = receiptMediaUrl(receiptId); } finally { clock.mockRestore(); }
+      expect((await fetch(expired)).status).toBe(404);
+      await dbModule.pool.query("UPDATE payments SET is_archived=true WHERE id=$1", [receiptId]);
+      expect((await fetch(media.href)).status).toBe(404);
+      await dbModule.pool.query("UPDATE payments SET is_archived=false, status='refunded' WHERE id=$1", [receiptId]);
+      expect((await fetch(media.href)).status).toBe(404);
+      await dbModule.pool.query("UPDATE payments SET status='verified' WHERE id=$1", [receiptId]);
+      await dbModule.pool.query("UPDATE bookings SET is_archived=true WHERE id=$1", [approvePaystackBody.booking.id]);
+      expect((await fetch(media.href)).status).toBe(404);
+      await dbModule.pool.query("UPDATE bookings SET is_archived=false WHERE id=$1", [approvePaystackBody.booking.id]);
       media.searchParams.set("id", "wrong");
       expect((await fetch(media.href)).status).toBe(404);
       expect(queuedPaystackReceiptText).toContain("Confirmed & Paid in Full");
@@ -2528,6 +2597,23 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(updates()).toContain("Ticket · file ready");
       expect(updates()).toContain("Approved · awaiting file");
       expect(updates()).not.toContain("private-ticket");
+
+      const replaceTicket = async () => {
+        const latest = await (await api("/admin/visa?bookingId=" + settledBooking.id)).json();
+        const result = await api("/admin/visa/" + visa.id, "PUT", {
+          updatedAt: latest.visas[0].updatedAt, ticketDocumentUrl: "/api/files/documents/ticket-corrected.pdf",
+        });
+        expect(result.status, await result.text()).toBe(200);
+        await drainQueue();
+      };
+      mocks.twilioSend.mockClear();
+      mocks.list.mockResolvedValueOnce({ Metadata: {owner: adminProfileId}, ContentType: "application/pdf", ContentLength: 42 });
+      await replaceTicket();
+      expect(updates()).toContain("Ticket · file ready");
+      expect(updates()).not.toContain("ticket-corrected");
+      mocks.twilioSend.mockClear();
+      await replaceTicket();
+      expect(updates()).not.toContain("Ticket · file ready");
 
       // 3. PUT /api/payments/:id/verify on a bank-transfer payment for an AI-registered booking ALSO enqueues Official Payment Receipt
       await dbModule.pool.query("UPDATE site_settings SET value = 'false'::jsonb WHERE key = 'paystack_enabled'");
@@ -3979,5 +4065,359 @@ describe("real PostgreSQL + Express E2E layer", () => {
       actorId: regStaffId,
       note: "VIP wheelchair needed",
     });
+  });
+
+  it("keeps the 4-step WhatsApp flow intact while supporting optional Special Requests, Join total-lead greetings, Telegram toggles, and visa_only pruning", async () => {
+    // 1. WhatsApp Sandbox "Join total-lead" greeting shows Welcome Menu instead of saving as pilgrim name
+    const waUser = "2348091112233";
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "Join total-lead");
+    const joinReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(joinReply?.text || "")).toContain("Welcome to FlyRaudah Pilgrim Registration");
+    const [sessAfterJoin] = (
+      await dbModule.pool.query(
+        "SELECT current_step, collected_data FROM ai_registration_sessions WHERE channel = 'whatsapp' AND channel_user_id = $1",
+        [waUser],
+      )
+    ).rows;
+    expect(sessAfterJoin.current_step).toBe("awaiting_name");
+    expect(sessAfterJoin.collected_data.fullName).toBeUndefined();
+
+    // 2. Standard 4-step WhatsApp flow reaches Final Check with 3 Meta-safe buttons (confirm, special_req, /cancel)
+    await waTurn(waUser, "Aisha Danladi");
+    await waTurn(waUser, "08031112233");
+    await waTurn(waUser, "1"); // Umrah Tier 1 (price 150,000; other tier room upgrade = 500,000; speed train = 200,000)
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "", "image");
+    const finalCheckReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(finalCheckReply?.text || "")).toContain("Final Check");
+    expect(String(finalCheckReply?.text || "")).toContain("Standard 4-Person Room (Included)");
+    expect(finalCheckReply?.buttons?.map((b: any) => b.id)).toEqual(["confirm", "special_req", "/cancel"]);
+
+    // 3. Pilgrim taps "2" (special_req) -> opens optional Special Request & Upgrades panel
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "2");
+    const srPanel = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(srPanel?.text || "")).toContain("Optional Special Requests & Upgrades");
+    expect(String(srPanel?.text || "")).toContain("2-Person Room Upgrade");
+    expect(String(srPanel?.text || "")).toContain("Speed Train");
+
+    // Toggle both 1,2 in a single WhatsApp message, then add free-text note, then reply 0 (Done)
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1,2");
+    const afterToggle = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(afterToggle?.text || "")).toContain("☑️ 2-Person Room Upgrade");
+    expect(String(afterToggle?.text || "")).toContain("☑️ Speed Train");
+    expect(String(afterToggle?.text || "")).toContain("₦700,000");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "Wheelchair needed at airport");
+    const afterNote = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(afterNote?.text || "")).toContain("Special note saved");
+    expect(String(afterNote?.text || "")).toContain("Wheelchair needed at airport");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "0");
+    const updatedSummary = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(updatedSummary?.text || "")).toContain("2-Person Room Upgrade (+₦500,000)");
+    expect(String(updatedSummary?.text || "")).toContain("Speed Train (+₦200,000)");
+    expect(String(updatedSummary?.text || "")).toContain("Wheelchair needed at airport");
+    expect(String(updatedSummary?.text || "")).toContain("Total Amount Due: ₦850,000");
+
+    // Confirm submission (1 -> confirm)
+    await waTurn(waUser, "1");
+    const [sub] = (
+      await dbModule.pool.query(
+        "SELECT id, snapshot, status FROM ai_registration_submissions ORDER BY created_at DESC LIMIT 1",
+      )
+    ).rows;
+    expect(sub.status).toBe("pending_review");
+    expect(sub.snapshot.specialRequestAddonIds).toEqual(["two_person_room", "speed_train"]);
+    expect(sub.snapshot.specialRequests).toBe("Wheelchair needed at airport");
+    expect(sub.snapshot.awaitingSpecialRequest).toBeUndefined();
+
+    // Admin approves submission -> booking gets roomPreference = Double, addons snapshot, totalPrice = 850000
+    const approveRes = await api(`/admin/ai-registrations/${sub.id}/approve`, "POST", {}, "clerk-admin");
+    expect(approveRes.status).toBe(200);
+    const approveBody = await approveRes.json();
+    const bookingId = approveBody.booking.id;
+    const [bk] = (
+      await dbModule.pool.query(
+        "SELECT room_preference, special_requests, special_request_addons, special_request_total, total_price FROM bookings WHERE id = $1",
+        [bookingId],
+      )
+    ).rows;
+    expect(bk.room_preference).toBe("Double");
+    expect(bk.special_requests).toBe("Wheelchair needed at airport");
+    expect(Number(bk.special_request_total)).toBe(700000);
+    expect(Number(bk.total_price)).toBe(850000);
+    expect(bk.special_request_addons.map((a: any) => a.id)).toEqual(["two_person_room", "speed_train"]);
+
+    // Admin detail endpoint exposes special requests & roomPreference on booking summary
+    const detailRes = await api(`/admin/ai-registrations/${sub.id}`, "GET", undefined, "clerk-admin");
+    expect(detailRes.status).toBe(200);
+    const detailBody = await detailRes.json();
+    expect(detailBody.booking).toMatchObject({
+      roomPreference: "Double",
+      specialRequests: "Wheelchair needed at airport",
+      specialRequestTotal: 700000,
+    });
+
+    // 4. Inline shortcut ("request: Diabetic meal") + Staff instant_book + Booking Hub visibility
+    const staffWa = "2348094445566";
+    await dbModule.pool.query(
+      `INSERT INTO ai_channel_links(id, channel, channel_user_id, profile_id, role, display_label)
+       VALUES ($1, 'whatsapp', $2, $3, 'staff', 'Admin Staff')`,
+      [randomUUID(), staffWa, adminProfileId],
+    );
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Suleiman",
+        lastName: "Garba",
+        documentNumber: "B77766554",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1986-04-12",
+        sex: "M",
+        dateOfIssue: "2024-01-01",
+        dateOfExpiry: "2031-01-01",
+      },
+    });
+    await waTurn(staffWa, "", "image", jpgAlt);
+    await waTurn(staffWa, "08034445566");
+    await waTurn(staffWa, "1");
+    await waTurn(staffWa, "request: Diabetic meal");
+    await waTurn(staffWa, "/special");
+    await waTurn(staffWa, "2"); // Speed Train (+200,000)
+    await waTurn(staffWa, "0"); // Done
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, "instant_book", "button");
+    const staffBookText = mocks.twilioSend.mock.calls.map(([, r]) => String(r?.text || "")).join("\n");
+    expect(staffBookText).toContain("Booking Created Immediately");
+    expect(staffBookText).toContain("Speed Train (+₦200,000)");
+    expect(staffBookText).toContain("Diabetic meal");
+    expect(staffBookText).toContain("₦350,000");
+
+    const [staffBk] = (
+      await dbModule.pool.query(
+        "SELECT id, reference, room_preference, special_requests, special_request_total, total_price FROM bookings WHERE passport_number = 'B77766554'",
+      )
+    ).rows;
+    expect(staffBk.room_preference).toBe("Quad");
+    expect(staffBk.special_requests).toBe("Diabetic meal");
+    expect(Number(staffBk.special_request_total)).toBe(200000);
+    expect(Number(staffBk.total_price)).toBe(350000);
+
+    // Booking Hub displays Special Upgrades & Special Request
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, `/booking ${staffBk.reference}`);
+    const hubText = mocks.twilioSend.mock.calls.map(([, r]) => String(r?.text || "")).join("\n");
+    expect(hubText).toContain("Speed Train");
+    expect(hubText).toContain("Diabetic meal");
+
+    // 5. Telegram inline toggle (sr_toggle) + visa_only package automatically prunes two_person_room
+    const visaPkgId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO packages(id, name, type, description, price, duration_days, departure_date, return_date, capacity, max_capacity, status, is_active)
+       VALUES ($1, 'Visa Only Express', 'visa_only', 'Visa only', 120000, 1, '2027-03-01', '2027-03-02', 20, 20, 'active', true)`,
+      [visaPkgId],
+    );
+    const tgChat = "998877661";
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Zainab",
+        lastName: "Umar",
+        documentNumber: "C55443322",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1993-08-20",
+        sex: "F",
+        dateOfIssue: "2024-01-01",
+        dateOfExpiry: "2031-01-01",
+      },
+    });
+    await tgTurn(tgChat, "", "image");
+    await tgTurn(tgChat, "08037778899");
+    await tgTurn(tgChat, packageIds[0]);
+    await tgTurn(tgChat, "special_req", "button");
+    await tgTurn(tgChat, "sr_toggle:two_person_room", "button");
+    await tgTurn(tgChat, "sr_toggle:speed_train", "button");
+    await tgTurn(tgChat, "sr_done", "button");
+    // Switch package to visa_only -> two_person_room must be pruned automatically while speed_train stays
+    mocks.telegramSend.mockClear();
+    await tgTurn(tgChat, `package: ${visaPkgId}`);
+    const tgAfterSwitch = mocks.telegramSend.mock.calls.at(-1)?.[1];
+    expect(String(tgAfterSwitch?.text || "")).toContain("Visa Only Express");
+    expect(String(tgAfterSwitch?.text || "")).not.toContain("2-Person Room Upgrade");
+    expect(String(tgAfterSwitch?.text || "")).toContain("Speed Train (+₦200,000)");
+    expect(String(tgAfterSwitch?.text || "")).toContain("Total Amount Due: ₦320,000");
+  });
+
+  it("verifies WhatsApp Staff-for-Agent Special Requests + Wallet Approval + Receipts, custom start message greeting, picker exit keywords, and /for_agent switch", async () => {
+    // 1. Custom Admin Settings whatsappStartMessage triggers Welcome Menu instead of saving as pilgrim name
+    const setStartRes = await api("/admin/registration-settings", "PUT", {
+      whatsappStartMessage: "Hello FlyRaudah, register me",
+    });
+    expect(setStartRes.status).toBe(200);
+    const customUserWa = "2348096667788";
+    mocks.twilioSend.mockClear();
+    await waTurn(customUserWa, "Hello FlyRaudah, register me");
+    const customGreetReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(customGreetReply?.text || "")).toContain("Welcome to FlyRaudah Pilgrim Registration");
+    const [sessGreet] = (
+      await dbModule.pool.query(
+        "SELECT current_step, collected_data FROM ai_registration_sessions WHERE channel = 'whatsapp' AND channel_user_id = $1",
+        [customUserWa],
+      )
+    ).rows;
+    expect(sessGreet.current_step).toBe("awaiting_name");
+    expect(sessGreet.collected_data.fullName).toBeUndefined();
+    await api("/admin/registration-settings", "PUT", { whatsappStartMessage: "" });
+
+    // 2. Replying "ok" inside Special Request picker exits cleanly back to Final Check (never saved as a note)
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Kabir",
+        lastName: "Lawal",
+        documentNumber: "D11223344",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1988-09-10",
+        sex: "M",
+        dateOfIssue: "2024-01-01",
+        dateOfExpiry: "2031-01-01",
+      },
+    });
+    await waTurn(customUserWa, "", "image");
+    await waTurn(customUserWa, "08036667788");
+    await waTurn(customUserWa, "1");
+    await waTurn(customUserWa, "2"); // open Special Request picker
+    await waTurn(customUserWa, "2"); // toggle Speed Train
+    mocks.twilioSend.mockClear();
+    await waTurn(customUserWa, "ok"); // natural exit keyword
+    const afterOkReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(afterOkReply?.text || "")).toContain("Final Check");
+    expect(String(afterOkReply?.text || "")).toContain("Speed Train (+₦200,000)");
+    expect(String(afterOkReply?.text || "")).not.toContain("Special Request: ok");
+
+    // 3. Staff-for-Agent E2E: switch /for_agent from inside /special, add upgrades + note,
+    //    verify agency net pricing + upgrades (135,000 + 700,000 = 835,000), Wallet Approval prompt,
+    //    Agent approval, Staff wallet charge, and Official Payment Receipts with Special Upgrades!
+    const staffWa = "2348095551122";
+    const agentWa = "2348095553344";
+    await dbModule.pool.query(
+      `INSERT INTO ai_channel_links(id, channel, channel_user_id, profile_id, role, display_label)
+       VALUES ($1, 'whatsapp', $2, $3, 'staff', 'Admin Staff'),
+              ($4, 'whatsapp', $5, $6, 'agent', 'Agent User')`,
+      [randomUUID(), staffWa, adminProfileId, randomUUID(), agentWa, agentProfileId],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO agent_wallets(id, agent_id, balance, updated_at)
+       VALUES ($1, $2, '1500000.00', now())
+       ON CONFLICT (agent_id) DO UPDATE SET balance = '1500000.00', updated_at = now()`,
+      [randomUUID(), agentId],
+    );
+
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Hauwa",
+        lastName: "Sani",
+        documentNumber: "E88776655",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1985-03-14",
+        sex: "F",
+        dateOfIssue: "2024-01-01",
+        dateOfExpiry: "2031-01-01",
+      },
+    });
+    await waTurn(staffWa, "", "image", jpgAlt);
+    await waTurn(staffWa, "08035551122");
+    await waTurn(staffWa, "1"); // Umrah Tier 1 (150,000 base; agent 10% commission -> 135,000 net)
+    await waTurn(staffWa, "/special");
+    await waTurn(staffWa, "1,2"); // 2-Person Room (+500,000) + Speed Train (+200,000)
+    await waTurn(staffWa, "Elderly pilgrim wheelchair");
+
+    // Staff runs /for_agent while STILL inside /special -> must cleanly clear awaitingSpecialRequest and attach agent!
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, "/for_agent AGT-777");
+    const agentAttachedReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(agentAttachedReply?.text || "")).toContain("Agency Selected");
+    expect(String(agentAttachedReply?.text || "")).toContain("Final Check");
+    expect(String(agentAttachedReply?.text || "")).toContain("2-Person Room Upgrade (+₦500,000)");
+    expect(String(agentAttachedReply?.text || "")).toContain("Speed Train (+₦200,000)");
+    expect(String(agentAttachedReply?.text || "")).toContain("Elderly pilgrim wheelchair");
+    // 142,500 (agency net after 5% commission on 150,000) + 500,000 (room) + 200,000 (train) = 842,500
+    expect(String(agentAttachedReply?.text || "")).toContain("Total Amount Due: ₦842,500");
+
+    // Staff taps 1 (instant_book) -> creates Agency Booking with totalPrice = 842,500
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, "1");
+    const staffBookedReply = mocks.twilioSend.mock.calls.at(-1)?.[1];
+    expect(String(staffBookedReply?.text || "")).toContain("Agency Booking Created");
+    expect(String(staffBookedReply?.text || "")).toContain("₦842,500");
+    expect(String(staffBookedReply?.text || "")).toContain("2-Person Room Upgrade (+₦500,000)");
+    expect(String(staffBookedReply?.text || "")).toContain("Elderly pilgrim wheelchair");
+
+    const [agBk] = (
+      await dbModule.pool.query(
+        "SELECT id, reference, room_preference, special_requests, special_request_total, total_price, agent_id FROM bookings WHERE passport_number = 'E88776655'",
+      )
+    ).rows;
+    expect(agBk.agent_id).toBe(agentId);
+    expect(agBk.room_preference).toBe("Double");
+    expect(agBk.special_requests).toBe("Elderly pilgrim wheelchair");
+    expect(Number(agBk.special_request_total)).toBe(700000);
+    expect(Number(agBk.total_price)).toBe(842500);
+
+    // Staff taps 2 (req_wallet) -> Agent receives Wallet Approval Request displaying Special Upgrades & ₦842,500
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, "2");
+    const agentWalletReqText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === agentWa)
+      .map(([, r]) => String(r?.text || ""))
+      .join("\n");
+    expect(agentWalletReqText).toContain("Wallet Approval Request");
+    expect(agentWalletReqText).toContain("2-Person Room Upgrade (+₦500,000)");
+    expect(agentWalletReqText).toContain("Speed Train (+₦200,000)");
+    expect(agentWalletReqText).toContain("Elderly pilgrim wheelchair");
+    expect(agentWalletReqText).toContain("₦842,500");
+
+    // Agent approves via /approve_wallet <REF> -> Staff charges via /pay_wallet <REF>
+    await waTurn(agentWa, `/approve_wallet ${agBk.reference}`);
+    mocks.twilioSend.mockClear();
+    await waTurn(staffWa, `/pay_wallet ${agBk.reference}`);
+
+    // Both Agent & Staff receive Official Payment Receipt showing Special Upgrades & ₦842,500
+    const agentReceiptText = mocks.twilioSend.mock.calls
+      .filter(([to]) => to === agentWa)
+      .map(([, r]) => String(r?.text || ""))
+      .join("\n");
+    expect(agentReceiptText).toContain("Official Payment Receipt");
+    expect(agentReceiptText).toContain("2-Person Room Upgrade (+₦500,000)");
+    expect(agentReceiptText).toContain("Speed Train (+₦200,000)");
+    expect(agentReceiptText).toContain("₦842,500");
+
+    const [paidBk] = (
+      await dbModule.pool.query("SELECT status, amount_paid FROM bookings WHERE id = $1", [agBk.id])
+    ).rows;
+    expect(paidBk.status).toBe("confirmed");
+    expect(Number(paidBk.amount_paid)).toBe(842500);
   });
 });

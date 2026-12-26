@@ -17,6 +17,8 @@ import {
 import { eq, and, desc, ilike, sql, or, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
+import { parseBookingSpecialRequestSnapshots } from "../services/specialRequests";
+import { hasStaffGrant } from "../lib/bookingAccess";
 import { detectDuplicate, lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { extractPassport } from "../services/passport/PassportExtractionService";
 import { getFromR2 } from "../lib/r2";
@@ -156,6 +158,10 @@ router.get(
               passportStatusNotes: bookingsTable.passportStatusNotes,
               passportStatusUpdatedAt: bookingsTable.passportStatusUpdatedAt,
               visaNumber: bookingsTable.visaNumber,
+              roomPreference: bookingsTable.roomPreference,
+              specialRequests: bookingsTable.specialRequests,
+              specialRequestAddons: bookingsTable.specialRequestAddons,
+              specialRequestTotal: bookingsTable.specialRequestTotal,
               customData: bookingsTable.customData,
               isArchived: bookingsTable.isArchived,
             })
@@ -1506,6 +1512,10 @@ router.get(
             passportStatusNotes: true,
             passportStatusUpdatedAt: true,
             visaNumber: true,
+            roomPreference: true,
+            specialRequests: true,
+            specialRequestAddons: true,
+            specialRequestTotal: true,
             customData: true,
             isArchived: true,
           },
@@ -1556,7 +1566,7 @@ router.get(
       (typeof rev.passportNumber === "string" && rev.passportNumber.trim()) ||
       (typeof snap.passportNumber === "string" && snap.passportNumber.trim()) ||
       null;
-    const passportHistory = lookupPassport
+    const passportHistory = lookupPassport && await hasStaffGrant(staffProfile, "passports")
       ? await lookupPassportRegistrationHistory(lookupPassport).catch(() => null)
       : null;
 
@@ -2315,6 +2325,10 @@ function summarizeBooking(
     passportStatusNotes?: string | null;
     passportStatusUpdatedAt?: Date | string | null;
     visaNumber?: string | null;
+    roomPreference?: string | null;
+    specialRequests?: string | null;
+    specialRequestAddons?: unknown;
+    specialRequestTotal?: string | number | null;
     customData?: unknown;
     isArchived?: boolean;
   },
@@ -2355,6 +2369,10 @@ function summarizeBooking(
     visaStatus: visa?.status ?? null,
     visaNumber: visa?.visaNumber ?? b.visaNumber ?? null,
     visaNotes: visa?.notes ?? null,
+    roomPreference: b.roomPreference ?? null,
+    specialRequests: b.specialRequests ?? null,
+    specialRequestAddons: parseBookingSpecialRequestSnapshots(b.specialRequestAddons),
+    specialRequestTotal: Number(b.specialRequestTotal ?? 0),
     activeDepartment,
     departmentLogs,
   };

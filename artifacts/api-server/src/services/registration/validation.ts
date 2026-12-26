@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { specialRequestAddonIdsSchema } from "../specialRequests";
 
 const text = z.string().trim().max(200);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((v) => {
@@ -18,6 +19,7 @@ export const reviewFieldsSchema = z.object({
   agentId: z.string().trim().max(100).optional(),
   country: text.optional(), city: text.optional(), address: z.string().trim().max(1000).optional(),
   specialRequests: z.string().trim().max(2000).optional(),
+  specialRequestAddonIds: specialRequestAddonIdsSchema,
   profilePhotoUrl: z.union([z.string().trim().regex(/^\/api\/files\/photos\/[\w.-]+$/).max(300), z.literal("")]).optional(),
 }).strict();
 export const approveSchema = reviewFieldsSchema.extend({
