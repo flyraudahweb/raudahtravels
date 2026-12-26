@@ -262,6 +262,7 @@ export async function lookupPassportRegistrationHistory(
 
   const rows = await db
     .select({
+      total: sql<number>`(count(*) over())::int`,
       bookingId: bookingsTable.id,
       reference: bookingsTable.reference,
       fullName: bookingsTable.fullName,
@@ -284,8 +285,6 @@ export async function lookupPassportRegistrationHistory(
       passportIssueDate: bookingsTable.passportIssueDate,
       passportExpiry: bookingsTable.passportExpiry,
       passportIssuingAuthority: bookingsTable.passportIssuingAuthority,
-      passportCopyUrl: bookingsTable.passportCopyUrl,
-      profilePhotoUrl: bookingsTable.profilePhotoUrl,
       status: bookingsTable.status,
       createdAt: bookingsTable.createdAt,
       packageName: packagesTable.name,
@@ -295,14 +294,15 @@ export async function lookupPassportRegistrationHistory(
     .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
     .where(
       and(
+        eq(bookingsTable.isArchived, false),
         ne(bookingsTable.status, "cancelled"),
         sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalized}`,
       ),
     )
     .orderBy(desc(bookingsTable.createdAt))
-    .limit(50);
+    .limit(8);
 
-  const previousCount = rows.length;
+  const previousCount = rows[0]?.total ?? 0;
   const nextRegistrationNumber = previousCount + 1;
   const ordinalLabel = `${formatOrdinal(nextRegistrationNumber)} Registration`;
 
@@ -329,8 +329,8 @@ export async function lookupPassportRegistrationHistory(
     passportIssueDate: r.passportIssueDate ?? null,
     passportExpiry: r.passportExpiry ?? null,
     passportIssuingAuthority: r.passportIssuingAuthority ?? null,
-    passportCopyUrl: r.passportCopyUrl ?? null,
-    profilePhotoUrl: r.profilePhotoUrl ?? null,
+    passportCopyUrl: null,
+    profilePhotoUrl: null,
     packageName: r.packageName ?? null,
     packageType: r.packageType ?? null,
     status: r.status,

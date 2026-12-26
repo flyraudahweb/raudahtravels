@@ -34,11 +34,9 @@ import { createHash } from "crypto";
 import { randomUUID } from "crypto";
 import multer from "multer";
 import path from "path";
-import { mkdirSync } from "fs";
-import { writeFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import { getFromR2 } from "../lib/r2";
+import { getFromR2, isR2Configured, uploadToR2 } from "../lib/r2";
 import { canAttachTravelDocument, ownsPrivateDocument, documentType, privateDocumentKey, safeDocumentContentType, storedDocumentData } from "../lib/privateDocuments";
 import { landingHeroSchema } from "../services/landingHero";
 import { packagePaystackMode, packageSalesModeAllowed, retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
@@ -55,8 +53,6 @@ import {
   validateSpecialRequestAddonsInput,
 } from "../services/specialRequests";
 import { packageIncludesRoom, roomPreference as selectedRoom, roomUpgradePrice } from "../services/roomUpgradePricing";
-
-["uploads/visa", "uploads/tickets"].forEach(d => { try { mkdirSync(d, { recursive: true }); } catch {} });
 
 const _upload = multer({
   storage: multer.memoryStorage(),
@@ -2449,11 +2445,15 @@ router.post("/admin/upload", _upload.fields([{ name: "visa", maxCount: 1 }, { na
   if (!uploads.length || uploads.some(({ type }) => !type))
     return res.status(400).json({ error: "Upload a valid PDF or image." });
   const urls: Record<string, string> = {};
-  for (const { field, file, type } of uploads) {
-    const folder = field === "ticket" ? "tickets" : "visa";
-    const filename = randomUUID() + "." + type!.extension;
-    await writeFile(path.join("uploads", folder, filename), file.buffer, { flag: "wx" });
-    urls[field + "Url"] = `/api/uploads/${folder}/${filename}`;
+  try {
+    if (!await isR2Configured()) return res.status(503).json({ error: "Document storage is unavailable. Retry before saving." });
+    for (const { field, file, type } of uploads) {
+      const key = `documents/${field}-${randomUUID()}.${type!.extension}`;
+      await uploadToR2(key, file.buffer, type!.contentType, { owner: (req as any).adminProfile.id });
+      urls[field + "Url"] = "/api/files/" + key;
+    }
+  } catch {
+    return res.status(503).json({ error: "Could not store travel documents. Please retry." });
   }
   return res.json(urls);
 });
@@ -2462,7 +2462,8 @@ router.post("/admin/upload", _upload.fields([{ name: "visa", maxCount: 1 }, { na
 
 router.get("/admin/visa-stats", async (_req, res) => {
   const rows = await db.select({ status: visaApplicationsTable.status, count: sql<number>`count(*)::int` })
-    .from(visaApplicationsTable).groupBy(visaApplicationsTable.status);
+    .from(visaApplicationsTable).innerJoin(bookingsTable, eq(visaApplicationsTable.bookingId, bookingsTable.id))
+    .where(eq(bookingsTable.isArchived, false)).groupBy(visaApplicationsTable.status);
   const out: Record<string, number> = { awaiting_payment: 0, pending: 0, submitted: 0, approved: 0, rejected: 0 };
   rows.forEach(r => { out[r.status] = r.count; });
   return res.json(out);
@@ -2523,12 +2524,15 @@ import { canChangeVisa, paidForVisa, visaApprovalSources } from "../services/vis
 router.post("/admin/visa", async (req, res) => {
   const { bookingId, pilgrimName, passportNumber, providerId, notes } = req.body;
   if (typeof bookingId !== "string") return res.status(400).json({ error: "Booking required." });
+  if (providerId && typeof providerId !== "string") return res.status(400).json({ error: "Invalid provider." });
   const visa = await db.transaction(async tx => {
     const [booking] = await tx.select().from(bookingsTable).where(eq(bookingsTable.id, bookingId)).for("update");
     if (!booking || booking.isArchived || !["pending", "confirmed"].includes(booking.status)) return;
     if (await tx.query.visaApplicationsTable.findFirst({ where: eq(visaApplicationsTable.bookingId, bookingId) })) return;
+    if (providerId && !(await tx.select({ id: visaProvidersTable.id }).from(visaProvidersTable)
+      .where(and(eq(visaProvidersTable.id, providerId), eq(visaProvidersTable.status, "active"))).for("share")).length) return;
     const [created] = await tx.insert(visaApplicationsTable).values({
-      id: randomUUID(), bookingId, pilgrimName, passportNumber, providerId, notes,
+      id: randomUUID(), bookingId, pilgrimName: booking.fullName || pilgrimName, passportNumber: booking.passportNumber || passportNumber, providerId: providerId || null, notes,
       status: paidForVisa(booking) ? "pending" : "awaiting_payment",
     }).returning();
     return created;
@@ -2579,7 +2583,7 @@ router.put("/admin/visa/:id", async (req, res) => {
     return res.status(400).json({ error: "Refresh the application before saving." });
   const previous = await db.query.visaApplicationsTable.findFirst({
     where: eq(visaApplicationsTable.id, req.params.id),
-    columns: { bookingId: true, visaDocumentUrl: true, ticketDocumentUrl: true, status: true },
+    columns: { bookingId: true, providerId: true, visaDocumentUrl: true, ticketDocumentUrl: true, status: true },
   });
   if (!previous) return res.status(404).json({ error: "Not found" });
   const actor = (req as any).adminProfile;
@@ -2590,6 +2594,10 @@ router.put("/admin/visa/:id", async (req, res) => {
   // Helper: turn empty strings into null for nullable DB columns
   const nullable = (v: string | undefined) => (v === "" || v == null) ? null : v;
   const u: any = { updatedAt: new Date() };
+  const { providerId } = req.body;
+  if (providerId !== undefined && providerId !== null && typeof providerId !== "string")
+    return res.status(400).json({ error: "Invalid visa provider." });
+  if (providerId !== undefined) u.providerId = nullable(providerId);
   if (status            !== undefined) u.status = status;
   if (visaNumber        !== undefined) u.visaNumber        = nullable(visaNumber);
   if (visaExpiry        !== undefined) u.visaExpiry        = nullable(visaExpiry);
@@ -2606,23 +2614,33 @@ router.put("/admin/visa/:id", async (req, res) => {
   const visa = await db.transaction(async tx => {
     const [booking] = await tx.select().from(bookingsTable).where(eq(bookingsTable.id, previous.bookingId)).for("update");
     if (!booking || !canChangeVisa(booking, previous.status, status ?? previous.status)) return null;
+    if (u.providerId && u.providerId !== previous.providerId &&
+      !(await tx.select({id: visaProvidersTable.id}).from(visaProvidersTable)
+        .where(and(eq(visaProvidersTable.id, u.providerId), eq(visaProvidersTable.status, "active"))).for("share")).length)
+      return "provider-unavailable" as const;
     u.updatedAt = sql`greatest(clock_timestamp() at time zone 'UTC', ${visaApplicationsTable.updatedAt} + interval '1 millisecond')`;
     const [saved] = await tx.update(visaApplicationsTable).set(u)
       .where(and(eq(visaApplicationsTable.id, req.params.id), eq(visaApplicationsTable.status, previous.status),
         sql`date_trunc('milliseconds', ${visaApplicationsTable.updatedAt}) = ${new Date(version).toISOString().slice(0, -1)}::timestamp`
       )).returning();
+    // A removed visa-desk ticket must not reappear via the booking fallback.
+    if (saved && (saved.ticketDocumentUrl || null) !== (previous.ticketDocumentUrl || null)) {
+      await tx.update(bookingsTable).set({ ticketDocumentUrl: saved.ticketDocumentUrl, updatedAt: new Date() })
+        .where(eq(bookingsTable.id, booking.id));
+    }
     if (saved) await tx.insert(userActivityTable).values({
       id: randomUUID(), userId: actor.id, bookingId: booking.id,
       eventType: saved.status === previous.status ? "visa_updated" : "visa_status_changed",
-      metadata: { actorName: actor.fullName, actorRole: actor.role, newStatus: saved.status, visaId: saved.id },
+      metadata: { actorName: actor.fullName, actorRole: actor.role, newStatus: saved.status, visaId: saved.id, previousProviderId: previous.providerId, providerId: saved.providerId },
     });
     if (saved && booking.aiSessionId && (saved.status !== previous.status ||
-      Boolean(saved.visaDocumentUrl) !== Boolean(previous.visaDocumentUrl) ||
-      Boolean(saved.ticketDocumentUrl) !== Boolean(previous.ticketDocumentUrl))) {
+      (saved.visaDocumentUrl || null) !== (previous.visaDocumentUrl || null) ||
+      (saved.ticketDocumentUrl || null) !== (previous.ticketDocumentUrl || null))) {
       await notifyJourney(tx, booking.id);
     }
     return saved;
   });
+  if (visa === "provider-unavailable") return res.status(409).json({ error: "Choose an active visa provider and retry." });
   if (visa === null) return res.status(409).json({ error: "Check payment, booking eligibility and the current visa status before changing this application." });
   if (!visa) return res.status(409).json({ error: "Another staff member changed this application. Reopen it to review their changes before saving." });
 
@@ -2672,7 +2690,15 @@ router.put("/admin/visa-providers/:id", async (req, res) => {
 });
 
 router.delete("/admin/visa-providers/:id", async (req, res) => {
-  await db.delete(visaProvidersTable).where(eq(visaProvidersTable.id, req.params.id));
+  const deleted = await db.transaction(async tx => {
+    await tx.select({id: visaProvidersTable.id}).from(visaProvidersTable).where(eq(visaProvidersTable.id, req.params.id)).for("update");
+    const [assigned] = await tx.select({id: visaApplicationsTable.id}).from(visaApplicationsTable)
+      .where(eq(visaApplicationsTable.providerId, req.params.id)).limit(1);
+    if (assigned) return false;
+    await tx.delete(visaProvidersTable).where(eq(visaProvidersTable.id, req.params.id));
+    return true;
+  });
+  if (!deleted) return res.status(409).json({ error: "Reassign existing applications before deleting this provider." });
   return res.json({ success: true });
 });
 
@@ -2753,18 +2779,8 @@ router.post("/admin/chat/messages", async (req, res) => {
 // ── Soft Duplicate Passport History Lookup (Non-blocking Sneak Peek) ─────────
 
 router.get("/admin/passports/history", async (req, res) => {
-  const actor = (req as any).adminProfile as typeof profilesTable.$inferSelect;
-  const allowed =
-    actor.role === "admin" ||
-    actor.role === "super_admin" ||
-    (await Promise.all([
-      hasStaffGrant(actor, "register_pilgrim"),
-      hasStaffGrant(actor, "bookings"),
-      hasStaffGrant(actor, "passports"),
-      hasStaffGrant(actor, "ai_registrations"),
-    ])).some(Boolean);
-  if (!allowed) return res.status(403).json({ error: "Permission required to check passport history." });
-
+  // The /admin/passports middleware already requires passport access.
+  res.setHeader("Cache-Control", "private, no-store");
   const passport = typeof req.query.passport === "string" ? req.query.passport.trim() : "";
   if (!passport || passport.length > 40) {
     return res.json({

@@ -8,7 +8,6 @@ interface VisaRecord {
   visaNumber?: string;
   visaExpiry?: string;
   rejectionReason?: string;
-  notes?: string;
   visaDocumentUrl?: string;
   ticketDocumentUrl?: string;
   createdAt: string;
@@ -18,6 +17,13 @@ interface VisaRecord {
 }
 
 const STATUS_META: Record<string, { icon: typeof Clock; color: string; bg: string; label: string; desc: string }> = {
+  awaiting_payment: {
+    icon: Clock,
+    color: "text-amber-800",
+    bg: "bg-amber-50 border-amber-200",
+    label: "Awaiting payment",
+    desc: "Visa processing will begin once your payment is confirmed.",
+  },
   pending: {
     icon: Clock,
     color: "text-orange-600",
@@ -51,6 +57,7 @@ const STATUS_META: Record<string, { icon: typeof Clock; color: string; bg: strin
 export default function DashboardVisa() {
   const { data, isLoading, isError, isPaused, refetch } = useQuery<{ visas: VisaRecord[] }>({
     queryKey: ["my-visa"],
+    refetchInterval: 60_000,
     queryFn: async ({ signal }) => {
       const response = await fetch("/api/my-visa", { credentials: "include", signal });
       if (!response.ok) throw new Error("Could not load visas");
@@ -112,7 +119,9 @@ export default function DashboardVisa() {
 
                 {/* Status explanation */}
                 <div className={`px-5 py-3 ${meta.bg}`}>
-                  <p className="text-sm text-gray-700">{meta.desc}</p>
+                  <p className="text-sm text-gray-700">{visa.status === "approved" && !visa.visaDocumentUrl
+                    ? "Your visa is approved. The document will appear here when it’s ready."
+                    : meta.desc}</p>
                 </div>
 
                 {/* Details */}

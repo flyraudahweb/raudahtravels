@@ -444,8 +444,23 @@ router.put("/bookings/:id", async (req, res) => {
         )).for("update");
       await confirmTravellerRecords(tx, [saved, ...children]);
     }
-    if (saved.aiSessionId && (saved.status !== current.status ||
-        Boolean(saved.ticketDocumentUrl) !== Boolean(current.ticketDocumentUrl))) {
+    let ticketChanged = (saved.ticketDocumentUrl || null) !== (current.ticketDocumentUrl || null);
+    if (ticketDocumentUrl !== undefined) {
+      // Both desks lock the booking first. Advance the visa version so a stale
+      // open edit cannot restore an earlier ticket after a replacement.
+      const [application] = await tx.select({
+        id: visaApplicationsTable.id, ticket: visaApplicationsTable.ticketDocumentUrl,
+      }).from(visaApplicationsTable).where(eq(visaApplicationsTable.bookingId, saved.id))
+        .orderBy(desc(visaApplicationsTable.updatedAt), desc(visaApplicationsTable.createdAt)).limit(1).for("update");
+      if (application && (application.ticket || null) !== (saved.ticketDocumentUrl || null)) {
+        await tx.update(visaApplicationsTable).set({
+          ticketDocumentUrl: saved.ticketDocumentUrl,
+          updatedAt: sql`greatest(clock_timestamp() at time zone 'UTC', ${visaApplicationsTable.updatedAt} + interval '1 millisecond')`,
+        }).where(eq(visaApplicationsTable.id, application.id));
+        ticketChanged = true;
+      }
+    }
+    if (saved.aiSessionId && (saved.status !== current.status || ticketChanged)) {
       await notifyJourney(tx, saved.id);
     }
     return saved;

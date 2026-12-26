@@ -74,7 +74,7 @@ export default function AdminVisaManagement() {
   const [selectedMap, setSelectedMap] = useState<Map<string, VisaApp>>(new Map());
   const [updatingVisa, setUpdatingVisa] = useState<VisaApp | null>(null);
   const [updateForm, setUpdateForm] = useState({
-    status: "", visaNumber: "", visaExpiry: "",
+    providerId: "", status: "", visaNumber: "", visaExpiry: "",
     rejectionReason: "", notes: "", visaDocumentUrl: "", ticketDocumentUrl: "",
   });
   const [visaFile, setVisaFile] = useState<File | null>(null);
@@ -180,7 +180,10 @@ export default function AdminVisaManagement() {
 
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) =>
-      fetch(`/api/admin/visa-providers/${id}`, { method: "DELETE", credentials: "include" }).then(readJson),
+      fetch(`/api/admin/visa-providers/${id}`, { method: "DELETE", credentials: "include" }).then(async response => {
+        if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "Could not delete provider.");
+        return response.json();
+      }),
     onSuccess: () => refetchProviders(),
   });
 
@@ -194,6 +197,7 @@ export default function AdminVisaManagement() {
     setSaveError("");
     setUpdatingVisa(visa);
     setUpdateForm({
+      providerId: visa.providerId ?? "",
       status: visa.status,
       visaNumber: visa.visaNumber ?? "",
       visaExpiry: visa.visaExpiry ?? "",
@@ -207,7 +211,7 @@ export default function AdminVisaManagement() {
   }
 
   async function handleSave() {
-    if (!updatingVisa) return;
+    if (!updatingVisa || isSaving) return;
     setSaveError("");
     setIsSaving(true);
     try {
@@ -218,7 +222,7 @@ export default function AdminVisaManagement() {
         if (visaFile) fd.append("visa", visaFile);
         if (ticketFile) fd.append("ticket", ticketFile);
         const r = await fetch("/api/admin/upload", { method: "POST", credentials: "include", body: fd });
-        if (!r.ok) throw new Error("Upload failed. Check the documents and try again.");
+        if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "Upload failed. Check the documents and try again.");
         const d = await r.json();
         if ((visaFile && !d.visaUrl) || (ticketFile && !d.ticketUrl)) throw new Error("Missing uploaded document. Please retry.");
         if (d.visaUrl) vUrl = d.visaUrl;
@@ -435,7 +439,9 @@ export default function AdminVisaManagement() {
                       <td className="px-4 py-3 font-mono text-xs text-gray-400">
                         {visa.booking?.reference || "—"}
                       </td>
-                      <td className="px-4 py-3"><StatusBadge status={visa.status} /></td>
+                      <td className="px-4 py-3"><StatusBadge status={visa.status} />
+                        {visa.providerId && <p className="mt-1 text-xs text-slate-600">{providers.find(p => p.id === visa.providerId)?.name || "Assigned provider"}</p>}
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs text-gray-600">
                         {visa.visaNumber || <span className="text-gray-300">—</span>}
                       </td>
@@ -503,6 +509,7 @@ export default function AdminVisaManagement() {
               + Add Provider
             </button>
           </div>
+          {deleteProviderMutation.isError && <p role="alert" className="text-sm text-red-700">{deleteProviderMutation.error.message}</p>}
           <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
             {providersError ? (
               <p role="alert">Providers could not load. <button className="underline" onClick={() => refetchProviders()}>Retry</button></p>
@@ -580,6 +587,20 @@ export default function AdminVisaManagement() {
                 )}
               </div>
 
+              <label className="block text-xs font-bold text-gray-700">
+                Visa provider
+                <select className="mt-1.5 w-full rounded-lg border px-3 py-2 text-sm font-normal"
+                  disabled={isSaving || !providersData} value={updateForm.providerId}
+                  onChange={e => setUpdateForm(f => ({ ...f, providerId: e.target.value }))}>
+                  <option value="">Unassigned</option>
+                  {updateForm.providerId && !providers.some(p => p.id === updateForm.providerId) &&
+                    <option value={updateForm.providerId}>Current provider unavailable</option>}
+                  {providers.filter(p => p.status === "active" || p.id === updateForm.providerId).map(p =>
+                    <option key={p.id} value={p.id} disabled={p.status !== "active"}>{p.name}</option>)}
+                </select>
+              </label>
+              {providersError && <button onClick={() => refetchProviders()} className="text-sm underline">Retry loading providers</button>}
+
               {/* Visa # + expiry */}
               {(updateForm.status === "approved" || updateForm.status === "submitted") && (
                 <div className="grid grid-cols-2 gap-3">
@@ -633,11 +654,8 @@ export default function AdminVisaManagement() {
                   </button>
                   {visaFile && <button onClick={() => setVisaFile(null)} className="text-xs text-red-500 font-bold">✕</button>}
                 </div>
-                <p className="text-[10px] text-gray-400 italic">Or paste a direct URL:</p>
-                <input value={updateForm.visaDocumentUrl}
-                  onChange={e => setUpdateForm(f => ({ ...f, visaDocumentUrl: e.target.value }))}
-                  placeholder="https://… or /api/uploads/visa/…"
-                  className="w-full px-2 py-1.5 text-xs border rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-[#2D3199]/30" />
+                {updateForm.visaDocumentUrl && <button type="button" className="text-xs text-red-700"
+                  onClick={() => setUpdateForm(f => ({ ...f, visaDocumentUrl: "" }))}>Remove current file on save</button>}
               </div>
 
               {/* Ticket document */}
@@ -663,11 +681,8 @@ export default function AdminVisaManagement() {
                   </button>
                   {ticketFile && <button onClick={() => setTicketFile(null)} className="text-xs text-red-500 font-bold">✕</button>}
                 </div>
-                <p className="text-[10px] text-gray-400 italic">Or paste a direct URL:</p>
-                <input value={updateForm.ticketDocumentUrl}
-                  onChange={e => setUpdateForm(f => ({ ...f, ticketDocumentUrl: e.target.value }))}
-                  placeholder="https://… or /api/uploads/tickets/…"
-                  className="w-full px-2 py-1.5 text-xs border rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-[#2D3199]/30" />
+                {updateForm.ticketDocumentUrl && <button type="button" className="text-xs text-red-700"
+                  onClick={() => setUpdateForm(f => ({ ...f, ticketDocumentUrl: "" }))}>Remove current file on save</button>}
               </div>
 
               {/* Notes */}

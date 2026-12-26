@@ -93,8 +93,12 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKey}, 0))`);
       const saved = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.checkoutKey, checkoutKey) });
       if (saved) {
+        const stored = (saved.customData as { registrationFingerprint?: string } | null)?.registrationFingerprint;
+        // Older staff checkouts omitted the optional profile-reuse flag.
+        const legacyMatch = !input.reusedPreviousProfile && stored !== fingerprint &&
+          stored === createHash("sha256").update(JSON.stringify({ ...input, reusedPreviousProfile: undefined })).digest("hex");
         if (saved.isArchived || saved.status === "cancelled" || saved.registeredByStaffId !== input.registeredByStaffId ||
-            (saved.customData as { registrationFingerprint?: string } | null)?.registrationFingerprint !== fingerprint)
+            (stored !== fingerprint && !legacyMatch))
           throw new RegistrationError("This registration has already been saved. Check the existing booking before starting another.", 409);
         booking = saved;
         replayed = true;
@@ -219,30 +223,34 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     let resolvedDuplicateStatus = input.duplicateStatus;
     let resolvedDuplicateMatches = input.duplicateMatches;
     if (normalizedPassport && normalizedPassport.length >= 5) {
+      // The same traveller can register concurrently on different packages.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"passport:" + normalizedPassport}, 0))`);
       const priorBookings = await tx
         .select({
           id: bookingsTable.id,
           reference: bookingsTable.reference,
+          total: sql<number>`(count(*) over())::int`,
           fullName: bookingsTable.fullName,
         })
         .from(bookingsTable)
         .where(
           and(
+            eq(bookingsTable.isArchived, false),
             ne(bookingsTable.status, "cancelled"),
             sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalizedPassport}`,
           ),
         )
         .orderBy(desc(bookingsTable.createdAt))
-        .limit(50);
+        .limit(5);
 
       if (priorBookings.length > 0) {
-        const registrationNumber = priorBookings.length + 1;
+        const registrationNumber = priorBookings[0].total + 1;
         const registrationOrdinal = `${formatOrdinal(registrationNumber)} Registration`;
         repeatMeta = {
           repeatRegistration: true,
           registrationNumber,
           registrationOrdinal,
-          previousRegistrationCount: priorBookings.length,
+          previousRegistrationCount: registrationNumber - 1,
           previousBookingRefs: priorBookings.slice(0, 5).map((b) => b.reference).filter(Boolean),
           reusedPreviousProfile: input.reusedPreviousProfile === true,
         };

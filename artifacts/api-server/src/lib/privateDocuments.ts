@@ -55,7 +55,8 @@ export function storedDocumentData(value: string) {
 
 export async function canAttachTravelDocument(value: unknown, folder: "visa" | "tickets", ownerId: string) {
   if (value == null || value === "") return true;
-  if (typeof value === "string" && /^\/api\/uploads\/(visa|tickets)\/[\w.-]+\.(?:pdf|jpe?g|png|webp)$/i.test(value))
-    return value.startsWith(`/api/uploads/${folder}/`);
+  // Legacy links remain readable in place. New assignments require a private upload.
+  const key = privateDocumentKey(value, "documents");
+  if (!key || key.startsWith(folder === "visa" ? "documents/ticket-" : "documents/visa-")) return false;
   return ownsPrivateDocument(value, "documents", ownerId);
 }

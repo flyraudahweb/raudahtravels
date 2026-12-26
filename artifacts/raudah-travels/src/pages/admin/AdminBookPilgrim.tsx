@@ -466,6 +466,8 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
       setPassportHistoryLoading(false);
       return;
     }
+    setPassportHistory(null);
+    setPassportDuplicateChoice("pending");
     let cancelled = false;
     setPassportHistoryLoading(true);
     const timer = window.setTimeout(async () => {
@@ -492,7 +494,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
 
   const applyPreviousPilgrimRecord = () => {
     const rec = passportHistory?.latestRecord;
-    if (!rec) return;
+    if (!rec || passportHistory.normalizedPassport !== pilgrim.passportNumber.replace(/[^A-Za-z0-9]/g, "").toUpperCase()) return;
     const rawPhone = rec.phone || "";
     const matchedCode = PHONE_CODES.find((pc) => rawPhone.startsWith(pc.code));
     if (matchedCode) setPhoneCode(matchedCode.code);
@@ -521,13 +523,11 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
       passportIssueDate: rec.passportIssueDate || prev.passportIssueDate,
       passportExpiry: rec.passportExpiry || prev.passportExpiry,
       passportIssuingAuthority: rec.passportIssuingAuthority || prev.passportIssuingAuthority,
-      passportCopyUrl: prev.passportCopyUrl || rec.passportCopyUrl || "",
-      profilePhotoUrl: prev.profilePhotoUrl || rec.profilePhotoUrl || "",
     }));
     setPassportDuplicateChoice("reused");
     toast({
       title: `Loaded previous pilgrim info (${passportHistory.ordinalLabel})`,
-      description: "Details pre-filled from the last booking. Review or edit anything before saving.",
+      description: "Review the personal details. Upload current passport and photo files if needed.",
     });
   };
 

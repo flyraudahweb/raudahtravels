@@ -53,8 +53,13 @@ vi.mock("../src/lib/r2", async (importOriginal) => {
   const files = new Map<string, { buffer: Buffer; contentType: string; ownerId?: string }>();
   return {
     ...original,
+    isR2Configured: async () => true,
     r2Client: {
       send: vi.fn(async (command: { input: { Key?: string } }) => {
+        const file = files.get(command.input.Key || "");
+        if (file && command.constructor.name === "HeadObjectCommand") {
+          return { Metadata: { owner: file.ownerId }, ContentType: file.contentType, ContentLength: file.buffer.length };
+        }
         if (command.input.Key?.startsWith("document-library/")) files.delete(command.input.Key);
         return {};
       }),
@@ -746,10 +751,24 @@ it("runs the reservations desk, safeguarding assignment, servicing, documents, a
   expect((await request(path + "/send-documents", "super", {})).status).toBe(409);
   expect(sendEmail).not.toHaveBeenCalled();
   await module.db.update(module.otaBookingsTable).set({ providerResult: { booking_reference: "PNRDESK" } }).where(eq(module.otaBookingsTable.id, booking.id));
+  const delivery = () => module.db.query.otaDeskTable.findFirst({where: eq(module.otaDeskTable.bookingId, booking.id)});
+  const sentEvents = async () => (await module.db.query.otaEventsTable.findMany({
+    where: eq(module.otaEventsTable.bookingId, booking.id),
+  })).filter(event => event.action === "desk_document_link_sent");
+  vi.mocked(sendEmail).mockResolvedValueOnce(false);
+  expect((await request(path + "/send-documents", "super", {})).status).toBe(502);
+  expect((await delivery())?.documentSentAt).toBeNull();
+  expect(await sentEvents()).toHaveLength(0);
+  expect((await request(path + "/send-documents", "super", {})).status).toBe(409);
+  await module.db.update(module.otaDeskTable).set({ documentAttemptAt: new Date(Date.now() - 360000) })
+    .where(eq(module.otaDeskTable.bookingId, booking.id));
+  vi.mocked(sendEmail).mockClear();
   const mails = await Promise.all([request(path + "/send-documents", "super", {}), request(path + "/send-documents", "super", {})]);
   expect(mails.map((response) => response.status).sort()).toEqual([200, 409]);
   expect(sendEmail).toHaveBeenCalledTimes(1);
   expect(vi.mocked(sendEmail).mock.calls[0][0].text).toContain(`/travel/bookings/${booking.id}`);
+  expect((await delivery())?.documentSentAt).toBeInstanceOf(Date);
+  expect(await sentEvents()).toMatchObject([{ actor: "super" }]);
 });
 
 describe("Nuitee hotel checkout", () => {
@@ -2556,6 +2575,24 @@ describe("package checkout consistency", () => {
     expect((await expiredChange.json()).error).toMatch(/flight schedule is no longer available/i);
   });
 
+  it("replays legacy registration IDs and orders concurrent repeat passports across packages", async () => {
+    const { createBooking } = await import("../src/services/registration/RegistrationService");
+    const input = { packageId: await packageWithCapacity(2), firstName: "Guest", passportNumber: "A-1234567",
+      registrationId: randomUUID(), registeredByStaffId: "admin", paymentMethod: "paystack" };
+    const original = await createBooking(input);
+    const retry = await createBooking({...input, reusedPreviousProfile: false});
+    expect(retry.replayed).toBe(true);
+    expect(retry.booking.id).toBe(original.booking.id);
+    const ids = [input.packageId, await packageWithCapacity(1)];
+    const saved = await Promise.all(ids.map(packageId => createBooking({...input, packageId,
+      registrationId: randomUUID(), passportNumber: "a1234567"})));
+    expect(saved.map(r => r.booking.customData.registrationNumber).sort()).toEqual([2, 3]);
+    await module.db.update(module.bookingsTable).set({isArchived:true}).where(eq(module.bookingsTable.id, original.booking.id));
+    const history = await legacyRequest("/admin/passports/history?passport=A1234567", "admin", undefined, "GET");
+    expect(await history.json()).toMatchObject({previousCount:2, nextRegistrationNumber:3,
+      latestRecord: {passportCopyUrl:null, profilePhotoUrl:null}});
+  });
+
   it("saves exactly one staff booking on concurrent registration retries and rejects changed input", async () => {
     const packageId = await packageWithCapacity(1);
     const body = { registrationId: randomUUID(), firstName: "Guest", packageId, paymentMethod: "paystack" };
@@ -2849,6 +2886,8 @@ describe("dashboard reconciliation", () => {
       { ...base, id: randomUUID(), status: "pending", checkoutExpiresAt: new Date(0) },
       { ...base, id: randomUUID(), status: "rejected" },
     ]);
+    const activity = await legacyRequest("/dashboard/activity", "admin", undefined, "GET");
+    expect((await activity.json()).activities.filter((entry: {type:string}) => entry.type === "payment_received")).toHaveLength(1);
     const response = await legacyRequest("/payments/stats", "admin", undefined, "GET");
     expect(await response.json()).toMatchObject({
       totalAmount: 550.25, verifiedCount: 1, pendingCount: 1, pendingAmount: 550.25, rejectedCount: 1,
@@ -2925,6 +2964,82 @@ describe("dashboard reconciliation", () => {
       where: eq(module.userActivityTable.eventType, "commission_override"),
     });
     expect(audit).toMatchObject({ userId: staff, metadata: { amount: 10000, reason: "Approved terms" } });
+  });
+
+  it("stores issued visa and ticket PDFs privately and serves the linked traveller", async () => {
+    const bookingId = await packageFixture([]);
+    const visa = await (await legacyRequest("/admin/visa", "super", { bookingId })).json();
+    const form = new FormData();
+    for (const field of ["visa", "ticket"]) {
+      form.set(field, new Blob(["%PDF-1.4 " + field], {type:"application/pdf"}), field + ".pdf");
+    }
+    const root = baseUrl.replace(/\/ota$/, "");
+    const uploaded = await httpFetch(root + "/admin/upload", { method: "POST", headers: {"x-test-user":"super"}, body: form });
+    expect(uploaded.status).toBe(200);
+    const {visaUrl, ticketUrl} = await uploaded.json();
+    const download = (url: string) => legacyRequest(url.slice(4), "user", undefined, "GET");
+    expect((await download(ticketUrl)).status).toBe(404);
+    const editBookingTicket = (ticketDocumentUrl: string) =>
+      legacyRequest("/bookings/" + bookingId, "super", {ticketDocumentUrl}, "PUT");
+    expect((await editBookingTicket(visaUrl)).status).toBe(400);
+    expect((await editBookingTicket("/api/uploads/tickets/old.pdf")).status).toBe(400);
+    const saved = await legacyRequest("/admin/visa/" + visa.id, "super", {
+      updatedAt: visa.updatedAt, visaDocumentUrl: visaUrl, ticketDocumentUrl: ticketUrl,
+    }, "PUT");
+    expect(saved.status).toBe(200);
+    const previous = await saved.json();
+    const booking = () => module.db.query.bookingsTable.findFirst({where: eq(module.bookingsTable.id, bookingId)});
+    expect((await booking())?.ticketDocumentUrl).toBe(ticketUrl);
+    expect(await (await download(ticketUrl)).text()).toBe("%PDF-1.4 ticket");
+    expect(await (await download(visaUrl)).text()).toBe("%PDF-1.4 visa");
+    const replacement = await httpFetch(root + "/admin/upload", { method: "POST", headers: {"x-test-user":"super"}, body: form });
+    const corrected = (await replacement.json()).ticketUrl;
+    expect((await editBookingTicket(corrected)).status).toBe(200);
+    const getVisa = async () => (await (await legacyRequest("/my-visa", "user", undefined, "GET")).json()).visas[0];
+    const latest = await getVisa();
+    expect(latest.ticketDocumentUrl).toBe(corrected);
+    expect((await download(ticketUrl)).status).toBe(404);
+    const editVisa = (updatedAt: string, ticketDocumentUrl: string) =>
+      legacyRequest("/admin/visa/" + visa.id, "super", {updatedAt, ticketDocumentUrl}, "PUT");
+    expect((await editVisa(previous.updatedAt, ticketUrl)).status).toBe(409);
+    expect((await editVisa(latest.updatedAt, "")).status).toBe(200);
+    expect((await booking())?.ticketDocumentUrl).toBeNull();
+    expect((await getVisa()).ticketDocumentUrl).toBeNull();
+    expect((await download(corrected)).status).toBe(404);
+  });
+
+  it("rejects inactive providers and serializes first assignment against provider deletion", async () => {
+    const bookingId = await packageFixture([]);
+    const provider = await (await legacyRequest("/admin/visa-providers", "super", { name: "Visa desk" })).json();
+    const path = "/admin/visa-providers/" + provider.id;
+    const visa = await (await legacyRequest("/admin/visa", "super", { bookingId })).json();
+    const assign = () => legacyRequest("/admin/visa/" + visa.id, "super",
+      { providerId: provider.id, updatedAt: visa.updatedAt }, "PUT");
+    expect((await legacyRequest(path, "super", {status:"inactive"}, "PUT")).status).toBe(200);
+    expect((await assign()).status).toBe(409);
+    expect((await legacyRequest(path, "super", {status:"active"}, "PUT")).status).toBe(200);
+    const [assigned, deleted] = await Promise.all([assign(), legacyRequest(path, "super", undefined, "DELETE")]);
+    expect([assigned.status, deleted.status].sort()).toEqual([200, 409]);
+    const saved = await module.db.query.visaApplicationsTable.findFirst({where: eq(module.visaApplicationsTable.id, visa.id)});
+    const retained = await module.db.query.visaProvidersTable.findFirst({where: eq(module.visaProvidersTable.id, provider.id)});
+    expect(saved?.providerId).toBe(assigned.ok ? provider.id : null);
+    expect(!!retained).toBe(assigned.ok);
+  });
+
+  it("assigns active visa providers, protects assignments and keeps staff notes private", async () => {
+    const bookingId = await packageFixture([]);
+    const provider = await (await legacyRequest("/admin/visa-providers", "super", { name: "Travel desk" })).json();
+    const visa = await (await legacyRequest("/admin/visa", "super", { bookingId })).json();
+    const assign = (providerId: string) => legacyRequest("/admin/visa/" + visa.id, "super",
+      { providerId, notes: "Internal", updatedAt: visa.updatedAt }, "PUT");
+    expect((await assign(randomUUID())).status).toBe(409);
+    expect(await (await assign(provider.id)).json()).toMatchObject({providerId: provider.id});
+    expect((await assign("")).status).toBe(409);
+    expect((await legacyRequest("/admin/visa-providers/" + provider.id, "super", undefined, "DELETE")).status).toBe(409);
+    await module.db.update(module.bookingsTable).set({ticketDocumentUrl:"/api/files/documents/test.pdf"}).where(eq(module.bookingsTable.id, bookingId));
+    const result = await (await legacyRequest("/my-visa", "user", undefined, "GET")).json();
+    expect(result.visas[0].ticketDocumentUrl).toBe("/api/files/documents/test.pdf");
+    expect(result.visas[0]).not.toHaveProperty("notes");
   });
 
   it("prevents duplicate visas, unpaid approvals and forged processor attribution", async () => {

@@ -234,7 +234,7 @@ router.get("/dashboard/activity", async (req, res) => {
 
   const { limit = "20" } = req.query as Record<string, string>;
   const recentBookings = await db.query.bookingsTable.findMany({ where: eq(bookingsTable.isArchived, false), limit: 5, orderBy: desc(bookingsTable.createdAt) });
-  const recentPayments = await db.query.paymentsTable.findMany({ where: eq(paymentsTable.isArchived, false), limit: 5, orderBy: desc(paymentsTable.createdAt) });
+  const recentPayments = await db.query.paymentsTable.findMany({ where: and(eq(paymentsTable.isArchived, false), eq(paymentsTable.status, "verified")), limit: 5, orderBy: desc(paymentsTable.createdAt) });
 
   const activities = [
     ...recentBookings.map((b) => ({
@@ -268,7 +268,16 @@ router.get("/my-visa", async (req, res) => {
 
   const rows = await db
     .select({
-      visa: visaApplicationsTable,
+      visa: {
+        id: visaApplicationsTable.id, bookingId: visaApplicationsTable.bookingId,
+        pilgrimName: visaApplicationsTable.pilgrimName, status: visaApplicationsTable.status,
+        visaNumber: visaApplicationsTable.visaNumber, visaExpiry: visaApplicationsTable.visaExpiry,
+        visaDocumentUrl: visaApplicationsTable.visaDocumentUrl, ticketDocumentUrl: visaApplicationsTable.ticketDocumentUrl,
+        rejectionReason: visaApplicationsTable.rejectionReason, createdAt: visaApplicationsTable.createdAt,
+        updatedAt: visaApplicationsTable.updatedAt, submittedAt: visaApplicationsTable.submittedAt,
+        processedAt: visaApplicationsTable.processedAt,
+      },
+      bookingTicket: bookingsTable.ticketDocumentUrl,
       bookingRef: bookingsTable.reference,
       packageName: packagesTable.name,
       packageType: packagesTable.type,
@@ -283,7 +292,7 @@ router.get("/my-visa", async (req, res) => {
     .orderBy(desc(visaApplicationsTable.createdAt));
 
   return res.json({
-    visas: rows.map(r => ({ ...r.visa, bookingRef: r.bookingRef, packageName: r.packageName, packageType: r.packageType })),
+    visas: rows.map(r => ({ ...r.visa, ticketDocumentUrl: r.visa.ticketDocumentUrl || r.bookingTicket, bookingRef: r.bookingRef, packageName: r.packageName, packageType: r.packageType })),
   });
 });
 
