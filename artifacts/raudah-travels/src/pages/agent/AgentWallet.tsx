@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { DigitalWalletHero } from "@/components/nusuk/DigitalWalletHero";
 import { fetchAgentWallet } from "@/lib/agent-wallet";
 import WalletApprovals from "@/components/booking/WalletApprovals";
 import { useQuery } from "@tanstack/react-query";
@@ -5,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Link } from "wouter";
 import {
-  Wallet, TrendingUp, ArrowDownLeft, ArrowUpRight, Clock, CheckCircle2,
+  TrendingUp, ArrowDownLeft, ArrowUpRight, Clock, CheckCircle2,
   XCircle, MessageSquare, Plus, RefreshCw, Printer,
 } from "lucide-react";
 
@@ -73,7 +75,25 @@ const STATUS_CFG: Record<string, { label: string; icon: typeof Clock }> = {
   failed:    { label: "Failed",    icon: XCircle },
 };
 
+export function WalletPanel({ data, visible, toggle, home }: {
+  data: WalletData; visible: boolean; toggle: (show: boolean) => void; home?: boolean;
+}) {
+  const format = (n: number) => "₦" + n.toLocaleString("en-NG", { maximumFractionDigits: 2 });
+  const totals = { in: 0, out: 0 };
+  for (const tx of data.transactions) {
+    const dir = TYPE_CFG[tx.type]?.dir;
+    if (tx.status === "completed" && dir) totals[dir] += Math.abs(tx.amount);
+  }
+  return <div className="agent-wallet">
+    <DigitalWalletHero available={format(data.balance)} received={format(totals.in)} used={format(totals.out)}
+      visible={visible} onVisibilityChange={toggle} href={home ? "/agent/wallet" : undefined}>
+      <p className="mt-2 px-1 text-xs text-slate-600">Received and used include completed entries from the latest 50 transactions.</p>
+    </DigitalWalletHero>
+  </div>;
+}
+
 export default function AgentWallet() {
+  const [visible, toggle] = useState(false);
   const { data, isError, isLoading, refetch, isFetching } = useQuery<WalletData>({
     queryKey: ["agent-wallet"],
     queryFn: fetchAgentWallet,
@@ -86,93 +106,29 @@ export default function AgentWallet() {
   const balance = data?.balance ?? 0;
   const transactions = data?.transactions ?? [];
 
-  const totalIn  = transactions.filter(t => (TYPE_CFG[t.type]?.dir ?? "in") === "in").reduce((s, t) => s + Math.abs(t.amount), 0);
-  const totalOut = transactions.filter(t => (TYPE_CFG[t.type]?.dir ?? "in") === "out").reduce((s, t) => s + Math.abs(t.amount), 0);
-
-  const fmtCurrency = (n: number) =>
-    n >= 1_000_000 ? `₦${(n / 1_000_000).toFixed(2)}M`
-    : n >= 1_000 ? `₦${(n / 1_000).toFixed(1)}K`
-    : `₦${n.toLocaleString()}`;
-
   return (
-    <div className="space-y-6 max-w-2xl" data-testid="page-agent-wallet">
-      {/* Header */}
-      <div>
-        <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
-        <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">Wallet</h1>
-        <p className="text-[#64748B] text-sm mt-1">Your commission wallet balance and transaction history</p>
+    <div className="space-y-5" data-testid="page-agent-wallet">
+      <div className="flex items-center justify-between">
+        <h1>Wallet</h1>
+        <button type="button" onClick={() => void refetch()} disabled={isFetching} className="flex min-h-11 items-center gap-2 px-2 font-bold text-[#2D3199]">
+          <RefreshCw size={16} className={isFetching ? "animate-spin" : ""}/> Refresh
+        </button>
       </div>
-
-      {/* Balance card */}
-      {isLoading ? (
-        <Skeleton className="h-44 rounded-2xl" />
-      ) : (
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#2D3199] via-[#3D4699] to-[#1C1F66] p-7 text-white shadow-xl">
-          <div className="absolute -top-8 -right-8 w-40 h-40 rounded-full bg-white/5" />
-          <div className="absolute -bottom-12 -right-4 w-52 h-52 rounded-full bg-white/[0.03]" />
-          <div className="absolute top-1/2 -left-8 w-32 h-32 rounded-full bg-white/5" />
-          <div className="relative">
-            <div className="flex items-start justify-between mb-6">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-white/20 flex items-center justify-center">
-                  <Wallet className="w-5.5 h-5.5 text-white" />
-                </div>
-                <div>
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-white/60">Available Balance</p>
-                  <p className="text-[10px] text-white/40 font-semibold">Commission Wallet</p>
-                </div>
-              </div>
-              <button onClick={() => refetch()} disabled={isFetching}
-                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors">
-                <RefreshCw className={`w-4 h-4 text-white/70 ${isFetching ? "animate-spin" : ""}`} />
-              </button>
-            </div>
-            <p className="text-5xl font-black tabular-nums mb-1">{fmtCurrency(balance)}</p>
-            <p className="text-white/50 text-sm font-semibold">Nigerian Naira</p>
-
-            <div className="grid grid-cols-2 gap-4 mt-7 pt-5 border-t border-white/10">
-              <div>
-                <p className="text-[10px] font-black uppercase tracking-widest text-white/50">Total Received</p>
-                <p className="text-xl font-black text-emerald-400 mt-0.5">{fmtCurrency(totalIn)}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black uppercase tracking-widest text-white/50">Total Used</p>
-                <p className="text-xl font-black text-red-400 mt-0.5">{fmtCurrency(totalOut)}</p>
-              </div>
-            </div>
-          </div>
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-2">
+        <div className="space-y-4">
+          {data ? <WalletPanel data={data} visible={visible} toggle={toggle}/> : <Skeleton className="h-60 rounded-3xl" />}
+          <Link href="/agent/support" className="flex min-h-12 items-center gap-2 rounded-xl bg-[#E9EDFF] px-4 font-bold text-[#2D3199]">
+            <Plus size={18}/> Contact support for a top-up <MessageSquare className="ml-auto" size={18}/>
+          </Link>
         </div>
-      )}
-
-      {/* Top-up request info */}
-      <div className="bg-[#EEF0FF] border border-[#C7CBF5] rounded-2xl p-5">
-        <div className="flex items-start gap-4">
-          <div className="w-10 h-10 rounded-xl bg-[#2D3199] flex items-center justify-center shrink-0">
-            <Plus className="w-5 h-5 text-white" />
-          </div>
-          <div className="flex-1">
-            <h3 className="font-black text-[#1C1F66] text-sm">Need a Wallet Top-up?</h3>
-            <p className="text-xs text-[#64748B] mt-1 leading-relaxed">
-              Wallet top-ups are processed by Raudah Travels admin. Contact our team via Support and they will credit your wallet.
-              Commission earnings are automatically added after each confirmed booking.
-            </p>
-            <Button asChild size="sm" className="mt-3 bg-[#2D3199] hover:bg-[#252880] rounded-xl font-black text-xs h-9 gap-2">
-              <Link href="/agent/support">
-                <MessageSquare className="w-3.5 h-3.5" /> Contact Support
-              </Link>
-            </Button>
-          </div>
-        </div>
+        <WalletApprovals owner />
       </div>
-
-      <WalletApprovals owner />
-
       {/* Transaction history */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-[#F1F5F9]">
           <h2 className="font-black text-[#1C1F66] text-sm">Transaction History</h2>
-          <p className="text-xs text-[#94A3B8] mt-0.5">
-            {transactions.length > 0 ? `${transactions.length} transaction${transactions.length !== 1 ? "s" : ""}` : "No transactions yet"}
+          <p className="text-xs text-slate-600 mt-0.5">
+            {isLoading ? "Loading…" : transactions.length > 0 ? `${transactions.length} transaction${transactions.length !== 1 ? "s" : ""}` : "No transactions yet"}
           </p>
         </div>
 
@@ -181,10 +137,10 @@ export default function AgentWallet() {
         ) : transactions.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <div className="w-14 h-14 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center mb-3">
-              <TrendingUp className="w-6 h-6 text-[#CBD5E1]" />
+              <TrendingUp className="w-6 h-6 text-slate-600" />
             </div>
-            <p className="font-black text-[#94A3B8] text-sm">No transactions yet</p>
-            <p className="text-xs text-[#CBD5E1] mt-1 max-w-xs">
+            <p className="font-black text-slate-600 text-sm">No transactions yet</p>
+            <p className="text-xs text-slate-600 mt-1 max-w-xs">
               Transactions appear here when your wallet is topped up or when commissions are paid.
             </p>
           </div>
@@ -197,7 +153,7 @@ export default function AgentWallet() {
               const StatusIcon = statusCfg.icon;
               const isCredit = typeCfg.dir === "in";
               return (
-                <div key={t.id} className="flex items-center justify-between px-6 py-4 hover:bg-[#FAFBFF] transition-colors">
+                <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-4 hover:bg-[#FAFBFF] transition-colors">
                   <div className="flex items-center gap-4 min-w-0">
                     <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                       isCredit ? "bg-emerald-100" : "bg-red-50"
@@ -206,8 +162,8 @@ export default function AgentWallet() {
                     </div>
                     <div className="min-w-0">
                       <p className="font-black text-[#1C1F66] text-sm capitalize">{typeCfg.label}</p>
-                      {t.description && <p className="text-xs text-[#94A3B8] truncate">{t.description}</p>}
-                      <p className="text-[10px] text-[#CBD5E1]">
+                      {visible && t.description && <p className="text-xs text-slate-600 truncate">{t.description}</p>}
+                      <p className="text-[10px] text-slate-600">
                         {new Date(t.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                       </p>
                     </div>
@@ -220,12 +176,12 @@ export default function AgentWallet() {
                       </p>
                     </div>
                     <p className={`font-black text-base tabular-nums ${isCredit ? "text-emerald-600" : "text-red-500"}`}>
-                      {isCredit ? "+" : "−"}₦{Math.abs(t.amount).toLocaleString()}
+                      {visible ? (isCredit ? "+" : "−") + "₦" + Math.abs(t.amount).toLocaleString() : "••••••"}
                     </p>
                     <button
                       onClick={() => printReceipt(t, balance)}
-                      title="Print receipt"
-                      className="w-8 h-8 rounded-lg bg-[#F1F5F9] hover:bg-[#EEF0FF] flex items-center justify-center transition-colors"
+                      title="Print receipt" aria-label="Print receipt"
+                      className="w-11 h-11 rounded-lg bg-[#F1F5F9] hover:bg-[#EEF0FF] flex items-center justify-center transition-colors"
                     >
                       <Printer className="w-3.5 h-3.5 text-[#64748B]" />
                     </button>

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import React from "react";
-import { ShieldCheck, FileText, Plane, Loader2, Clock, CheckCircle, XCircle, ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { ShieldCheck, FileText, Plane, Loader2, Clock, CheckCircle, XCircle, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface AgentVisaRecord {
@@ -57,7 +57,6 @@ export default function AgentVisas() {
     <div className="space-y-6" data-testid="page-agent-visas">
       {/* Header */}
       <div>
-        <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
         <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">Client Visa Status</h1>
         <p className="text-[#64748B] text-sm mt-1">Track visa and flight document status for all your clients</p>
       </div>
@@ -65,17 +64,9 @@ export default function AgentVisas() {
       {/* Stat cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {STAT_CARDS.map(s => (
-          <div key={s.key} className={`relative overflow-hidden rounded-2xl p-5 text-white shadow-lg bg-gradient-to-br ${s.gradient}`}>
-            <div className="absolute -top-4 -right-4 w-20 h-20 rounded-full bg-white/10" />
-            <div className="absolute -bottom-6 -right-2 w-24 h-24 rounded-full bg-white/5" />
-            <div className="relative">
-              <p className="text-[10px] font-black uppercase tracking-[0.15em] text-white/70 mb-2">{s.label}</p>
-              <p className="text-3xl font-black tabular-nums">{counts[s.key] ?? 0}</p>
-              <div className="flex items-center gap-1 mt-2">
-                <ArrowUpRight className="w-3 h-3 text-white/70" />
-                <p className="text-[10px] text-white/70 font-semibold">Applications</p>
-              </div>
-            </div>
+          <div key={s.key} className="raudah-card p-4">
+            <p className="text-sm font-semibold text-slate-600">{s.label}</p>
+            <p className="mt-2 text-xl font-bold text-[#1C1F66]">{isLoading || isError ? "—" : counts[s.key] ?? 0}</p>
           </div>
         ))}
       </div>

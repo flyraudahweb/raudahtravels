@@ -1,0 +1,56 @@
+.agent-portal h1 {font-size:clamp(1.5rem,3vw,1.9rem);line-height:1.25;font-weight:750;color:#1c1f66;overflow-wrap:anywhere}
+.agent-portal .raudah-safe-tabs {background:#fff}
+.agent-portal .raudah-safe-tabs [aria-current] {background:#eef0ff}
+.agent-portal header > div {gap:.25rem}
+.agent-portal main :is(button, [role=combobox]), .agent-registration button {min-height:44px}
+.agent-registration > button:last-child {display:none}
+.agent-portal [data-testid=page-agent-wallet] article {overflow-wrap:anywhere}
+.agent-wallet section {padding:1.25rem;background:radial-gradient(ellipse at 110% 120%,#464ab6,transparent 65%),linear-gradient(125deg,#12145c,#2d3199)}
+.agent-wallet strong {font-size:clamp(1.45rem,3vw,2.25rem)}
+.agent-registration ol[aria-label="Journey progress"] {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.25rem;margin-top:.7rem;padding:.7rem .25rem;color:#1c1f66}
+.agent-registration ol li {flex-direction:column;gap:.4rem;min-width:0}
+.agent-registration ol li > span {font-size:clamp(.61rem,2.65vw,.8rem)}
+.agent-registration ol li > div > span {height:1.8rem;width:1.8rem;font-size:.8rem}
+.agent-registration ol svg {width:1rem}
+.agent-registration ol li > div > svg {display:none}
+.agent-registration-body {scroll-padding-top:5rem}
+.agent-registration-body > aside {position:sticky;top:0;z-index:5}
+.agent-registration-body > aside > div:not(:first-child) {display:none}
+.agent-registration-body > aside > div:first-child {display:flex;justify-content:space-between;gap:.5rem;padding:.8rem;background:#eef0ff;color:#1c1f66;font-size:.875rem;border-radius:0 0 .9rem .9rem}
+.agent-registration-body > aside span:last-child {flex-shrink:0;max-width:65%;overflow-wrap:anywhere}
+.agent-registration-body > div:first-child {padding-top:1rem}
+.agent-registration-body [role=combobox] {max-width:100%;min-width:0}
+.agent-registration-body [role=combobox] > span {overflow:hidden;text-overflow:ellipsis}
+@media screen and (max-width:767px) {
+  .agent-registration-body .grid.grid-cols-2:not(.gap-2) {grid-template-columns:minmax(0,1fr)}
+  .agent-registration-body .grid > .col-span-2 {grid-column:1/-1}
+  .agent-registration-body input,.agent-portal main input {font-size:16px;max-width:100%}
+  .agent-portal [data-testid=page-agent-commissions] table,
+  .agent-portal [data-testid=page-agent-commissions] tbody {display:block}
+  .agent-portal [data-testid=page-agent-commissions] thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .agent-portal [data-testid=page-agent-commissions] tr:has(td) {display:grid;padding:.9rem;gap:.5rem;border-bottom:6px solid #eef0ff}
+  .agent-portal [data-testid=page-agent-commissions] td {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.35rem;padding:0;font-size:.84rem;overflow-wrap:anywhere;white-space:normal}
+  .agent-portal [data-testid=page-agent-commissions] td::before {content:attr(data-label);font:500 .78rem/1.5 sans-serif;color:#526078}
+  .agent-portal [data-testid=page-agent-commissions] td a {min-height:44px}
+}
+@media screen and (max-height:540px) {
+  .agent-registration {display:block}
+  .agent-registration-body {overflow:visible}
+}
+
+.agent-registration button[aria-label="Close registration"] {min-width:44px}
+.agent-portal [data-testid=page-agent-commissions] .grid > .bg-gradient-to-br {
+  background:white;
+  border:1px solid #dce3f0;
+  color:#1c1f66;
+}
+.agent-portal [data-testid=page-agent-commissions] .grid > .bg-gradient-to-br :is(p:not(.tabular-nums),svg) {color:#475569}
+.agent-portal [data-testid=page-agent-commissions] .tabular-nums {overflow-wrap:anywhere}
+.agent-portal [data-testid=page-agent-commissions] .grid:has(> .bg-gradient-to-br) {grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:1280px) {
+  .agent-portal [data-testid=page-agent-commissions] .grid:has(> .bg-gradient-to-br) {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media (max-width:639px) {
+  .agent-portal [data-testid=page-agent-commissions] .grid > div {padding:.8rem}
+  .agent-portal [data-testid=page-agent-commissions] .grid .tabular-nums {font-size:1.1rem}
+}

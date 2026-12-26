@@ -1,13 +1,15 @@
 import { fetchAgentWallet } from "@/lib/agent-wallet";
 import { useGetAgentOverview, getGetAgentOverviewQueryKey, useGetAgentProfile, getGetAgentProfileQueryKey } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
-import { useUser } from "@clerk/react";
+import { useState } from "react";
+import { WalletPanel } from "./AgentWallet";
+import { useWalletApprovals } from "@/components/booking/WalletApprovals";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Wallet, Users, BookOpen, TrendingUp, ArrowUpRight, ChevronRight, CheckCircle2, UserPlus, ArrowDownLeft, Printer } from "lucide-react";
+import { ScanLine, Users, BookOpen, TrendingUp, ArrowUpRight, ShieldCheck, CheckCircle2, UserPlus, ArrowDownLeft, Printer } from "lucide-react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 
-interface WalletTx { id: string; type: string; amount: number; description?: string; createdAt: string; }
+interface WalletTx { status: string; id: string; type: string; amount: number; description?: string; createdAt: string; }
 
 function escapeReceipt(text: string) {
   return text
@@ -68,277 +70,83 @@ import TravelUpdates from "@/components/ota/TravelUpdates";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 
 export default function AgentOverview() {
-  const { user } = useUser();
-  const { data: overview, isLoading } = useGetAgentOverview({ query: { queryKey: getGetAgentOverviewQueryKey() } });
+  const [visible, toggle] = useState(false);
+  const { list } = useWalletApprovals(true);
+  const waiting = list.data?.filter(item => !item.approvalId).length;
+  const { data: overview, isLoading, isError, refetch } = useGetAgentOverview({ query: { queryKey: getGetAgentOverviewQueryKey() } });
   const { data: agentProfile } = useGetAgentProfile({ query: { queryKey: getGetAgentProfileQueryKey() } });
-  const { data: walletData } = useQuery<{ balance: number; transactions: WalletTx[] }>({
+  const { data: walletData, isError: walletError, refetch: reloadWallet } = useQuery<{ balance: number; transactions: WalletTx[] }>({
     queryKey: ["agent-wallet"],
     queryFn: fetchAgentWallet,
     staleTime: 30000,
   });
   const recentTxs = (walletData?.transactions ?? []).slice(0, 4);
 
-  const fmtCurrency = (n: number) =>
-    n >= 1_000_000 ? `₦${(n / 1_000_000).toFixed(2)}M`
-    : n >= 1_000 ? `₦${(n / 1_000).toFixed(0)}K`
-    : `₦${n.toLocaleString()}`;
-
-  const stats = [
-    {
-      label: "Wallet Balance",
-      value: fmtCurrency(overview?.walletBalance || 0),
-      icon: Wallet,
-      gradient: "bg-gradient-to-br from-emerald-500 to-teal-600",
-      trend: "Available balance",
-      href: "/agent/wallet",
-    },
-    {
-      label: "Total Earned",
-      value: fmtCurrency(overview?.totalCommissionsEarned || 0),
-      icon: TrendingUp,
-      gradient: "bg-gradient-to-br from-[#FF3B00] to-[#FF6B35]",
-      trend: "All commissions",
-      href: "/agent/commissions",
-    },
-    {
-      label: "Active Bookings",
-      value: overview?.activeBookings ?? 0,
-      icon: BookOpen,
-      gradient: "bg-gradient-to-br from-[#2D3199] to-[#4C56B8]",
-      trend: "Confirmed",
-      href: "/agent/bookings",
-    },
-    {
-      label: "Total Clients",
-      value: overview?.totalClients ?? 0,
-      icon: Users,
-      gradient: "bg-gradient-to-br from-[#7C3AED] to-[#A78BFA]",
-      trend: "Registered",
-      href: "/agent/clients",
-    },
+  const shortcuts = [
+    { name: "Register client", href: "/agent/clients?register=single", icon: UserPlus, color: "bg-[#FF3B00] text-[#12143C]" },
+    { name: "Batch passport upload", href: "/agent/clients?register=batch", icon: ScanLine, color: "bg-[#2D3199] text-white" },
+    { name: "Packages & discounts", href: "/agent/packages", icon: BookOpen, color: "bg-[#1C1F66] text-white" },
+    { name: "Client visas", href: "/agent/visas", icon: ShieldCheck, color: "bg-white text-[#1C1F66] border border-[#DCE3F0]" },
   ];
-
-  const quickActions = [
-    {
-      href: "/agent/clients",
-      label: "Register a Client",
-      sub: "Quickly add pilgrims to a package",
-      icon: UserPlus,
-      gradient: "from-[#FF3B00] to-[#FF6B35]",
-    },
-    {
-      href: "/agent/packages",
-      label: "Browse Packages",
-      sub: "View available Hajj & Umrah packages",
-      icon: BookOpen,
-      gradient: "from-[#2D3199] to-[#4C56B8]",
-    },
-    {
-      href: "/agent/wallet",
-      label: "View Wallet",
-      sub: "Check balance & transaction history",
-      icon: Wallet,
-      gradient: "from-emerald-500 to-teal-600",
-    },
-  ];
-
   return (
-    <div className="space-y-8" data-testid="page-agent-overview">
-      {/* Page header */}
-      <div>
-        <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
-        <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">Agent Overview</h1>
-        <p className="text-[#64748B] text-sm mt-1">Your business performance at a glance</p>
+    <div className="space-y-5" data-testid="page-agent-overview">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1>{agentProfile?.businessName || "Agent overview"}</h1>
+        <span className="flex items-center gap-2 text-sm font-semibold text-[#2D3199]"><CheckCircle2 size={17}/>Active agent</span>
       </div>
-
-      {/* Stats */}
+      <div className="grid gap-5 lg:grid-cols-[1.15fr_1fr]">
+        <div className="min-w-0">
+          {walletError ? <div role="alert">Wallet unavailable. <Button onClick={() => void reloadWallet()}>Retry</Button></div>
+            : walletData ? <WalletPanel home data={walletData} visible={visible} toggle={toggle}/> : <Skeleton className="h-60 rounded-3xl"/>}
+          <Link href="/agent/wallet" className="mt-3 flex min-h-12 items-center gap-2 rounded-xl bg-[#E9EDFF] px-3 text-sm font-bold text-[#1C1F66]">
+            <ShieldCheck size={18}/>Staff approvals
+            <span className="ml-auto">{list.isError ? "Check wallet" : waiting == null ? "Checking…" : waiting + " to review"}</span><ArrowUpRight size={16}/>
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {shortcuts.map(({name, icon: Icon, color, href}) =>
+            <Link key={href} href={href} className={"flex min-h-28 flex-col justify-between gap-3 rounded-2xl p-4 text-sm font-bold transition-shadow hover:shadow-md sm:p-5 sm:text-base " + color}>
+              <span className="flex justify-between"><Icon size={24}/><ArrowUpRight size={17}/></span>{name}
+            </Link>)}
+        </div>
+      </div>
+      {isError ? <div role="alert">Couldn’t load agency activity. <Button onClick={() => void refetch()}>Retry</Button></div> :
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {[
+            {label: "Clients", value: overview?.totalClients, href:"/agent/clients", icon: Users},
+            {label: "Active bookings", value: overview?.activeBookings, href:"/agent/bookings", icon: BookOpen},
+            {label: "Commission earned", value: !visible ? "••••••" : overview?.totalCommissionsEarned != null ? "₦" + overview.totalCommissionsEarned.toLocaleString() : undefined, href:"/agent/commissions", icon: TrendingUp},
+          ].map(({label,value,href,icon: Icon}) => <Link key={href} href={href} className="raudah-card p-4 last:col-span-2 sm:last:col-span-1">
+            <span className="flex items-center gap-2 text-sm text-slate-600"><Icon size={16}/>{label}</span>
+            <strong className="mt-1 block text-xl text-[#1C1F66] wrap-anywhere">{value ?? "—"}</strong>
+          </Link>)}
+        </div>}
       <TravelUpdates />
-      {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {[1,2,3,4].map(i => <Skeleton key={i} className="h-32 rounded-2xl" />)}
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {stats.map((stat) => {
-            const Icon = stat.icon;
-            return (
-              <Link key={stat.label} href={stat.href}>
-                <div className={`relative overflow-hidden rounded-2xl p-5 text-white shadow-lg cursor-pointer hover:scale-[1.02] transition-transform ${stat.gradient}`}>
-                  <div className="absolute -top-4 -right-4 w-20 h-20 rounded-full bg-white/10" />
-                  <div className="absolute -bottom-6 -right-2 w-24 h-24 rounded-full bg-white/5" />
-                  <div className="relative">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="text-[10px] font-black uppercase tracking-[0.15em] text-white/70">{stat.label}</p>
-                      <div className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center">
-                        <Icon className="w-3.5 h-3.5 text-white" />
-                      </div>
-                    </div>
-                    <p className="text-2xl font-black tabular-nums">{stat.value}</p>
-                    <div className="flex items-center gap-1 mt-2">
-                      <ArrowUpRight className="w-3 h-3 text-white/70" />
-                      <p className="text-[10px] text-white/70 font-semibold">{stat.trend}</p>
-                    </div>
-                  </div>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      )}
-
-      {/* WhatsApp & Telegram Agent Registration */}
       <ChannelRegistrationCard mode="agent" compact />
-
-      {/* Wallet Card */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#2D3199] via-[#3D4699] to-[#1C1F66] shadow-xl text-white">
-        <div className="absolute -top-10 -right-10 w-48 h-48 rounded-full bg-white/5" />
-        <div className="absolute -bottom-14 -left-6 w-56 h-56 rounded-full bg-white/[0.03]" />
-        <div className="relative p-6">
-          <div className="flex items-start justify-between mb-5">
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-white/60 mb-1">Commission Wallet</p>
-              <p className="text-4xl font-black tabular-nums">
-                {walletData ? `₦${(walletData.balance ?? 0).toLocaleString()}` : <span className="opacity-40">—</span>}
-              </p>
-              <p className="text-xs text-white/50 mt-1 font-semibold">Available balance</p>
-            </div>
-            <Link href="/agent/wallet">
-              <div className="flex items-center gap-2 bg-white/15 hover:bg-white/25 transition-colors rounded-xl px-4 py-2 cursor-pointer">
-                <Wallet className="w-4 h-4 text-white" />
-                <span className="text-xs font-bold text-white whitespace-nowrap">Full Wallet</span>
-                <ChevronRight className="w-3.5 h-3.5 text-white/70" />
-              </div>
-            </Link>
-          </div>
-
-          {/* Recent transactions */}
-          {recentTxs.length > 0 ? (
-            <div className="space-y-2">
-              <p className="text-[10px] font-black uppercase tracking-widest text-white/50 mb-3">Recent Transactions</p>
-              {recentTxs.map(tx => {
-                const isCredit = ["topup", "commission"].includes(tx.type);
-                const typeLabel = tx.type === "topup" ? "Top-up" : tx.type === "commission" ? "Commission" : tx.type === "debit" ? "Debit" : tx.type === "booking_payment" ? "Booking" : "Payment";
-                return (
-                  <div key={tx.id} className="flex items-center justify-between bg-white/10 rounded-xl px-4 py-2.5">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${isCredit ? "bg-emerald-500/30" : "bg-red-500/30"}`}>
-                        <ArrowDownLeft className={`w-3.5 h-3.5 ${isCredit ? "text-emerald-300" : "text-red-300"} ${!isCredit ? "rotate-180" : ""}`} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-white truncate">{typeLabel}</p>
-                        {tx.description && <p className="text-[10px] text-white/50 truncate">{tx.description}</p>}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <p className={`text-sm font-black tabular-nums ${isCredit ? "text-emerald-300" : "text-red-300"}`}>
-                        {isCredit ? "+" : "−"}₦{Math.abs(tx.amount).toLocaleString()}
-                      </p>
-                      <button onClick={() => printWalletReceipt(tx, walletData?.balance ?? 0)}
-                        title="Print receipt"
-                        className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/25 flex items-center justify-center transition-colors">
-                        <Printer className="w-3 h-3 text-white/70" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="bg-white/10 rounded-xl px-4 py-4 text-center">
-              <p className="text-xs text-white/50 font-semibold">No transactions yet — commissions will appear here after confirmed bookings.</p>
-            </div>
-          )}
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        <div className="raudah-card min-w-0 p-4">
+          <div className="flex items-center justify-between"><h2 className="font-bold">Recent clients</h2><Link className="py-3 text-sm font-bold text-[#2D3199]" href="/agent/clients">All clients →</Link></div>
+          {isLoading ? <Skeleton className="h-20"/> : isError ? <p>Client list unavailable</p> :
+            !overview?.recentBookings?.length ? <p>No clients yet</p> : overview.recentBookings.slice(0,5).map(b =>
+              <div key={b.id} className="flex items-center justify-between gap-2 border-t py-3 text-sm">
+                <div className="min-w-0"><strong className="block truncate">{(b as {fullName?: string}).fullName || "Client"}</strong>
+                <p className="truncate text-slate-600">{b.package?.name || "Package"}</p></div>
+                <div className="text-right">{visible && <p>₦{b.totalPrice.toLocaleString()}</p>}<span className={"rounded-full px-2 py-1 text-xs capitalize " + STATUS_PILL[b.status]}>{b.status}</span></div>
+              </div>)}
         </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-        {/* Recent Bookings */}
-        <div className="lg:col-span-3 bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
-          <div className="flex items-center justify-between px-6 py-4 border-b border-[#F1F5F9]">
-            <div>
-              <h2 className="font-black text-[#1C1F66] text-sm">Recent Clients</h2>
-              <p className="text-xs text-[#94A3B8] mt-0.5">Latest registered clients</p>
-            </div>
-            <Button asChild variant="ghost" size="sm" className="text-[#2D3199] hover:bg-[#EEF0FF] text-xs font-bold h-8 px-3 rounded-lg">
-              <Link href="/agent/clients">View all <ChevronRight className="w-3.5 h-3.5 ml-1" /></Link>
-            </Button>
-          </div>
-          <div className="divide-y divide-[#F1F5F9]">
-            {!overview?.recentBookings?.length ? (
-              <div className="flex flex-col items-center justify-center py-14 text-center">
-                <div className="w-14 h-14 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center mb-3">
-                  <Users className="w-6 h-6 text-[#CBD5E1]" />
-                </div>
-                <p className="font-bold text-[#94A3B8] text-sm">No clients yet</p>
-                <p className="text-xs text-[#CBD5E1] mt-1">Start registering pilgrims for available packages</p>
-                <Button asChild size="sm" className="mt-4 bg-[#FF3B00] hover:bg-[#D63200] rounded-xl text-xs gap-2">
-                  <Link href="/agent/clients"><UserPlus className="w-3.5 h-3.5" /> Register Client</Link>
-                </Button>
-              </div>
-            ) : (
-              overview.recentBookings.slice(0, 5).map((b) => (
-                <div key={b.id} className="flex items-center justify-between px-6 py-4 hover:bg-[#FAFBFF] transition-colors">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#EEF0FF] flex items-center justify-center shrink-0">
-                      <span className="text-sm font-black text-[#2D3199]">
-                        {((b as any).fullName || "?").charAt(0)}
-                      </span>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="font-bold text-[#1C1F66] text-sm truncate">{(b as any).fullName || b.package?.name || "Client"}</p>
-                      <p className="text-xs text-[#94A3B8] mt-0.5">{b.package?.name || "Package"}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <p className="font-black text-[#1C1F66] text-sm">₦{b.totalPrice.toLocaleString()}</p>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-black capitalize ${STATUS_PILL[b.status] || "bg-slate-100 text-slate-600"}`}>
-                      {b.status}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Quick Actions */}
-        <div className="lg:col-span-2 space-y-3">
-          <div className="px-1">
-            <h2 className="font-black text-[#1C1F66] text-sm">Quick Actions</h2>
-            <p className="text-xs text-[#94A3B8] mt-0.5">Jump to what you need</p>
-          </div>
-          {quickActions.map((action) => {
-            const Icon = action.icon;
-            return (
-              <Link key={action.href} href={action.href}>
-                <div className={`flex items-center gap-4 p-4 rounded-2xl bg-gradient-to-r ${action.gradient} shadow-md cursor-pointer hover:scale-[1.02] transition-transform`}>
-                  <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                    <Icon className="w-5 h-5 text-white" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-black text-white text-sm">{action.label}</p>
-                    <p className="text-white/70 text-xs">{action.sub}</p>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-white/60 shrink-0" />
-                </div>
-              </Link>
-            );
-          })}
-
-          {/* Status indicator */}
-          <div className="mt-4 rounded-2xl bg-[#EEF0FF] border border-[#C7CBF5] p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <div className="w-7 h-7 rounded-lg bg-[#2D3199] flex items-center justify-center">
-                <CheckCircle2 className="w-3.5 h-3.5 text-white" />
-              </div>
-              <p className="font-black text-[#2D3199] text-xs">Your Account Status</p>
-            </div>
-            <div className="flex items-center gap-2 mt-1">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <p className="text-xs text-[#2D3199]/70 font-semibold">Active Agent</p>
-            </div>
-            <p className="text-[10px] text-[#2D3199]/50 mt-1">You can register clients and earn commissions.</p>
-          </div>
+        <div className="raudah-card min-w-0 p-4">
+          <h2 className="py-3 font-bold">Recent transactions</h2>
+          {!visible || walletError ? <p className="text-sm text-slate-600">Show balances to see wallet activity.</p> :
+            !recentTxs.length ? <p>No transactions yet</p> : recentTxs.map(tx => {
+              const credit = ["topup", "commission"].includes(tx.type);
+              return <div key={tx.id} className="flex flex-wrap items-center gap-2 border-t py-2 text-sm">
+                <ArrowDownLeft size={18} className={credit ? "text-emerald-700" : "rotate-180"}/>
+                <span className="mr-auto capitalize">{tx.type.replaceAll("_"," ")}</span>
+                <strong>{credit ? "+" : "−"}₦{Math.abs(tx.amount).toLocaleString()}</strong>
+                <button className="grid size-11 place-items-center" title="Print receipt" onClick={() => printWalletReceipt(tx, walletData?.balance ?? 0)}><Printer size={18}/></button>
+                {tx.description && <p className="w-full truncate text-slate-600">{tx.description}</p>}
+              </div>;
+            })}
         </div>
       </div>
     </div>

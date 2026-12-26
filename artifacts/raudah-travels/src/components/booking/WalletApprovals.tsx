@@ -27,6 +27,19 @@ async function request(path: string, body?: object, signal?: AbortSignal) {
   return data;
 }
 
+export function useWalletApprovals(owner: boolean) {
+  const queryKey = ["wallet-approvals", owner];
+  const list = useQuery<Item[]>({
+    queryKey, queryFn: async ({ signal }) => {
+      const data = await request(endpoint, undefined, signal);
+      if (!Array.isArray(data.items)) throw new Error("Could not load approvals.");
+      return data.items;
+    },
+    gcTime: 0, refetchInterval: 30000, refetchOnWindowFocus: true, retry: false,
+  });
+  return { queryKey, list };
+}
+
 export default function WalletApprovals({ owner = false, onPaid, bookingIds }: {
   bookingIds?: string[];
   owner?: boolean;
@@ -39,15 +52,7 @@ export default function WalletApprovals({ owner = false, onPaid, bookingIds }: {
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(5);
   const busy = useRef(false);
-  const queryKey = ["wallet-approvals", owner];
-  const list = useQuery<Item[]>({
-    queryKey, queryFn: async ({ signal }) => {
-      const data = await request(endpoint, undefined, signal);
-      if (!Array.isArray(data.items)) throw new Error("Could not load approvals.");
-      return data.items;
-    },
-    gcTime: 0, refetchInterval: 30000, refetchOnWindowFocus: true, retry: false,
-  });
+  const { queryKey, list } = useWalletApprovals(owner);
   const action = useMutation({
     mutationFn: async (item: Item) => {
       if (owner) return request(endpoint, item.approvalId

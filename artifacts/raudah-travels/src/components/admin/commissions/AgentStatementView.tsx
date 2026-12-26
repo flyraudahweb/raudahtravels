@@ -272,31 +272,31 @@ export function AgentStatementView({
                   <tbody className="divide-y divide-[#F1F5F9]">
                     {statement.records.map((r) => (
                       <tr key={r.id} className="hover:bg-[#FAFBFF]">
-                        <td className="py-3 px-4 font-mono font-bold text-[#1C1F66]">
+                        <td data-label="Commission Ref" className="py-3 px-4 font-mono font-bold text-[#1C1F66]">
                           {r.commissionReference}
                         </td>
-                        <td className="py-3 px-4 font-mono text-[#334155]">
+                        <td data-label="Booking Ref" className="py-3 px-4 font-mono text-[#334155]">
                           {r.bookingReference}
                         </td>
-                        <td className="py-3 px-4">
+                        <td data-label="Type" className="py-3 px-4">
                           <BookingTypeBadge type={r.bookingType} />
                         </td>
-                        <td className="py-3 px-4 text-[#334155]">
+                        <td data-label="Customer" className="py-3 px-4 text-[#334155]">
                           {r.customerName || "—"}
                         </td>
-                        <td className="py-3 px-4 text-[#64748B]">
+                        <td data-label="Earned Date" className="py-3 px-4 text-[#64748B]">
                           {fmtDate(r.earnedAt)}
                         </td>
-                        <td className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
+                        <td data-label="Earned" className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
                           {fmtNaira(r.commissionAmount)}
                         </td>
-                        <td className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">
+                        <td data-label="Paid" className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">
                           {fmtNaira(r.amountPaid)}
                         </td>
-                        <td className="py-3 px-4 text-right font-bold text-rose-700 tabular-nums">
+                        <td data-label="Balance" className="py-3 px-4 text-right font-bold text-rose-700 tabular-nums">
                           {fmtNaira(r.outstandingBalance)}
                         </td>
-                        <td className="py-3 px-4">
+                        <td data-label="Status" className="py-3 px-4">
                           <CommissionRecordStatusBadge status={r.status} />
                         </td>
                       </tr>
@@ -340,19 +340,19 @@ export function AgentStatementView({
                   <tbody className="divide-y divide-[#F1F5F9]">
                     {statement.payments.map((p) => (
                       <tr key={p.id} className="hover:bg-[#FAFBFF]">
-                        <td className="py-3 px-4 font-mono font-bold text-[#1C1F66]">
+                        <td data-label="Payment #" className="py-3 px-4 font-mono font-bold text-[#1C1F66]">
                           {p.paymentNumber}
                         </td>
-                        <td className="py-3 px-4 text-[#64748B] whitespace-nowrap">
+                        <td data-label="Date & Time" className="py-3 px-4 text-[#64748B] whitespace-nowrap">
                           {fmtDateTime(p.paymentDate)}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-[#334155]">
+                        <td data-label="Method" className="py-3 px-4 font-semibold text-[#334155]">
                           {methodLabel(p.paymentMethod, p.paymentMethodLabel)}
                         </td>
-                        <td className="py-3 px-4 font-mono text-[#334155]">
+                        <td data-label="Reference" className="py-3 px-4 font-mono text-[#334155]">
                           {p.transactionReference || p.cashVoucherNumber || "—"}
                         </td>
-                        <td className="py-3 px-4 text-[#475569]">
+                        <td data-label="Bookings Covered" className="py-3 px-4 text-[#475569]">
                           {(p.allocations || []).map((a) => (
                             <span
                               key={a.commissionRecordId}
@@ -362,10 +362,10 @@ export function AgentStatementView({
                             </span>
                           ))}
                         </td>
-                        <td className="py-3 px-4 text-right font-black text-[#1C1F66] tabular-nums">
+                        <td data-label="Amount" className="py-3 px-4 text-right font-black text-[#1C1F66] tabular-nums">
                           {fmtNaira(p.totalAmount)}
                         </td>
-                        <td className="py-3 px-4">
+                        <td data-label="Status" className="py-3 px-4">
                           <div className="space-y-1">
                             <CommissionPaymentStatusBadge status={p.status} />
                             {p.cancellationReason && (
@@ -375,7 +375,7 @@ export function AgentStatementView({
                             )}
                           </div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td data-label="Receipt" className="py-3 px-4">
                           {p.evidenceUrl ? (
                             <a
                               href={p.evidenceUrl}

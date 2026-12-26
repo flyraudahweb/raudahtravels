@@ -1,3 +1,5 @@
+import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
+import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import { fetchAgentWallet } from "@/lib/agent-wallet";
@@ -172,7 +174,8 @@ export default function AgentClients() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const mode = new URLSearchParams(searchStr).get("register");
+  const [dialogOpen, setDialogOpen] = useState(mode === "single" || mode === "batch");
   const [regStep, setRegStep] = useState(1);
   const registrationCheckout = useRef<string | undefined>(undefined);
   const batchRegistration = useRef<{ id: string; checkoutIds: Map<string, string> } | null>(null);
@@ -184,7 +187,7 @@ export default function AgentClients() {
   const [form, setForm] = useState({ ...BLANK_FORM, specialRequestAddonIds: [] as string[] });
   const [phoneCode, setPhoneCode] = useState("+234");
   const [pilgrimType, setPilgrimType] = useState<"adult" | "child" | "infant">("adult");
-  const [batchMode, setBatchMode] = useState(false);
+  const [batchMode, setBatchMode] = useState(mode === "batch");
   const [batchPilgrims, setBatchPilgrims] = useState<BatchPilgrimWithAddons[]>([]);
   const [batchStep, setBatchStep] = useState<"upload" | "details" | "payment">("upload");
   const [batchActiveIndex, setBatchActiveIndex] = useState(0);
@@ -334,6 +337,15 @@ export default function AgentClients() {
   const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, selectedSingleAddons);
   const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSingleAddons.includes(a.id));
   const singleTotalPrice = agentPrice(singleCiExtra, singleSpecialRequestsTotal);
+
+  const summaryAmount = !batchMode ? singleTotalPrice : !batchPilgrims.length ? effectivePrice :
+    batchPilgrims.reduce((sum, person) => {
+      const kind = detectPilgrimType(person.dateOfBirth);
+      const extra = kind === "infant" ? childInfantPricing.infantPrice : kind === "child" ? childInfantPricing.childPrice : 0;
+      return sum + agentPrice(extra, calculateSpecialRequestsTotal(specialRequestAddons, person.specialRequestAddonIds || []));
+    }, 0);
+  const summaryText = !discountReady ? discountError ? "Pricing unavailable" : "Checking price…" :
+    "₦" + summaryAmount.toLocaleString("en-NG", {maximumFractionDigits: 2});
 
   const resetWizardState = () => {
     setResult(null);
@@ -526,7 +538,6 @@ export default function AgentClients() {
       {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
           <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">My Clients</h1>
           <p className="text-[#64748B] text-sm mt-1">Register pilgrims, manage passports, track visas & tickets</p>
         </div>
@@ -552,15 +563,9 @@ export default function AgentClients() {
         ].map(s => {
           const Icon = s.icon;
           return (
-            <div key={s.label} className={`relative overflow-hidden rounded-2xl p-4 text-white shadow-md bg-gradient-to-br ${s.color}`}>
-              <div className="absolute -top-3 -right-3 w-16 h-16 rounded-full bg-white/10" />
-              <div className="relative">
-                <div className="flex items-center justify-between mb-1">
-                  <p className="text-[9px] font-black uppercase tracking-widest text-white/70 leading-tight">{s.label}</p>
-                  <Icon className="w-3.5 h-3.5 text-white/60" />
-                </div>
-                <p className="text-2xl font-black tabular-nums">{s.value}</p>
-              </div>
+            <div key={s.label} className="raudah-card p-4 last:col-span-2 md:last:col-span-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-600"><Icon size={16}/>{s.label}</div>
+              <p className="mt-2 text-xl font-bold text-[#1C1F66]">{clientsError || isLoading ? "—" : s.value}</p>
             </div>
           );
         })}
@@ -836,39 +841,32 @@ export default function AgentClients() {
         if (!open && regStep === 6) resetWizardState();
         setDialogOpen(open);
       }}>
-        <DialogContent className="sm:max-w-2xl max-h-[95vh] overflow-y-auto p-0 rounded-2xl flex flex-col bg-[#F8FAFC]">
+        <DialogContent className="agent-registration w-[calc(100%-1.5rem)] sm:max-w-2xl max-h-[92dvh] overflow-y-auto gap-0 p-0 rounded-2xl flex flex-col bg-[#F8FAFC]">
           <DialogTitle className="sr-only">Register Client</DialogTitle>
-          <div className="bg-[#1C1F66] p-6 text-white shrink-0 rounded-t-2xl">
+          <div className="raudah-gradient p-4 text-white shrink-0 rounded-t-2xl">
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="text-xl font-black flex items-center gap-2"><UserPlus className="w-5 h-5" /> Register Client</h2>
+                <h2 className="text-xl text-white font-bold flex items-center gap-2"><UserPlus className="w-5 h-5" /> Register Client</h2>
                 <p className="text-white/70 text-sm mt-1">
                   Fill & submit — form resets for the next client.{" "}
                   {sessionCount > 0 && <span className="text-emerald-400 font-black">✓ {sessionCount} registered this session</span>}
                 </p>
               </div>
-              <button disabled={isBatchSubmitting || registerMutation.isPending} onClick={() => { if (regStep === 6) resetWizardState(); setDialogOpen(false); }} className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
+              <button aria-label="Close registration" type="button" disabled={isBatchSubmitting || registerMutation.isPending} onClick={() => { if (regStep === 6) resetWizardState(); setDialogOpen(false); }} className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
                 <X className="w-4 h-4" />
               </button>
             </div>
             
-            <div className="mt-6 flex items-center justify-between relative">
-              <div className="absolute top-1/2 left-0 right-0 h-0.5 bg-white/10 -translate-y-1/2 z-0" />
-              {REG_STEPS.map(s => (
-                <div key={s.id} className="relative z-10 flex flex-col items-center gap-2">
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs transition-colors duration-300 ${
-                    regStep === s.id ? "bg-[#FF3B00] text-white ring-4 ring-[#FF3B00]/20" :
-                    regStep > s.id ? "bg-emerald-500 text-white" : "bg-white/10 text-white/50"
-                  }`}>
-                    {regStep > s.id ? <CheckCircle2 className="w-4 h-4" /> : s.id}
-                  </div>
-                  <span className={`text-[10px] font-black uppercase tracking-wider ${regStep >= s.id ? "text-white" : "text-white/50"}`}>{s.label}</span>
-                </div>
-              ))}
-            </div>
+            <JourneyStepper steps={REG_STEPS} current={regStep - 1}/>
           </div>
-
-           <div className="p-6 space-y-6 flex-1 overflow-y-auto">
+          <div className="agent-registration-body min-h-0 space-y-5 overflow-y-auto px-4 pb-5 sm:px-6">
+            {selectedPkg && regStep < 6 && (
+              <StickySummaryPanel total={summaryText} action={null}>
+                <span className="min-w-0 truncate font-semibold">{selectedPkg.name}</span>
+                <span className="text-right">{batchMode && !batchPilgrims.length ? "Per traveller" :
+                  batchMode ? batchPilgrims.length + " travellers" : "Total"} <strong>{summaryText}</strong></span>
+              </StickySummaryPanel>
+            )}
             {/* Offline/Online status */}
             {!isOnline && (
               <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3">
@@ -891,11 +889,11 @@ export default function AgentClients() {
               <div className="space-y-5 animate-in fade-in slide-in-from-right-4 duration-300">
                 {/* Mode toggle */}
                 <div className="flex rounded-xl bg-[#F1F5F9] p-1 gap-1">
-                  <button type="button" onClick={() => setBatchMode(false)}
+                  <button type="button" aria-pressed={!batchMode} onClick={() => setBatchMode(false)}
                     className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex-1 ${!batchMode ? "bg-white text-[#2D3199] shadow-sm" : "text-[#64748B]"}`}>
                     👤 Single Client
                   </button>
-                  <button type="button" onClick={() => setBatchMode(true)}
+                  <button type="button" aria-pressed={batchMode} onClick={() => setBatchMode(true)}
                     className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex-1 flex items-center justify-center gap-1.5 ${batchMode ? "bg-white text-[#2D3199] shadow-sm" : "text-[#64748B]"}`}>
                     👥 Batch (up to 10)
                     <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wider ${batchMode ? "bg-[#2D3199]/10" : "bg-[#64748B]/10"}`}>Beta</span>
@@ -1491,9 +1489,9 @@ export default function AgentClients() {
                 
                 <div className="space-y-4">
                   <h3 className="text-sm font-black border-b border-[#E2E8F0] pb-2 text-[#1C1F66]">Basic Information</h3>
-                  <div className="grid grid-cols-5 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {show("civility") && (
-                      <div className="col-span-2 space-y-1.5">
+                      <div className="min-w-0 space-y-1.5">
                         <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("civility", "Title")}</Label>
                         <Select value={form.civility} onValueChange={v => set("civility", v)}>
                           <SelectTrigger className="rounded-xl border-[#E2E8F0] h-12 bg-white"><SelectValue placeholder="—" /></SelectTrigger>
@@ -1502,7 +1500,7 @@ export default function AgentClients() {
                       </div>
                     )}
                     {show("firstName") && (
-                      <div className="col-span-3 space-y-1.5">
+                      <div className="min-w-0 space-y-1.5">
                         <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">{lbl("firstName", "First Name")}</Label>
                         <Input value={form.firstName} onChange={e => set("firstName", e.target.value)} placeholder="Abubakar" className={`rounded-xl h-12 ${aiClass("firstName")}`} />
                       </div>
@@ -1540,7 +1538,7 @@ export default function AgentClients() {
                   {/* Pilgrim Type selector */}
                   <div className="space-y-1.5">
                     <Label className="text-[10px] font-black text-[#64748B] uppercase tracking-wider">Pilgrim Type</Label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {([["adult", "Adult", "👤"], ["child", "Child (2-11)", "🧒"], ["infant", "Infant (0-1)", "👶"]] as const).map(([val, label, icon]) => (
                         <button key={val} type="button" onClick={() => setPilgrimType(val)}
                           className={`p-2 rounded-xl border-2 text-center text-[10px] font-bold transition-all ${
@@ -1756,7 +1754,7 @@ export default function AgentClients() {
                           className="rounded-xl border-2 p-3 text-sm font-bold text-slate-700 aria-pressed:border-[#2D3199] aria-pressed:bg-[#EEF0FF] aria-pressed:text-[#2D3199] disabled:opacity-60">
                           {method === "wallet" ? "Wallet" : "Pay Online"}
                           <span className="mt-1 block text-xs font-normal">{method === "wallet"
-                            ? (discountLoading ? "Loading pricing…" : discountError ? "Pricing unavailable" : `₦${walletBalance.toLocaleString()} available`)
+                            ? (discountLoading ? "Loading pricing…" : discountError ? "Pricing unavailable" : walletBalance >= singleTotalPrice ? "Sufficient funds" : "Insufficient funds")
                             : paystackEnabled ? "Paystack" : "Unavailable"}</span>
                         </button>
                       ))}
@@ -1784,7 +1782,7 @@ export default function AgentClients() {
                       <p className="font-bold text-[#2D3199] mb-1">🏦 Wallet Payment</p>
                       <p className="text-[#64748B]">₦{singleTotalPrice.toLocaleString()} will be automatically deducted from your wallet balance to confirm this booking.</p>
                       <p className="text-[#2D3199] font-bold mt-2 pt-2 border-t border-[#2D3199]/10">
-                        Remaining Balance: ₦{Math.max(0, walletBalance - singleTotalPrice).toLocaleString()}
+                        View your remaining balance in Wallet after payment.
                       </p>
                     </div>
                   )}
@@ -1925,7 +1923,7 @@ export default function AgentClients() {
       {batchCropTarget && (
         <Dialog open={true} onOpenChange={() => { /* forced — cannot dismiss */ }}>
           <DialogContent
-            className="max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0 [&>button]:hidden"
+            className="max-w-xl max-h-[90dvh] p-0 overflow-y-auto bg-white rounded-3xl gap-0 border-0 [&>button]:hidden"
             onInteractOutside={(e: any) => e.preventDefault()}
             onEscapeKeyDown={(e: any) => e.preventDefault()}
           >

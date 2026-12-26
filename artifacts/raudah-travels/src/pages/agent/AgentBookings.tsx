@@ -340,12 +340,11 @@ export default function AgentBookings() {
       {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
           <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">Client Bookings</h1>
           <p className="text-[#64748B] text-sm mt-1">All bookings made through your agency</p>
         </div>
         <Button asChild className="bg-[#FF3B00] hover:bg-[#D63200] text-white rounded-xl font-black gap-2 h-11">
-          <Link href="/agent/clients"><UserPlus className="w-4 h-4" /> Register Client</Link>
+          <Link href="/agent/clients?register=single"><UserPlus className="w-4 h-4" /> Register Client</Link>
         </Button>
       </div>
 
@@ -358,7 +357,7 @@ export default function AgentBookings() {
       </div>}
 
       {/* Filter pills */}
-      <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-2">
         {FILTERS.map((f) => (
           <button
             key={f}
@@ -394,7 +393,7 @@ export default function AgentBookings() {
           <h3 className="font-black text-[#1C1F66] text-lg mb-1">No bookings found</h3>
           <p className="text-[#94A3B8] text-sm mb-6">Register clients from the Packages tab or the Clients page</p>
           <Button asChild className="bg-[#FF3B00] hover:bg-[#D63200] rounded-xl gap-2 text-white font-black">
-            <Link href="/agent/clients"><UserPlus className="w-4 h-4" /> Register Client</Link>
+            <Link href="/agent/clients?register=single"><UserPlus className="w-4 h-4" /> Register Client</Link>
           </Button>
         </div>
       ) : (
