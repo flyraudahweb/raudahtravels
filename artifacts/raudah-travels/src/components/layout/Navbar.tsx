@@ -71,7 +71,7 @@ export function Navbar() {
   const getDashboardLink = () => portalFor(profile?.role ?? "") ?? "/auth/redirect";
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 w-full bg-white/95 backdrop-blur-xl shadow-[0_1px_32px_rgba(45,49,153,0.08)] border-b border-[#DCE3F0]">
+    <header className="raudah-public-header fixed top-0 left-0 right-0 z-50 w-full bg-white/95 backdrop-blur-xl shadow-[0_1px_32px_rgba(45,49,153,0.08)] border-b border-[#DCE3F0]">
       {/* ── Main nav row (aligned with homepage hero & booking card max-w-7xl container) ── */}
       <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between px-4 md:px-8">
         {/* Logo */}

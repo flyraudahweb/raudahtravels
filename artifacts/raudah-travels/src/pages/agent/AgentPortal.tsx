@@ -177,7 +177,7 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
     <div className="flex min-h-screen bg-[#F8FAFC]">
 
       {/* Mobile top header */}
-      <header className="md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4"
+      <header className="raudah-safe-header md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4"
         style={{ background: "linear-gradient(135deg, #12145C 0%, #1E2270 100%)" }}>
         <Link href="/" className="flex items-center gap-2.5">
           <img src="/logo.png" alt="Raudah" className="h-7 w-auto object-contain" style={{ filter: "brightness(0) invert(1)" }} />
@@ -247,7 +247,7 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-auto pb-24 md:pb-0 pt-14 md:pt-0">
+      <main className="flex-1 overflow-auto raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0">
         <div className="p-6 md:p-8 max-w-5xl mx-auto">
           <Switch>
             <Route path="/agent" component={AgentOverview} />
@@ -269,7 +269,7 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
       </main>
 
       {/* Mobile bottom nav */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40">
+      <nav className="raudah-safe-tabs md:hidden fixed bottom-0 left-0 right-0 z-40">
         <div className="bg-white/95 backdrop-blur-xl border-t border-[#E2E8F0] shadow-[0_-8px_32px_rgba(45,49,153,0.10)]">
           <div className="flex items-stretch h-16">
             {mobileNav.map((item) => (

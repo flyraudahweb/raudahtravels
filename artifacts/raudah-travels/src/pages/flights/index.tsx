@@ -1,7 +1,8 @@
+import { lazy } from "react";
 import { Switch, Route } from "wouter";
 import TravelSearchPage from "@/components/ota/TravelSearchPage";
 import TravelCheckout from "@/components/ota/TravelCheckout";
-import TravelBooking from "@/components/ota/TravelBooking";
+const TravelBooking = lazy(() => import("@/components/ota/TravelBooking"));
 
 export default function FlightsModule() {
   return (

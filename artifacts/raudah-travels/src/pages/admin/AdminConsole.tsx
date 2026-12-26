@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { deskDraft } from "@/lib/deskDraft";
 import { Redirect, Switch, Route, useRoute, useLocation } from "wouter";
 import { Link } from "wouter";
@@ -8,38 +8,7 @@ import { AccountStatus } from "@/components/AccountGate";
 import { basePath } from "@/App";
 import { type UserProfile, useGetMyPermissions, getGetMyPermissionsQueryKey } from "@workspace/api-client-react";
 import { useState, createContext, useContext, useMemo } from "react";
-import AdminOverview from "./AdminOverview";
-import AdminPackages from "./AdminPackages";
-import AdminPayments from "./AdminPayments";
-import AdminPilgrims from "./AdminPilgrims";
-import AdminGroundStaff from "./AdminGroundStaff";
-import AdminBookings from "./AdminBookings";
-import AdminAgents from "./AdminAgents";
-import AdminCommissionPayments from "./AdminCommissionPayments";
-import AdminAnalytics from "./AdminAnalytics";
-import AdminSupport from "./AdminSupport";
-import AdminStaff from "./AdminStaff";
-import AdminBankAccounts from "./AdminBankAccounts";
-import AdminActivity from "./AdminActivity";
-import AdminAmendments from "./AdminAmendments";
-import AdminAiRegistrations from "./AdminAiRegistrations";
-import AdminVisaManagement from "./AdminVisaManagement";
-import AdminIdTags from "./AdminIdTags";
-import AdminTeamChat from "./AdminTeamChat";
-import AdminBookingForm from "./AdminBookingForm";
-import AdminSettings from "./AdminSettings";
-import AdminEnquiries from "./AdminEnquiries";
-import AdminAiAssistant from "./AdminAiAssistant";
-import AdminBookPilgrim from "./AdminBookPilgrim";
-import AdminPassports from "./AdminPassports";
-import AdminBackup from "./AdminBackup";
-import AdminUsers from "./AdminUsers";
-import AdminOta from "./AdminOta";
-import AdminDocumentLibrary, { useDocumentLibraryAccess } from "./AdminDocumentLibrary";
-import AdminOtaFollowups from "./AdminOtaFollowups";
-import AdminOtaReservations from "./AdminOtaReservations";
-import AdminOtaApi from "./AdminOtaApi";
-import AdminEhajj from "./AdminEhajj";
+import { useDocumentLibraryAccess } from "./documentLibraryAccess";
 import { useEhajjAccess } from "@/lib/ehajj";
 import {
   LayoutDashboard, Package, CreditCard, Users, BookOpen, UserCheck,
@@ -51,6 +20,39 @@ import {
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+
+const AdminOverview = lazy(() => import("./AdminOverview"));
+const AdminPackages = lazy(() => import("./AdminPackages"));
+const AdminPayments = lazy(() => import("./AdminPayments"));
+const AdminPilgrims = lazy(() => import("./AdminPilgrims"));
+const AdminGroundStaff = lazy(() => import("./AdminGroundStaff"));
+const AdminBookings = lazy(() => import("./AdminBookings"));
+const AdminAgents = lazy(() => import("./AdminAgents"));
+const AdminCommissionPayments = lazy(() => import("./AdminCommissionPayments"));
+const AdminAnalytics = lazy(() => import("./AdminAnalytics"));
+const AdminSupport = lazy(() => import("./AdminSupport"));
+const AdminStaff = lazy(() => import("./AdminStaff"));
+const AdminBankAccounts = lazy(() => import("./AdminBankAccounts"));
+const AdminActivity = lazy(() => import("./AdminActivity"));
+const AdminAmendments = lazy(() => import("./AdminAmendments"));
+const AdminAiRegistrations = lazy(() => import("./AdminAiRegistrations"));
+const AdminVisaManagement = lazy(() => import("./AdminVisaManagement"));
+const AdminIdTags = lazy(() => import("./AdminIdTags"));
+const AdminTeamChat = lazy(() => import("./AdminTeamChat"));
+const AdminBookingForm = lazy(() => import("./AdminBookingForm"));
+const AdminSettings = lazy(() => import("./AdminSettings"));
+const AdminEnquiries = lazy(() => import("./AdminEnquiries"));
+const AdminAiAssistant = lazy(() => import("./AdminAiAssistant"));
+const AdminBookPilgrim = lazy(() => import("./AdminBookPilgrim"));
+const AdminPassports = lazy(() => import("./AdminPassports"));
+const AdminBackup = lazy(() => import("./AdminBackup"));
+const AdminUsers = lazy(() => import("./AdminUsers"));
+const AdminOta = lazy(() => import("./AdminOta"));
+const AdminDocumentLibrary = lazy(() => import("./AdminDocumentLibrary"));
+const AdminOtaFollowups = lazy(() => import("./AdminOtaFollowups"));
+const AdminOtaReservations = lazy(() => import("./AdminOtaReservations"));
+const AdminOtaApi = lazy(() => import("./AdminOtaApi"));
+const AdminEhajj = lazy(() => import("./AdminEhajj"));
 
 /* ── Sidebar collapse context ─────────────────────────────────────────────── */
 
@@ -353,7 +355,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
       <div className="flex min-h-screen bg-[#F0F2FF]">
 
         {/* ── Mobile top header ── */}
-        <header className="md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4"
+        <header className="raudah-safe-header md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4"
           style={{ background: "linear-gradient(135deg, #12145C 0%, #1E2270 100%)" }}>
           <Link href="/" className="flex items-center gap-2.5">
             <img src="/logo.png" alt="Raudah" className="h-7 w-auto object-contain" style={{ filter: "brightness(0) invert(1)" }} />
@@ -475,13 +477,14 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         </aside>
 
         {/* ── Content ── */}
-        <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} pb-24 md:pb-0 pt-14 md:pt-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
+        <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
           <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
             {unassigned ? (
               <p className="rounded-xl bg-white p-5 text-sm text-slate-700">
                 {currentPage === "/admin" ? "Choose an assigned page from the menu." : "Ask an administrator for access to this page."}
               </p>
-            ) : <Switch>
+            ) : <Suspense fallback={<p role="status" className="py-8 text-center text-[#2D3199]">Loading page…</p>}>
+            <Switch>
               <Route path="/admin/ota" component={AdminOta} />
               <Route path="/admin/document-library" component={AdminDocumentLibrary} />
               <Route path="/admin/ota-follow-ups" component={AdminOtaFollowups} />
@@ -518,12 +521,13 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
                 {profile?.role === "super_admin" ? <AdminBackup /> : <Redirect to="/admin" replace />}
               </Route>
               <Route><Redirect to="/admin" replace /></Route>
-            </Switch>}
+            </Switch>
+            </Suspense>}
           </div>
         </main>
 
         {/* Mobile bottom nav */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40">
+        <nav className="raudah-safe-tabs md:hidden fixed bottom-0 left-0 right-0 z-40">
           <div className="bg-white/95 backdrop-blur-xl border-t border-[#E2E8F0] shadow-[0_-8px_32px_rgba(45,49,153,0.10)]">
             <div className="flex items-stretch h-16">
               {mobileNav.map(item => <MobileNavItem key={item.href} {...item} />)}

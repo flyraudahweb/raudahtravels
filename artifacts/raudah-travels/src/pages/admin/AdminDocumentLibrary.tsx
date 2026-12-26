@@ -1,3 +1,5 @@
+import { api, base, type Department, useDocumentLibraryAccess } from "./documentLibraryAccess";
+export { useDocumentLibraryAccess } from "./documentLibraryAccess";
 import {
   lazy,
   Suspense,
@@ -40,7 +42,6 @@ import DocumentUploadQueue, {
 } from "./DocumentUploadQueue";
 
 const DocumentPdfPreview = lazy(() => import("./DocumentPdfPreview"));
-const base = "/api/admin/document-library";
 const field =
   "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
 const button =
@@ -72,7 +73,6 @@ type Scope = {
   customerId?: string;
   paymentId?: string;
 };
-type Department = { id: string; name: string; permissions: string[] };
 type Item = {
   id: string;
   department_id: string;
@@ -146,15 +146,6 @@ type Activity = {
   hasMore: boolean;
 };
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(base + path, { ...options, cache: "no-store" });
-  if (!response.ok)
-    throw new Error(
-      (await response.json().catch(() => ({}))).error ||
-        "Document library unavailable.",
-    );
-  return response.json();
-}
 const write = <T,>(path: string, body: unknown, method = "POST") =>
   api<T>(path, {
     method,
@@ -454,18 +445,6 @@ function FolderInfo({
   );
 }
 
-export function useDocumentLibraryAccess() {
-  const { user, isSignedIn } = useUser();
-  return useQuery({
-    queryKey: ["document-library", user?.id, "departments"],
-    enabled: !!isSignedIn && !!user?.id,
-    gcTime: 0,
-    queryFn: ({ signal }) =>
-      api<{ departments: Department[]; superAdmin: boolean }>("/departments", {
-        signal,
-      }),
-  });
-}
 export function DocumentLibraryPanel({ scope }: { scope: Scope }) {
   const access = useDocumentLibraryAccess();
   const [open, setOpen] = useState(false);

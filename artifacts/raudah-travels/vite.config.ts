@@ -35,6 +35,23 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: path.resolve(import.meta.dirname, "dist/public"),
       emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          // Keep shared dependencies out of lazy feature chunks and the entry module.
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            if (id.includes("commonjsHelpers.js")) return "vendor-interop";
+            const pkg = id.split("/node_modules/").pop();
+            if (!pkg || pkg === id) return;
+            if (/^(react|react-dom|scheduler)\//.test(pkg)) return "vendor-react";
+            if (/^(react-is|use-sync-external-store|tslib|cookie|js-cookie|swr|dequal|glob-to-regexp|use-callback-ref|use-sidecar|react-remove-scroll|react-remove-scroll-bar|react-style-singleton|aria-hidden|get-nonce|detect-node-es|@floating-ui|@emotion|@swc|@tanstack)\//.test(pkg)) return "vendor-shared";
+            if (pkg.startsWith("@clerk/")) return "vendor-clerk";
+            if (pkg.startsWith("@radix-ui/")) return "vendor-radix";
+            if (/^(recharts|recharts-scale|victory-vendor)\//.test(pkg)) return "vendor-charts";
+            if (/^(jspdf|jspdf-autotable|html2canvas)\//.test(pkg)) return "vendor-pdf";
+          },
+        },
+      },
     },
     server: {
       port,

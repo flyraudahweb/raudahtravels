@@ -21,7 +21,7 @@ import SignInPage from "@/pages/auth/SignInPage";
 import SignUpPage from "@/pages/auth/SignUpPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
 import AccountGate, { AuthEntry } from "@/components/AccountGate";
-import TravelBooking from "@/components/ota/TravelBooking";
+const TravelBooking = lazy(() => import("@/components/ota/TravelBooking"));
 
 const UserDashboard = lazy(() => import("@/pages/dashboard/UserDashboard"));
 const AgentPortal = lazy(() => import("@/pages/agent/AgentPortal"));

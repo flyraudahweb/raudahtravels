@@ -472,7 +472,7 @@ export default function Home() {
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Chat on WhatsApp"
-        className={`fixed bottom-6 right-6 z-50 flex items-center gap-2 bg-[#25D366] text-white rounded-full shadow-2xl hover:bg-[#20b958] hover:scale-105 active:scale-95 px-4 py-3.5 group transition-all duration-500 ${
+        className={`fixed bottom-[calc(1.5rem+var(--raudah-safe-bottom))] right-6 z-50 flex items-center gap-2 bg-[#25D366] text-white rounded-full shadow-2xl hover:bg-[#20b958] hover:scale-105 active:scale-95 px-4 py-3.5 group transition-all duration-500 ${
           showWhatsApp
             ? "opacity-100 translate-y-0 pointer-events-auto"
             : "opacity-0 translate-y-4 pointer-events-none"

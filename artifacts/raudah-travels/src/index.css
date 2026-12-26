@@ -261,3 +261,57 @@
   body [data-ota-print], body [data-ota-print] * { visibility: visible; }
   body [data-ota-print] { position: absolute; inset: 0 0 auto; width: 100%; margin: 0; }
 }
+
+/* Shared portal foundations. Keep the existing theme and print rules independent. */
+:root {
+  --raudah-indigo: #2D3199;
+  --raudah-indigo-hover: #25297F;
+  --raudah-navy: #1C1F66;
+  --raudah-navy-deep: #12145C;
+  --raudah-indigo-tint: #EEF0FF;
+  --raudah-header-band: #F8F9FF;
+  --raudah-canvas: #F6F8FE;
+  --raudah-border: #DCE3F0;
+  --raudah-orange: #FF3B00;
+  --raudah-orange-warm: #F46421;
+  --raudah-orange-text: #C42D00;
+  --raudah-orange-dark-bg: #FF8149;
+  --raudah-orange-tint: #FFF2ED;
+  --raudah-ink: #0F172A;
+  --raudah-body: #334155;
+  --raudah-muted: #64748B;
+  --raudah-safe-top: env(safe-area-inset-top, 0px);
+  --raudah-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.raudah-card {
+  border: 1px solid var(--raudah-border);
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 2px 16px rgba(45,49,153,.06);
+}
+.raudah-gradient {
+  background: linear-gradient(135deg, var(--raudah-navy-deep), var(--raudah-navy) 55%, var(--raudah-indigo));
+}
+.raudah-safe-tabs { padding-bottom: var(--raudah-safe-bottom); background: #fff; }
+@media screen and (width < 768px) {
+  .raudah-safe-header {
+    padding-top: var(--raudah-safe-top);
+    height: calc(3.5rem + var(--raudah-safe-top));
+  }
+  .raudah-safe-main {
+    padding-top: calc(3.5rem + var(--raudah-safe-top));
+    padding-bottom: calc(6rem + var(--raudah-safe-bottom));
+  }
+}
+@media screen and (width < 1024px) {
+  .raudah-surface :is(input, select, textarea) { font-size: max(16px, 1rem); }
+}
+
+/* A fixed public header and the content behind it need the same notch offset. */
+@media screen {
+  .raudah-public-header,
+  #root:has(.raudah-public-header) {
+    padding-top: var(--raudah-safe-top);
+  }
+}
