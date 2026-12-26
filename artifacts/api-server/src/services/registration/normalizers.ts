@@ -99,3 +99,9 @@ export function maskPhone(value: string | null | undefined): string {
   if (n.length <= 4) return "****";
   return n.slice(0, 3) + "****" + n.slice(-2);
 }
+
+/** Mask all but the last three characters in customer and staff chat replies. */
+export function maskedPassport(value: unknown) {
+  const number = typeof value === "string" ? value.trim() : "";
+  return number.length > 3 ? "••••" + number.slice(-3) : "••••";
+}

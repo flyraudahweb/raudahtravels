@@ -1,3 +1,4 @@
+import { maskedPassport } from "../registration/normalizers";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -632,7 +633,7 @@ export async function notifyAgentWalletRequest(
       "",
       `• Pilgrim: ${pilgrimName}`,
       ...(params.booking.passportNumber
-        ? [`• Passport No.: ${params.booking.passportNumber}`]
+        ? [`• Passport No.: ${maskedPassport(params.booking.passportNumber)}`]
         : []),
       ...(packageName ? [`• Package: ${packageName}`] : []),
       ...(walletAddonSummary ? [`• Special Upgrades: ${walletAddonSummary}`] : []),
@@ -645,8 +646,9 @@ export async function notifyAgentWalletRequest(
       }`,
       "",
       link.channel === "telegram"
-        ? `Tap Approve below to authorize for 1 hour, or reply /approve_wallet ${bookingRef} 6h / 24h. You can also review in Agent Portal → Wallet.`
+        ? `Tap Approve below to authorize for 1 hour or tap Decline. You can also review in Agent Portal → Wallet.`
         : `Reply /approve_wallet ${bookingRef} to approve for 1 hour, or /decline_wallet ${bookingRef} to decline. You can also review in Agent Portal → Wallet.`,
+      `For a different duration, send /approve_wallet ${bookingRef} 15m or replace 15m with 6h or 24h.`,
     ];
 
     const snap16 = params.snapshot.slice(0, 16);

@@ -4177,6 +4177,18 @@ describe("real PostgreSQL + Express E2E layer", () => {
     });
   });
 
+  it("explains tracking and agent linking according to the actual channel", async () => {
+    await waTurn("2348091123344", "/help");
+    const wa = mocks.twilioSend.mock.calls.at(-1)?.[1].text;
+    expect(wa).toContain("payment, visa and ticket progress");
+    expect(wa).toContain("/agent YOUR_CODE");
+    await tgTurn("98712345", "/help");
+    const tg = mocks.telegramSend.mock.calls.at(-1)?.[1].text;
+    expect(tg).toContain("recent registration statuses");
+    expect(tg).not.toContain("/agent YOUR_CODE");
+    expect(tg).toContain("/link LINK-");
+  });
+
   it("keeps the 4-step WhatsApp flow intact while supporting optional Special Requests, Join total-lead greetings, Telegram toggles, and visa_only pruning", async () => {
     // 1. WhatsApp Sandbox "Join total-lead" greeting shows Welcome Menu instead of saving as pilgrim name
     const waUser = "2348091112233";
@@ -4521,6 +4533,9 @@ describe("real PostgreSQL + Express E2E layer", () => {
       .map(([, r]) => String(r?.text || ""))
       .join("\n");
     expect(agentWalletReqText).toContain("Wallet Approval Request");
+    expect(agentWalletReqText).not.toContain("E88776655");
+    expect(agentWalletReqText).toContain("••••655");
+    expect(agentWalletReqText).toContain(`/approve_wallet ${agBk.reference} 15m`);
     expect(agentWalletReqText).toContain("2-Person Room Upgrade (+₦500,000)");
     expect(agentWalletReqText).toContain("Speed Train (+₦200,000)");
     expect(agentWalletReqText).toContain("Elderly pilgrim wheelchair");

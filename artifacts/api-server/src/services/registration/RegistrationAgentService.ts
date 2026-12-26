@@ -1,3 +1,4 @@
+import { maskedPassport } from "./normalizers";
 import { registrationDb as db, runOutsideTransaction } from "./database";
 import { getRegistrationConfig } from "./config";
 import { availablePackages } from "./packages";
@@ -262,11 +263,6 @@ function normalizeDepartmentToken(token: string): StaffDepartment | null {
     return t;
   }
   return null;
-}
-
-function maskedPassport(value: unknown) {
-  const number = typeof value === "string" ? value.trim() : "";
-  return number.length > 3 ? "••••" + number.slice(-3) : "••••";
 }
 
 function isLinkedStaff(actor: ResolvedChannelActor): boolean {
@@ -718,7 +714,7 @@ function buildLinkedGreetingReply(channel: AiChannel, actor: ResolvedChannelActo
   };
 }
 
-function buildHelpGuideText(actor: ResolvedChannelActor): string {
+function buildHelpGuideText(actor: ResolvedChannelActor, channel: AiChannel): string {
   const lines = [
     "FlyRaudah Registration Guide",
     "",
@@ -727,8 +723,8 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
     "2. Enter the contact phone number.",
     "3. Choose a package (or select 'Let staff choose').",
     actor.canDirectBook
-      ? "4. Review the summary and choose 'Confirm & Book Now' (instant booking) or 'Submit for Review'."
-      : "4. Review the summary and tap 'Yes, submit'.",
+      ? "4. Send the passport photo if prompted. Review the summary and choose 'Confirm & Book Now' (instant booking) or 'Submit for Review'."
+      : "4. Send the passport photo if prompted. Review the summary and tap 'Yes, submit'.",
     "",
     "Quick commands:",
     "• /menu — Show the main menu anytime (keeps your active draft)",
@@ -761,12 +757,15 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
           "• /pay_link <REF> — Generate a full-amount Paystack link for your agency booking",
           "• /pay_my_wallet <REF> — Pay your agency booking instantly from your Agent Wallet",
           "• /approvals — View pending & active Agent Wallet approval requests",
-          "• /approve_wallet <REF> [1h|6h|24h] — Approve a wallet debit request",
+          "• /approve_wallet <REF> [15m|1h|6h|24h] — Approve a wallet debit request",
           "• /decline_wallet <REF> — Decline a wallet approval request",
           "• /revoke_wallet <REF> — Revoke an unused wallet approval",
         ]
       : []),
-    "• /my — View recent registrations and references\n• /track — Check payment, visa and ticket progress",
+    "• /my — View recent registrations and references",
+    channel === "whatsapp" && actor.actorRole === "user"
+      ? "• /track — Check payment, visa and ticket progress for your WhatsApp bookings"
+      : "• /track — Show recent registration statuses and references",
     "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
     "• /human — Pause bot & request live assistance from a FlyRaudah team member",
     "• /bot — Resume the automated assistant after human support",
@@ -776,8 +775,11 @@ function buildHelpGuideText(actor: ResolvedChannelActor): string {
     "• /cancel — Cancel current draft and start over",
     "• /whoami — View your connected Staff/Agent/Pilgrim account",
     ...(actor.isLinked
-      ? ["• /unlink — Disconnect your Staff/Agent account from this chat"]
-      : ["• /agent YOUR_CODE — Connect your Travel Agent account on WhatsApp"]),
+      ? ["• /unlink — Disconnect your account from this chat"]
+      : [
+          "• /link LINK-… — Send the private code from your portal",
+          ...(channel === "whatsapp" ? ["• /agent YOUR_CODE — Connect from your registered agent phone"] : []),
+        ]),
     "• /help — Show this guide anytime",
     "",
     actor.actorRole === "staff"
@@ -1437,7 +1439,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       return {
         session,
         deduped: false,
-        reply: { text: buildHelpGuideText(actor), buttons },
+        reply: { text: buildHelpGuideText(actor, msg.channel), buttons },
       };
     }
 
@@ -3408,6 +3410,7 @@ async function renderAgentWalletReviewPrompt(
         session.channel === "telegram"
           ? "Tap below to approve for 1 hour or decline."
           : `Reply /approve_wallet ${refLabel} to confirm approval for 1 hour, or /decline_wallet ${refLabel} to decline.`,
+        `For a different duration, send /approve_wallet ${refLabel} 15m or replace 15m with 6h or 24h.`,
       ].join("\n"),
       buttons,
     },
