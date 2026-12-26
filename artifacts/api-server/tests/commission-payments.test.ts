@@ -1,3 +1,4 @@
+import { trackTestPool } from "./helpers/test-pool";
 import {
   afterAll,
   beforeAll,
@@ -75,6 +76,8 @@ async function api(
   return { status: res.status, json };
 }
 
+let closeTestPool: (() => Promise<void>) | undefined;
+
 beforeAll(async () => {
   const port = await new Promise<number>((resolve) => {
     const socket = createServer();
@@ -102,6 +105,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = `postgresql://postgres:test-only@127.0.0.1:${port}/commissions_test`;
 
   dbModule = await import("@workspace/db");
+  closeTestPool = trackTestPool(dbModule.pool);
   const root = path.resolve(process.cwd(), "../..");
   const schema = execFileSync(
     process.execPath,
@@ -150,7 +154,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (dbModule) await dbModule.pool.end();
+  await closeTestPool?.();
   if (pg) await pg.stop();
   if (
     directory &&

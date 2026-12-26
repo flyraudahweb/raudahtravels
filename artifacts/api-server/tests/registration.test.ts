@@ -1,3 +1,4 @@
+import { trackTestPool } from "./helpers/test-pool";
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,6 +32,8 @@ let packageId: string;
 let sequence = 0;
 const jpg = Buffer.from([255, 216, 255, 0]).toString("base64");
 
+let closeTestPool: (() => Promise<void>) | undefined;
+
 beforeAll(async () => {
   const port = await new Promise<number>((resolve) => {
     const socket = createServer();
@@ -49,6 +52,7 @@ beforeAll(async () => {
   process.env.WHATSAPP_PHONE_NUMBER_ID = "123456"; process.env.WHATSAPP_REVIEW_TEMPLATE = "test_review";
   process.env.TELEGRAM_BOT_TOKEN = "test"; process.env.TELEGRAM_WEBHOOK_SECRET = "test-secret";
   dbModule = await import("@workspace/db");
+  closeTestPool = trackTestPool(dbModule.pool);
   const root = path.resolve(process.cwd(), "../..");
   const schema = execFileSync(process.execPath, [path.join(root, "lib/db/node_modules/drizzle-kit/bin.cjs"), "export", "--config=./drizzle.config.ts"],
     { cwd: path.join(root, "lib/db"), env: { ...process.env }, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
@@ -80,7 +84,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (dbModule) await dbModule.pool.end();
+  await closeTestPool?.();
   if (pg) await pg.stop();
   if (directory && path.dirname(directory) === tmpdir() && path.basename(directory).startsWith("raudah-registration-test-")) await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
 });

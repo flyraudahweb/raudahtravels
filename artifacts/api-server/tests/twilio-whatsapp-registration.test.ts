@@ -1,3 +1,4 @@
+import { trackTestPool } from "./helpers/test-pool";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,6 +84,8 @@ let agentId: string;
 let packageIds: string[];
 let sequence = 0;
 
+let closeTestPool: (() => Promise<void>) | undefined;
+
 beforeAll(async () => {
   const port = await new Promise<number>((resolve) => {
     const socket = createServer();
@@ -125,6 +128,7 @@ beforeAll(async () => {
   process.env.TELEGRAM_BOT_USERNAME = "flyraudah_test_bot";
 
   dbModule = await import("@workspace/db");
+  closeTestPool = trackTestPool(dbModule.pool);
   const root = path.resolve(process.cwd(), "../..");
   const schema = execFileSync(
     process.execPath,
@@ -179,23 +183,8 @@ afterAll(async () => {
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-  if (dbModule) {
-    // Allow any unref'd post-commit timer callbacks to settle before closing pool/pg
-    await new Promise((r) => setTimeout(r, 150));
-    dbModule.pool.on("error", () => {});
-    try {
-      await dbModule.pool.end();
-    } catch {
-      // ignore pool shutdown race
-    }
-  }
-  if (pg) {
-    try {
-      await pg.stop();
-    } catch {
-      // ignore Windows embedded-postgres stop race
-    }
-  }
+  await closeTestPool?.();
+  await pg?.stop();
   if (
     directory &&
     path.dirname(directory) === tmpdir() &&

@@ -1,3 +1,4 @@
+import { trackTestPool } from "./helpers/test-pool";
 import {
   afterAll,
   beforeAll,
@@ -145,6 +146,8 @@ const setupTrace = (phase: string) => {
   if (process.env.OTA_TEST_DEBUG === "1")
     console.info(`[OTA test database] ${phase}`);
 };
+let closeTestPool: (() => Promise<void>) | undefined;
+
 beforeAll(async () => {
   setupTrace("selecting local port");
   const port = await new Promise<number>((resolve) => {
@@ -178,6 +181,7 @@ beforeAll(async () => {
   process.env.PAYSTACK_SECRET_KEY = "sk_test_fake";
   process.env.APP_URL = "https://example.test";
   module = await import("@workspace/db");
+  closeTestPool = trackTestPool(module.pool);
   setupTrace("exporting schema");
   configSchema = (await import("../src/services/ota/config")).configSchema;
   const root = path.resolve(process.cwd(), "../..");
@@ -313,7 +317,7 @@ beforeAll(async () => {
 afterAll(async () => {
   vi.unstubAllGlobals();
   await new Promise<void>((r) => server?.close(() => r()) || r());
-  await module?.pool.end();
+  await closeTestPool?.();
   await pg?.stop();
   if (directory)
     await rm(directory, {
