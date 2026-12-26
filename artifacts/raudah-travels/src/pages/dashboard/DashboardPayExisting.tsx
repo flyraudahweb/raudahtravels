@@ -230,20 +230,20 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
   }
 
   return (
-    <div className="max-w-xl mx-auto space-y-6">
+    <div className="max-w-2xl mx-auto space-y-5 tabular-nums wrap-anywhere">
       <div className="flex items-center gap-3">
         <Button variant="ghost" size="sm" onClick={() => setLocation("/dashboard/bookings")} className="gap-1.5">
           <ChevronLeft className="w-4 h-4" /> Back
         </Button>
       </div>
 
-      <div>
-        <h1 className="text-2xl font-bold font-serif text-primary">Complete Payment</h1>
-        <p className="text-muted-foreground text-sm mt-1">Pay your outstanding balance securely through Paystack.</p>
+      <div className="raudah-gradient rounded-3xl p-6">
+        <h1 className="text-2xl font-bold text-white">Complete Payment</h1>
+        <p className="text-white/90 text-sm mt-1">Pay your outstanding balance securely through Paystack.</p>
       </div>
 
       {/* Booking summary */}
-      <Card className="border-primary/20">
+      <Card className="raudah-card">
         <CardContent className="p-5 space-y-3">
           <div className="flex items-start justify-between gap-4">
             <div className="flex-1 min-w-0">
@@ -295,7 +295,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
       <Button
         onClick={handleSubmit}
         disabled={processing || !canPay}
-        className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-6 text-base"
+        className="w-full rounded-xl bg-[#C42D00] hover:bg-[#A42700] text-white font-semibold py-6 text-base"
       >
         {processing ? "Processing…" : loadingPaymentConfig ? "Loading…" : `Pay Online · ₦${amountDue.toLocaleString()}`}
       </Button>

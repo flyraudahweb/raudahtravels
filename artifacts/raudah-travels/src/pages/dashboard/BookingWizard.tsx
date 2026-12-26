@@ -1,3 +1,5 @@
+import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
+import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
 import LoadError from "./LoadError";
@@ -535,29 +537,18 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   }
 
   return (
-    <div className="max-w-2xl mx-auto space-y-8">
+    <div className="pilgrim-wizard space-y-5">
       <div>
-        <h1 className="text-2xl font-serif font-bold text-primary">Book Your Pilgrimage</h1>
-        <p className="text-muted-foreground text-sm mt-1">{pkg.name}</p>
+        <h1 className="text-2xl font-bold text-[#1C1F66]">Book Your Pilgrimage</h1>
+        <p className="mt-1 text-sm text-slate-600">{pkg.name}</p>
       </div>
-
-      {/* Step indicator */}
-      <div className="flex items-center gap-0">
-        {STEPS.map((label, i) => (
-          <div key={label} className="flex items-center flex-1 last:flex-none">
-            <div className={`flex flex-col items-center ${i < STEPS.length - 1 ? "flex-1" : ""}`}>
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold border-2 transition-colors ${i < step ? "bg-primary border-primary text-white" : i === step ? "border-primary text-primary bg-white" : "border-muted-foreground/30 text-muted-foreground/50"}`}>
-                {i < step ? <CheckCircle2 className="w-4 h-4" /> : i + 1}
-              </div>
-              <span className={`text-xs mt-1 hidden sm:block text-center ${i === step ? "text-primary font-medium" : "text-muted-foreground/60"}`}>{label}</span>
-            </div>
-            {i < STEPS.length - 1 && <div className={`h-0.5 flex-1 mx-1 ${i < step ? "bg-primary" : "bg-muted"}`} />}
-          </div>
-        ))}
+      <div className="pilgrim-steps">
+        <JourneyStepper steps={STEPS.map(label => ({label}))} current={step} />
       </div>
-
-      <Card>
-        <CardContent className="p-6">
+      <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
+        <div id="booking-details" tabIndex={-1} className="min-w-0 scroll-mt-32 space-y-5">
+      <Card className="raudah-card">
+        <CardContent className="p-4 sm:p-6">
           {/* Offline/Online detection banner */}
           {!isOnline && (
             <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4">
@@ -1180,18 +1171,18 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
       </Card>
 
       {groupTooLarge && <p role="alert" className="text-sm text-amber-800">Only {seatsLeft} places remain. Reduce your group size or choose another package.</p>}
-      <div className="flex justify-between">
-        <Button variant="outline" onClick={() => setStep(s => s - 1)} disabled={step === 0 || processing}>
+      <div className="flex flex-wrap justify-between gap-2">
+        <Button variant="outline" className="min-h-11" onClick={() => setStep(s => s - 1)} disabled={step === 0 || processing}>
           <ChevronLeft className="w-4 h-4 mr-1" /> Back
         </Button>
         {step < STEPS.length - 1 ? (
-          <Button onClick={handleNext} className="bg-primary" disabled={!isOnline || (step === 3 && groupTooLarge) || (step === 0 && (pilgrimCount > seatsLeft || (schedule.required && !schedule.available.length)))}>
+          <Button onClick={handleNext} className="min-h-11 bg-primary" disabled={!isOnline || (step === 3 && groupTooLarge) || (step === 0 && (pilgrimCount > seatsLeft || (schedule.required && !schedule.available.length)))}>
             {!isOnline ? "No Connection" : <>Continue <ChevronRight className="w-4 h-4 ml-1" /></>}
           </Button>
         ) : (
           <Button
             onClick={() => setShowConfirmDialog(true)}
-            className="min-w-36 bg-accent hover:bg-accent/90 text-accent-foreground"
+            className="min-h-11 min-w-36 bg-[#C42D00] text-white hover:bg-[#A42700]"
             disabled={processing || isFetching || !paystackEnabled || !isOnline}
           >
             {processing ? "Processing…" : loadingPaymentConfig || isFetching ? "Loading…" : `Pay Online · ₦${fullAmount.toLocaleString()}`}
@@ -1199,9 +1190,29 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
         )}
       </div>
 
+        </div>
+        <StickySummaryPanel aboveTabs
+          total={isFetching ? "Updating…" : `₦${fullAmount.toLocaleString()}`}
+          action={<a className="inline-flex min-h-11 items-center rounded-xl bg-[#EEF0FF] px-4 text-sm font-bold text-[#2D3199]" href="#package-total">View total</a>}>
+          <div id="package-total" className="scroll-mt-32 space-y-4 wrap-anywhere" tabIndex={-1}>
+            <h2 className="raudah-gradient -mx-5 -mt-5 rounded-t-2xl p-5 font-bold text-white">Your package</h2>
+            <p className="font-bold text-[#1C1F66]">{pkg.name}</p>
+            {step > 0 && step < 4 && <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />}
+            {isFetching ? <Skeleton className="h-16 w-full" /> :
+              <dl className="space-y-3 text-sm text-slate-700">
+                <div className="flex justify-between gap-3"><dt>Package × {pilgrimCount}</dt><dd>₦{(pkg.price * pilgrimCount).toLocaleString()}</dd></div>
+                {specialRequestTotal > 0 && <div className="flex justify-between gap-3"><dt>Special requests</dt><dd>₦{specialRequestTotal.toLocaleString()}</dd></div>}
+                {childEntries.length > 0 && <div className="flex justify-between gap-3"><dt>Children &amp; infants</dt><dd>₦{childrenTotal.toLocaleString()}</dd></div>}
+                <div className="flex justify-between gap-2 border-t pt-4 text-base font-bold text-[#1C1F66]"><dt>Full amount</dt><dd>₦{fullAmount.toLocaleString()}</dd></div>
+              </dl>}
+            <a className="inline-flex min-h-11 items-center font-bold text-[#2D3199] underline underline-offset-4 lg:hidden" href="#booking-details">Back to booking</a>
+          </div>
+        </StickySummaryPanel>
+      </div>
+
       {/* Booking Confirmation Dialog */}
       <Dialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-2xl wrap-anywhere">
           <DialogHeader>
             <DialogTitle>Confirm Your Booking</DialogTitle>
             <DialogDescription>Please review the details below before proceeding.</DialogDescription>

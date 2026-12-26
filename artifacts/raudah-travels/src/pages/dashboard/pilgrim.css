@@ -1,0 +1,97 @@
+.pilgrim-portal .pilgrim-mini {
+  border-top: 3px solid #f46421;
+  background: radial-gradient(circle at 100% 0%, #eef0ff, white 60%);
+}
+.pilgrim-portal header > div > div:first-child { font-size: .94rem; }
+.pilgrim-portal header > div { gap: .25rem; }
+.pilgrim-portal .pilgrim-pass article { print-color-adjust: exact; }
+.pilgrim-pass canvas { max-width: 100%; height: auto !important; }
+@media (max-width: 639px) {
+  .pilgrim-portal .pilgrim-mini {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: .5rem 1rem;
+    padding: 1rem;
+  }
+  .pilgrim-mini > span:first-child { grid-column: span 2; }
+  .pilgrim-mini > span:last-child { border: 0; padding: 0; }
+  .pilgrim-mini > span:last-child > svg:last-child { display: none; }
+  .pilgrim-mini > span:nth-child(2) { gap: .55rem; }
+  .pilgrim-mini > span:nth-child(2) > span:first-child { width: 2.5rem; height: 2.5rem; }
+  .pilgrim-mini strong { font-size: 1rem; }
+  .pilgrim-portal .pilgrim-pass article { padding: .85rem; }
+  .pilgrim-pass article > img { width: 5rem; }
+  .pilgrim-pass article > div:first-of-type { width: 4rem; height: 4rem; margin-block: .85rem; }
+  .pilgrim-pass article > div:first-of-type img { width: 100%; height: 100%; }
+  .pilgrim-pass article > div:has(canvas) { margin-top: .6rem; }
+  .pilgrim-pass article p { margin-block: .25rem; }
+  .pilgrim-pass article h2 { font-size: 1.125rem; }
+}
+/* Only pilgrim routes use compact horizontal progress. Keep one mounted form. */
+.pilgrim-portal .pilgrim-steps ol {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: .3rem;
+  padding: 1rem .5rem;
+}
+.pilgrim-steps li {
+  min-width: 0;
+  flex-direction: column;
+  text-align: center;
+  gap: .5rem;
+  color: #475569;
+}
+.pilgrim-steps li > div { width: 100%; }
+.pilgrim-steps li > div > svg { display: none; }
+.pilgrim-steps li:not(:last-child) > div::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(50% + 1.5rem);
+  width: max(0px, calc(100% - 2.7rem));
+  height: 2px;
+  background: #dce3f0;
+}
+.pilgrim-steps li > span { font-size: .8rem; line-height: 1.25; }
+.pilgrim-steps li[aria-current] > span { color: #1c1f66; }
+.pilgrim-steps li > div > span > svg { width: 1rem; }
+.pilgrim-portal :is(input, textarea, select, [role="combobox"]) {
+  scroll-margin-block: calc(6rem + var(--raudah-safe-top)) calc(12rem + var(--raudah-safe-bottom));
+}
+.pilgrim-wizard > .grid > aside > div.fixed { bottom: calc(4rem + var(--raudah-safe-bottom) + 1px); }
+.pilgrim-wizard > .grid > aside { padding-bottom: 4rem; }
+.pilgrim-wizard > .grid > aside > .raudah-card { padding: 1.25rem; }
+.pilgrim-portal .raudah-safe-tabs { background: rgb(255 255 255 / .96); backdrop-filter: blur(16px); }
+.pilgrim-portal .raudah-safe-tabs a[aria-current="page"] { background-color: #eef0ff; }
+@media (min-width: 1024px) {
+  .pilgrim-wizard > .grid > aside { padding-bottom: 0; max-height: calc(100dvh - 7rem); overflow-y: auto; border-radius: 1rem; }
+  .pilgrim-wizard > .grid > aside > div.fixed { display: none; }
+}
+@media (max-width: 639px) {
+  .pilgrim-portal .pilgrim-steps ol { padding: .85rem .25rem; }
+  .pilgrim-steps li > span { font-size: .6875rem; overflow-wrap: anywhere; }
+  .pilgrim-steps li > div > span { width: 1.75rem; height: 1.75rem; font-size: .8125rem; }
+  .pilgrim-steps li:not(:last-child) > div::after { left: calc(50% + 1.1rem); width: max(0px, calc(100% - 1.9rem)); }
+  .pilgrim-portal [aria-label="Your journey"] > .raudah-gradient { padding-inline: .75rem; }
+  .pilgrim-wizard :is(button[role="combobox"], input:not([type=checkbox],[type=radio])) { min-height: 44px; }
+}
+/* The scanner is portalled to body. Centre it without scaling the crop coordinates. */
+body:has(.pilgrim-wizard) [role="dialog"]:has(.ReactCrop) {
+  inset: 0;
+  margin: auto;
+  width: min(36rem, 95vw);
+  height: fit-content;
+  max-height: 90dvh;
+  overflow-y: auto;
+  translate: none;
+  transform: none;
+  animation: none;
+}
+@media print {
+  .pilgrim-pass article { background: white; border: 1px solid #dce3f0; break-inside: avoid; }
+  .pilgrim-pass article, .pilgrim-pass article * { color: #1c1f66; }
+  .pilgrim-pass article img { filter: none; }
+  .pilgrim-portal:has(.pilgrim-pass) main { padding: 0; }
+  .pilgrim-portal:has(.pilgrim-pass) .raudah-surface { min-height: 0; }
+}

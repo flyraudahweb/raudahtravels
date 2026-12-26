@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True  # Keep the test harness from marking a clean checkout dirty.
 import travel_cases
+import pilgrim_cases
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright, expect
 
@@ -77,7 +78,7 @@ def run_case(browser, build, out, size, case, baseline_only):
     page.set_default_timeout(25000)
     errors = []
     shots = []
-    member = case == "member" or case in travel_cases.MEMBERS
+    member = case == "member" or case in travel_cases.MEMBERS or case in pilgrim_cases.MEMBERS
     calls = []
     if member:
         page.add_init_script("window.__testMember = true")
@@ -85,6 +86,10 @@ def run_case(browser, build, out, size, case, baseline_only):
     def intercept(route):
         req = route.request
         url = urlsplit(req.url)
+        if case in pilgrim_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/"):
+            reply = pilgrim_cases.response(case, req.method, url.path, calls, PACKAGES[0])
+            if reply is not None:
+                return route.fulfill(json=reply)
         if case in travel_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/ota/"):
             reply = travel_cases.response(case, req.method, url.path, calls)
             if reply is not None:
@@ -140,7 +145,9 @@ def run_case(browser, build, out, size, case, baseline_only):
         page.wait_for_timeout(200)
 
     try:
-        if case in travel_cases.CASES:
+        if case in pilgrim_cases.CASES:
+            pilgrim_cases.exercise(case, page, visit, snap, on_screen, calls, baseline_only, mobile, out)
+        elif case in travel_cases.CASES:
             travel_cases.exercise(case, page, visit, snap, on_screen, calls, baseline_only, mobile, out)
         elif case in ("home", "imagery", "disabled"):
             visit("/", "#home-hero-heading")
@@ -264,6 +271,7 @@ def report(out, results, revision, baseline, baseline_only):
     title = f"FlyRaudah public UI · {revision} · {len(results)-failed}/{len(results)} passed"
     hints = {
         **travel_cases.CASES,
+        **pilgrim_cases.CASES,
         "home": "Home.tsx · Navbar.tsx · TravelSearchForm.tsx",
         "catalogue": "Packages.tsx · PackageCard.tsx",
         "detail": "PackageDetail.tsx · PackageCancellationPolicy",
@@ -351,6 +359,7 @@ def report(out, results, revision, baseline, baseline_only):
 
 def main():
     cli = argparse.ArgumentParser()
+    cli.add_argument("--pilgrim-only", action="store_true", help="Only exercise the pilgrim journey")
     cli.add_argument("--travel-only", action="store_true", help="Only exercise the app and OTA journeys")
     cli.add_argument("--compare", type=Path, help="Earlier report folder")
     cli.add_argument("--baseline-only", action="store_true", help="Capture pre-redesign references without new UI assertions")
@@ -371,7 +380,9 @@ def main():
             cases = [] if args.travel_only else ["home", "catalogue", "detail", "member", "closed", "disabled",
                                                  "imagery", "about", "contact", "faq", "privacy", "terms"]
             for size in SIZES:
-                for case in [*cases, *travel_cases.CASES]:
+                for case in (pilgrim_cases.CASES if args.pilgrim_only else [*cases, *travel_cases.CASES, *([] if args.travel_only else pilgrim_cases.CASES)]):
+                    if case == "pass" and args.baseline_only:
+                        continue
                     try:
                         row = run_case(browser, (TEMP/"build").resolve(), out, size, case, args.baseline_only)
                     except Exception as exc:

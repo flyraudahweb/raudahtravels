@@ -1,3 +1,4 @@
+import { AuthBrand } from "./AuthBrand";
 import { SignIn } from "@clerk/react";
 import { Link } from "wouter";
 import { ArrowLeft, KeyRound } from "lucide-react";
@@ -6,8 +7,11 @@ export default function ForgotPasswordPage() {
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
   return (
-    <div className="min-h-[100dvh] flex flex-col" style={{ background: "linear-gradient(145deg, #F0F2FF 0%, #EEF0FF 100%)" }}>
+    <div className="raudah-surface min-h-[100dvh] flex flex-col pt-[var(--raudah-safe-top)] pb-[var(--raudah-safe-bottom)]" style={{ background: "linear-gradient(145deg, #F0F2FF 0%, #EEF0FF 100%)" }}>
 
+      <div className="flex flex-1">
+      <AuthBrand />
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* Top nav */}
       <div className="flex items-center justify-between px-6 py-4">
         <Link href="/" className="flex items-center gap-2 group">
@@ -38,7 +42,7 @@ export default function ForgotPasswordPage() {
           </div>
 
           {/* Clerk handles the full forgot-password flow */}
-          <div className="bg-white rounded-2xl border border-[#DCE3F0] overflow-hidden">
+          <div className="bg-white rounded-2xl border border-[#DCE3F0]">
             <SignIn
               routing="hash"
               signUpUrl={`${basePath}/sign-up`}
@@ -70,13 +74,15 @@ export default function ForgotPasswordPage() {
             />
           </div>
 
-          <p className="text-center text-xs text-[#94A3B8] mt-6">
+          <p className="text-center text-xs text-[#52617A] mt-6">
             Remember your password?{" "}
             <Link href="/sign-in" className="text-[#2D3199] font-semibold hover:underline">
               Sign in here
             </Link>
           </p>
         </div>
+      </div>
+      </div>
       </div>
     </div>
   );

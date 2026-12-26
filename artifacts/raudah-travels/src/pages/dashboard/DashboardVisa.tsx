@@ -1,8 +1,10 @@
+import { Link } from "wouter";
 import LoadError from "./LoadError";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Plane, Clock, CheckCircle, XCircle, Loader2, ShieldCheck } from "lucide-react";
 
 interface VisaRecord {
+  bookingId?: string;
   id: string;
   status: string;
   visaNumber?: string;
@@ -54,8 +56,8 @@ const STATUS_META: Record<string, { icon: typeof Clock; color: string; bg: strin
   },
 };
 
-export default function DashboardVisa() {
-  const { data, isLoading, isError, isPaused, refetch } = useQuery<{ visas: VisaRecord[] }>({
+export function usePilgrimVisas() {
+  return useQuery<{ visas: VisaRecord[] }>({
     queryKey: ["my-visa"],
     refetchInterval: 60_000,
     queryFn: async ({ signal }) => {
@@ -67,10 +69,14 @@ export default function DashboardVisa() {
     },
   });
 
+}
+
+export default function DashboardVisa() {
+  const { data, isLoading, isError, isPaused, refetch } = usePilgrimVisas();
   const visas = data?.visas ?? [];
 
   return (
-    <div className="p-6 max-w-3xl mx-auto space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       {/* Header */}
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-2xl bg-[#2D3199] flex items-center justify-center shrink-0">
@@ -102,11 +108,15 @@ export default function DashboardVisa() {
             return (
               <div key={visa.id} className="bg-white rounded-2xl border overflow-hidden shadow-sm">
                 {/* Top band */}
-                <div className="px-5 py-4 border-b flex items-start justify-between gap-3">
+                <div className="px-5 py-4 border-b flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-black text-gray-900 text-base leading-tight">
                       {visa.packageName || "Hajj / Umrah Package"}
                     </p>
+                    {visa.bookingId && (
+                      <Link className="inline-flex min-h-11 items-center text-sm font-bold text-[#2D3199] underline underline-offset-4"
+                        href={"/dashboard/card/" + encodeURIComponent(visa.bookingId)}>View pilgrim card</Link>
+                    )}
                     {visa.bookingRef && (
                       <p className="text-xs text-gray-400 font-mono mt-0.5">Booking: {visa.bookingRef}</p>
                     )}
