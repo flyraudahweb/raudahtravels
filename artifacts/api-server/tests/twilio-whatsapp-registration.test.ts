@@ -180,6 +180,9 @@ afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
   if (dbModule) {
+    // Allow any unref'd post-commit timer callbacks to settle before closing pool/pg
+    await new Promise((r) => setTimeout(r, 150));
+    dbModule.pool.on("error", () => {});
     try {
       await dbModule.pool.end();
     } catch {
