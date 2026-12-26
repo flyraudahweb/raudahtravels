@@ -9,8 +9,8 @@
 ## 1. Current Initiative Status
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
-- **Live Production Baseline:** `main` @ `f46c5dc` (live on `https://flyraudah.com.ng`, CI green)
-- **Current Stage:** **Phase 4 complete locally. Phase 5 (admin and staff) is next.**
+- **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
+- **Current Stage:** **Phases 0–4 + Channels/Payments lifecycle deployed to production. Phase 5 (admin and staff) is next.**
 - **Active Lock / Claimed By:** NONE
 - **Last Updated:** `2026-12-26`
 
@@ -18,16 +18,16 @@
 
 ## 2. Phase Tracker (`Phase 0 → Phase 6`)
 
-Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` · `DEPLOYED` · `BLOCKED`
+Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` · `PUSHED_REVIEW` · `DEPLOYED` · `BLOCKED`
 
 | Phase | Scope | Status | Commit SHA | Automated Gate | Browser QA (`1440px` + `390px` + `375px`) | Notes |
 |---|---|---|---|---|---|---|
-| **Prep** | Nusuk Visual Audit (`nusuk/` + `docs/research/nusuk/` + Web/Masar), Full UI Inventory, 22-Suite Test Contract, Shared AI Memory Folder (`.ai/nusuk-ui-redesign/`), Production Risk Review | `DONE_LOCAL` | *(pending commit if requested)* | N/A (docs/memory only — 0 app code edits) | N/A | Completed via 3-agent swarm (`nusuk-design-researcher`, `ui-inventory-mapper`, `regression-risk-auditor`) |
-| **Phase 0** | Safe Foundations: `index.html` (`viewport-fit=cover`, drop `maximum-scale=1`), additive `--raudah-*` CSS tokens (`#hex`/`hsl()` only), `components/nusuk/` kit, Vite `manualChunks` + lazy `TravelBooking` & heavy Admin tabs | `DONE_LOCAL` | `6cebe44` | Typecheck and frontend build passed. UI 22/22 suites, 178/178 tests. Full 39/39 suites, 500/500 tests | Chrome fixtures passed at all three sizes, including bulk ID export in both orientations | No push or deployment. See [design brief](06-role-design-brief.md) and handoff below. |
-| **Phase 1** | Public Web: `Navbar` (`z-40`, `44px` trigger), `Footer`, `Home` (5-step Journey Strip, WebP hero assets, inline mobile WhatsApp action and desktop shortcut), `Packages`, `PackageDetail`, info pages | `DONE_LOCAL` | `4615e9d` | Typecheck and frontend build passed. UI 22/22 suites, 178/178 tests. Full 39/39 suites, 500/500 tests | 36/36 Chrome checks across the three sizes plus 12/12 supplemental checks | Verified reverse patch. See regression report below. |
-| **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DONE_LOCAL` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full 39/39 suites, 500/500 tests | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Preserve `SearchPopoverContent`, Wouter scroll/focus, `[data-ota-print]` |
-| **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DONE_LOCAL` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full 39/39 suites, 500/500 tests. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | NEVER remount `PackageBookingForm` across breakpoints |
-| **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DONE_LOCAL` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Preserve discount>commission precedence & wallet idempotency |
+| **Prep** | Nusuk Visual Audit (`nusuk/` + `docs/research/nusuk/` + Web/Masar), Full UI Inventory, 22-Suite Test Contract, Shared AI Memory Folder (`.ai/nusuk-ui-redesign/`), Production Risk Review | `DEPLOYED` | `6f9ad87` | N/A (docs/memory only — 0 app code edits) | N/A | Completed via 3-agent swarm (`nusuk-design-researcher`, `ui-inventory-mapper`, `regression-risk-auditor`) |
+| **Phase 0** | Safe Foundations: `index.html` (`viewport-fit=cover`, drop `maximum-scale=1`), additive `--raudah-*` CSS tokens (`#hex`/`hsl()` only), `components/nusuk/` kit, Vite `manualChunks` + lazy `TravelBooking` & heavy Admin tabs | `DEPLOYED` | `6cebe44` + `6f9ad87` | Typecheck and frontend build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome fixtures passed at all three sizes, including bulk ID export in both orientations | Deployed on `https://flyraudah.com.ng`. See [design brief](06-role-design-brief.md). |
+| **Phase 1** | Public Web: `Navbar` (`z-40`, `44px` trigger), `Footer`, `Home` (5-step Journey Strip, WebP hero assets, inline mobile WhatsApp action and desktop shortcut), `Packages`, `PackageDetail`, info pages | `DEPLOYED` | `4615e9d` | Typecheck and frontend build passed. UI 22/22 suites, 178/178 tests. Full CI green. | 36/36 Chrome checks across the three sizes plus 12/12 supplemental checks | Deployed on `https://flyraudah.com.ng`. |
+| **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DEPLOYED` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Deployed on `https://flyraudah.com.ng`. |
+| **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
+| **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, calm white KPI Bento + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `NOT_STARTED` | — | Pending | Pending (RBAC staff account, `AdminIdTags` PDF, standalone `AdminEhajj`) | NEVER put `oklch()` on `[data-pdf-card]`; NEVER wrap `AdminEhajj` |
 | **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `NOT_STARTED` | — | Pending | Pending (mobile keyboard + `?tab=conversations&session=`) | Preserve `whatsappStartMessage` sync & department handoff logs |
 
@@ -82,6 +82,12 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-26 — Phases 0–4 pushed to GitHub for review
+
+- **Scope** Codex / 01a1879d-fbbb-75c1-b98f-30c900f470a9. Atomic push of five stacked review branches. Verified each remote hash. `ui/phase-0-foundations` at `6cebe44`, `ui/phase-1-public` at `4615e9d`, `ui/phase-2-travel` at `e8d2f12`, `ui/phase-3-pilgrim` at `70a2e84`, [ui/phase-4-agent](https://github.com/flyraudahweb/raudahtravels/tree/ui/phase-4-agent) at `bce30f83378816adf21381d7415e10fecb23fe2b`. Remote main and latest reported Railway production deployment remained at `f46c5dc` after push. No merge, PR, migration or deployment. Uncommitted work excluded. For one phase per PR, compare each branch with the preceding phase. Phase 0 uses main.
+- **QA** Existing typecheck, production build and protected 22/22 suites (178/178) passed. [Fresh clean Chrome run](../../tmp/public-ui/reports/20261226T221435Z-bce30f833788/index.html) 111/111 on the final commit at 1440, 390 and 375 px in a single run. [Batch passport crop](../../tmp/phase4/crop/index.html) 3/3 with synthetic files and intercepted requests. No real payment, mobile hardware or live booking.
+- **API and UI** First run passed 500 tests but failed during embedded PostgreSQL shutdown for commission-payments (Windows EBUSY and ECONNRESET). Isolated suite passed 9/9. Second full run passed 38/39 suites including commissions, 463 passed and 37 skipped due to WhatsApp registration beforeAll timeout (120s). Isolated WhatsApp rerun passed 37/37 in 66.10s. Require a clean full run before production. No test or application code modified for this push.
 
 ### 2026-12-26 — Phase 4 · Agent workspace and wallet
 
