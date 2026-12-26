@@ -46,11 +46,11 @@ export function TravelShell({ children }: { children: ReactNode }) {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [location]);
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_#eef0ff_0%,_#f8fafc_50%)]">
+    <div className="raudah-surface min-h-[100dvh] bg-[#F6F8FE] print:bg-white">
       <div className="print:hidden">
         <Navbar />
       </div>
-      <main className="mx-auto max-w-7xl px-4 pb-16 pt-28 md:px-8 print:m-0 print:max-w-none print:p-0">
+      <main className="mx-auto max-w-7xl px-4 pb-[calc(7rem+var(--raudah-safe-bottom))] pt-20 md:px-8 md:pt-24 lg:pb-16 print:m-0 print:max-w-none print:p-0">
         {children}
       </main>
       <div className="print:hidden">
@@ -147,7 +147,7 @@ export function FlightItinerary({
                   : "Route details pending"}
               </span>
             </div>
-            <div className="grid grid-cols-[1fr_60px_1fr] items-center gap-3 sm:grid-cols-[1fr_100px_1fr]">
+            <div className="grid grid-cols-[minmax(0,1fr)_48px_minmax(0,1fr)] items-center gap-2 tabular-nums sm:grid-cols-[minmax(0,1fr)_64px_minmax(0,1fr)]">
               <div>
                 <p className="text-2xl font-semibold tracking-tight text-slate-950">
                   {first?.departing_at?.slice(11, 16) || "—"}
@@ -584,16 +584,16 @@ export default function TravelSearchPage({
       <TravelShell>
         <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="mb-2 text-xs font-bold uppercase tracking-[.2em] text-indigo-600">
+            <p className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#2D3199] before:h-0.5 before:w-4 before:bg-[#F46421]">
               Raudah / {kind === "flight" ? "Flights" : "Hotels"}
             </p>
-            <h1 className="text-3xl font-black tracking-tight text-slate-900 md:text-4xl">
+            <h1 className="text-3xl font-bold tracking-tight text-[#1C1F66] md:text-4xl">
               {kind === "flight" ? "Raudah Flights" : "Raudah Hotels"}
             </h1>
           </div>
           <Link
             href="/dashboard/my-trips"
-            className="text-sm font-bold text-indigo-700"
+            className="inline-flex min-h-11 items-center rounded-full border border-[#DCE3F0] bg-white px-4 text-sm font-bold text-[#2D3199] hover:border-[#2D3199]"
           >
             Manage my trips →
           </Link>
@@ -609,14 +609,14 @@ export default function TravelSearchPage({
   return (
     <TravelShell>
       <div
-        className={`${hasSearch ? "mb-4" : "mb-7"} flex flex-wrap items-end justify-between gap-4`}
+        className={`${hasSearch ? "mb-4" : "mb-7"} flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-3xl border border-[#DCE3F0] bg-[#F8F9FF] px-5 py-4 sm:px-7 sm:py-6`}
       >
         <div>
-          <p className="mb-2 text-xs font-bold uppercase tracking-[.2em] text-indigo-600">
+          <p className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[.14em] text-[#2D3199] before:h-0.5 before:w-4 before:bg-[#F46421]">
             Raudah / Explore
           </p>
           <h1
-            className={`${hasSearch ? "text-xl md:text-2xl" : "text-3xl md:text-4xl"} font-black tracking-tight text-slate-900`}
+            className={`${hasSearch ? "text-xl md:text-2xl" : "text-3xl md:text-4xl"} font-bold tracking-tight text-[#1C1F66]`}
           >
             {hasSearch
               ? kind === "flight"
@@ -636,7 +636,7 @@ export default function TravelSearchPage({
         </div>
         <Link
           href="/dashboard/my-trips"
-          className="text-sm font-bold text-indigo-700"
+          className="inline-flex min-h-11 items-center rounded-full border border-[#DCE3F0] bg-white px-4 text-sm font-bold text-[#2D3199] hover:border-[#2D3199]"
         >
           Manage my trips →
         </Link>
@@ -648,11 +648,11 @@ export default function TravelSearchPage({
         compact
         onSearchAgain={() => setAttempt((value) => value + 1)}
       />
-      <details className="mt-4 rounded-xl border bg-white px-4 py-3">
-        <summary className="cursor-pointer text-xs font-semibold text-slate-600">
+      <details className="mt-3 rounded-2xl border border-[#DCE3F0] bg-white px-4">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-600">
           Currency reference rates
         </summary>
-        <div className="mt-3">
+        <div className="pb-4">
           <ExchangeRates />
         </div>
       </details>
@@ -662,7 +662,7 @@ export default function TravelSearchPage({
         aria-label={
           kind === "flight" ? "Flight search results" : "Hotel search results"
         }
-        className="scroll-mt-28 outline-none"
+        className="scroll-mt-[calc(5rem+var(--raudah-safe-top))] outline-none"
       >
         {error && <ErrorMessage message={error} />}
         {partialAvailability && !loading && (
@@ -741,21 +741,21 @@ export default function TravelSearchPage({
                 {results.map((result) => (
                   <article
                     key={result.id}
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-md"
+                    className="flex min-w-0 flex-col overflow-hidden rounded-3xl border border-[#DCE3F0] bg-white shadow-sm transition-shadow hover:shadow-md"
                   >
                     {result.accommodation?.photos?.[0]?.url ? (
                       <img
                         src={result.accommodation.photos[0].url}
                         alt={result.accommodation.name}
-                        className="h-48 w-full object-cover"
+                        className="aspect-[16/10] w-full object-cover"
                         loading="lazy"
                       />
                     ) : (
-                      <div className="flex h-48 items-center justify-center bg-indigo-50">
+                      <div className="flex aspect-[16/10] items-center justify-center bg-[#EEF0FF]">
                         <Building2 size={48} className="text-indigo-300" />
                       </div>
                     )}
-                    <div className="space-y-3 p-5">
+                    <div className="flex flex-1 flex-col gap-3 p-5 wrap-anywhere">
                       <p className="text-sm text-amber-600">
                         {"★".repeat(
                           Math.min(
@@ -764,7 +764,7 @@ export default function TravelSearchPage({
                           ),
                         )}
                       </p>
-                      <h3 className="text-lg font-black text-slate-900">
+                      <h3 className="text-lg font-bold text-[#1C1F66]">
                         {result.accommodation?.name}
                       </h3>
                       <p className="text-sm text-slate-500">
@@ -779,12 +779,12 @@ export default function TravelSearchPage({
                         {result.check_in_date} → {result.check_out_date} ·{" "}
                         {result.rooms} room(s)
                       </p>
-                      <div className="flex items-center justify-between gap-2 border-t pt-4">
+                      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-4">
                         <div>
                           <p className="text-xs text-slate-500">
                             Stay total from
                           </p>
-                          <p className="text-xl font-black text-indigo-950">
+                          <p className="text-xl font-bold text-[#1C1F66] tabular-nums">
                             {money(result.pricing.totalKobo)}
                           </p>
                         </div>
@@ -807,12 +807,12 @@ export default function TravelSearchPage({
       {rates && (
         <section
           ref={ratesSection}
-          className="mt-8 scroll-mt-28 rounded-3xl border-2 border-indigo-100 bg-white p-6"
+          className="mt-8 scroll-mt-[calc(5rem+var(--raudah-safe-top))] rounded-3xl border border-[#DCE3F0] bg-white p-4 wrap-anywhere md:p-6"
         >
           {error && <ErrorMessage message={error} />}
           <div className="mb-5 flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-widest text-indigo-500">
+            <div className="min-w-0 wrap-anywhere">
+              <p className="text-xs font-bold uppercase tracking-widest text-[#2D3199]">
                 Choose your room
               </p>
               <h2 className="text-2xl font-black">
@@ -825,7 +825,7 @@ export default function TravelSearchPage({
                 setBusy("");
                 setRates(null);
               }}
-              className="rounded-lg border px-3 py-2 text-sm"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold text-[#2D3199]"
             >
               Close
             </button>
@@ -846,7 +846,7 @@ export default function TravelSearchPage({
               {room.rates.map((rate: any) => (
                 <div
                   key={rate.id}
-                  className="mb-3 grid gap-5 rounded-xl border p-5 md:grid-cols-[1fr_auto]"
+                  className="mb-3 grid gap-4 rounded-2xl border border-[#DCE3F0] bg-[#F8F9FF] p-4 sm:p-5 md:grid-cols-[minmax(0,1fr)_auto]"
                 >
                   <div>
                     <h4 className="mb-2 font-bold">{rate.name || room.name}</h4>

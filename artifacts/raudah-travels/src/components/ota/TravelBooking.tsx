@@ -329,7 +329,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
         ) : (
           <>
             <BookingSteps step={booking.status === "payment_pending" ? 2 : 3} />
-            <div className="mb-6 rounded-3xl bg-gradient-to-br from-[#16194e] via-[#25297b] to-[#363da0] p-7 text-white shadow-[0_20px_50px_-30px_rgba(45,49,153,0.65)] md:p-10 print:border print:bg-white print:bg-none print:p-6 print:text-slate-950 print:shadow-none">
+            <div className="mb-6 rounded-3xl raudah-gradient p-5 text-white shadow-[0_20px_50px_-30px_rgba(45,49,153,0.65)] md:p-8 print:border print:bg-white! print:bg-none! print:p-6 print:text-slate-950 print:shadow-none">
               <p className="mb-3 text-xs font-bold uppercase tracking-widest text-indigo-200 print:text-slate-600">
                 {booking.kind === "flight"
                   ? "Flight reservation"
@@ -346,7 +346,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
                   <Clock3 className="mt-1 shrink-0 text-amber-300" size={32} />
                 )}
                 <div className="min-w-0">
-                  <h1 className="text-2xl font-black text-white md:text-3xl print:text-slate-950">
+                  <h1 className="text-2xl font-bold tracking-tight text-white md:text-3xl print:text-slate-950">
                     {confirmed
                       ? "Your reservation is confirmed."
                       : booking.status === "payment_pending"
@@ -390,7 +390,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
               </div>
             </div>
             <section
-              className="mb-5 grid gap-5 rounded-2xl border bg-white p-6 sm:grid-cols-[1fr_auto]"
+              className="mb-5 grid gap-5 rounded-2xl border border-[#DCE3F0] bg-white p-5 wrap-anywhere sm:p-6 print:p-6 sm:grid-cols-[1fr_auto]"
               aria-label="Booking next steps"
             >
               <div>
@@ -504,7 +504,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
                 Refresh supplier itinerary and ticket information
               </button>
             )}
-            <section className="mb-5 space-y-5 rounded-2xl border bg-white p-6">
+            <section className="mb-5 space-y-5 rounded-2xl border border-[#DCE3F0] bg-white p-5 wrap-anywhere sm:p-6 print:p-6">
               <div className="flex flex-wrap justify-between gap-3">
                 <h2 className="text-xl font-bold">
                   {provider?.booking_reference || provider?.reference
@@ -597,7 +597,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
               </div>
             </section>
             <section
-              className="mb-5 rounded-2xl border bg-white p-6 print:hidden"
+              className="mb-5 rounded-2xl border border-[#DCE3F0] bg-white p-5 wrap-anywhere sm:p-6 print:p-6 print:hidden"
               aria-label="Booking activity"
             >
               <h2 className="mb-4 text-lg font-bold">Booking activity</h2>
@@ -648,7 +648,7 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
             </div>
             <section
               id="booking-help"
-              className="scroll-mt-28 rounded-2xl border bg-white p-6 print:hidden"
+              className="scroll-mt-28 rounded-2xl border border-[#DCE3F0] bg-white p-5 wrap-anywhere sm:p-6 print:p-6 print:hidden"
             >
               <h2 className="mb-2 text-lg font-bold">
                 Changes, cancellation or booking help

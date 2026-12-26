@@ -12,6 +12,7 @@ import {
 import { money, ota, OtaRequestError, travelButton, travelInput } from "@/lib/ota";
 import { BookingSteps, tripTitle } from "./BookingPresentation";
 import { TravelCancellationPolicy } from "./TravelPolicies";
+import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import { TravelCallback } from "./TravelCallback";
 
 export default function TravelCheckout({
@@ -267,7 +268,7 @@ export default function TravelCheckout({
   if (!isSignedIn)
     return (
       <TravelShell>
-        <div className="mx-auto max-w-lg rounded-3xl border bg-white p-10 text-center">
+        <div className="raudah-card mx-auto max-w-lg p-6 text-center sm:p-10">
           <LockKeyhole className="mx-auto mb-4 text-indigo-600" size={36} />
           <h1 className="mb-3 text-2xl font-black">
             Keep your booking in one place.
@@ -293,7 +294,7 @@ export default function TravelCheckout({
   return (
     <TravelShell>
       <BookingSteps step={1} />
-      <h1 className="mb-7 text-3xl font-black text-slate-900">
+      <h1 className="mb-5 text-2xl font-bold tracking-tight text-[#1C1F66] md:text-3xl">
         {editBookingId
           ? "Edit your checkout"
           : nFlight && !salesEnabled
@@ -306,9 +307,9 @@ export default function TravelCheckout({
         <Loading />
       ) : (
         offer && (
-          <div className="grid items-start gap-6 lg:grid-cols-[1fr_360px]">
+          <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_390px] lg:[&>aside]:max-h-[calc(100dvh-7rem)] lg:[&>aside]:overflow-y-auto lg:[&>aside]:rounded-2xl lg:[&>aside>div.fixed]:hidden">
             {nFlight && !salesEnabled && (
-              <section className="space-y-3 rounded-2xl border bg-white p-6">
+              <section className="space-y-3 raudah-card p-5 sm:p-6">
                 <h2 className="text-lg font-bold">Booking assistance</h2>
                 <p className="text-sm text-slate-600">
                   This fare is available to review. Contact our travel team for
@@ -328,9 +329,9 @@ export default function TravelCheckout({
             <form
               onSubmit={submit}
               hidden={nFlight && !salesEnabled}
-              className="space-y-5"
+              className="min-w-0 space-y-5 [&_input]:scroll-mt-32 [&_input]:scroll-mb-36 [&_select]:scroll-mb-36 [&_textarea]:scroll-mb-36"
             >
-              <section className="rounded-2xl border bg-white p-6">
+              <section className="raudah-card p-5 sm:p-6">
                 <h2 className="mb-4 text-xl font-bold">Contact details</h2>
                 <p className="mb-4 text-sm text-slate-500">
                   Booking updates go to this address. Enter a phone number with
@@ -388,7 +389,7 @@ export default function TravelCheckout({
                   return (
                     <section
                       key={passenger.id || i}
-                      className="rounded-2xl border bg-white p-6"
+                      className="raudah-card p-5 sm:p-6"
                     >
                       <h2 className="mb-2 text-lg font-bold">
                         {kind === "flight"
@@ -564,7 +565,7 @@ export default function TravelCheckout({
                 },
               )}
               {kind === "hotel" && (
-                <label className="block rounded-2xl border bg-white p-6 text-sm">
+                <label className="block raudah-card p-5 sm:p-6 text-sm">
                   Special requests (optional)
                   <textarea
                     name="specialRequests"
@@ -576,7 +577,8 @@ export default function TravelCheckout({
                 </label>
               )}
               <TravelCancellationPolicy kind={kind} offer={offer} />
-              <section className="space-y-4 rounded-2xl border bg-white p-6">
+              <section id="checkout-terms" tabIndex={-1}
+                className="raudah-card scroll-mt-[calc(5rem+var(--raudah-safe-top))] space-y-4 p-5 sm:p-6">
                 {previousFare !== undefined && (
                   <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
                     The fare changed from {money(previousFare)} to <strong>{money(data.pricing.totalKobo)}</strong>.
@@ -621,9 +623,19 @@ export default function TravelCheckout({
                 )}
               </section>
             </form>
-            <aside className="space-y-5 lg:sticky lg:top-28">
-              <section className="rounded-2xl border bg-white p-6">
-                <h2 className="mb-5 text-lg font-bold">Your trip</h2>
+            <StickySummaryPanel
+              total={money(data.pricing.totalKobo)}
+              action={
+                <a href="#checkout-total"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-[#2D3199] px-4 text-sm font-bold text-white hover:bg-[#25297F] focus-visible:ring-2">
+                  Review total <ArrowRight size={16} aria-hidden="true" />
+                </a>
+              }
+            >
+              <section className="mb-5 min-w-0 wrap-anywhere">
+                <h2 className="raudah-gradient -mx-5 -mt-5 mb-5 rounded-t-2xl px-5 py-4 text-lg font-bold text-white">
+                  Your trip
+                </h2>
                 {kind === "flight" ? (
                   <FlightItinerary offer={offer} />
                 ) : (
@@ -656,7 +668,8 @@ export default function TravelCheckout({
                     ))}
                   </>
                 )}
-                <dl className="mt-5 space-y-2 border-t pt-4 text-sm">
+                <dl id="checkout-total" tabIndex={-1}
+                  className="mt-5 scroll-mt-[calc(6rem+var(--raudah-safe-top))] space-y-3 border-t pt-5 text-sm [&>div]:gap-3 [&_dd]:text-right">
                   <div className="flex justify-between">
                     <dt>Travel fare, taxes & markup</dt>
                     <dd>
@@ -669,7 +682,7 @@ export default function TravelCheckout({
                     <dt>Service fee</dt>
                     <dd>{money(data.pricing.feeKobo)}</dd>
                   </div>
-                  <div className="flex justify-between border-t pt-3 text-lg font-black">
+                  <div className="flex justify-between border-t pt-3 text-lg font-bold text-[#1C1F66]">
                     <dt>Pay online</dt>
                     <dd>{money(data.pricing.totalKobo)}</dd>
                   </div>
@@ -681,9 +694,15 @@ export default function TravelCheckout({
                     Sandbox booking · test payments only
                   </p>
                 )}
+                {!(nFlight && !salesEnabled) && (
+                  <a href="#checkout-terms"
+                    className="mt-3 inline-flex min-h-11 items-center text-sm font-bold text-[#2D3199] underline underline-offset-4 lg:hidden">
+                    Back to terms and payment
+                  </a>
+                )}
               </section>
               {callback}
-              <div className="rounded-2xl bg-indigo-50 p-5 text-sm text-indigo-900">
+              <div className="mt-4 rounded-2xl bg-[#F6F8FE] p-4 text-sm text-[#1C1F66] wrap-anywhere">
                 <h3 className="font-bold">Need a hand?</h3>
                 <p className="mt-2">
                   {config?.supportEmail ||
@@ -691,7 +710,7 @@ export default function TravelCheckout({
                 </p>
                 <p>{config?.supportPhone}</p>
               </div>
-            </aside>
+            </StickySummaryPanel>
           </div>
         )
       )}

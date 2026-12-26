@@ -11,9 +11,11 @@ import { ota } from "@/lib/ota";
 export default function TravelUpdates({
   operations = false,
   limit = 5,
+  compact = false,
 }: {
   operations?: boolean;
   limit?: number;
+  compact?: boolean;
 }) {
   const { data: profile } = useGetProfile();
   const allowed = !!profile && (!operations || profile.role === "super_admin");
@@ -21,13 +23,27 @@ export default function TravelUpdates({
   const [error, setError] = useState(""),
     [busy, setBusy] = useState<string | null>(null);
   const query = useQuery({
-    queryKey: ["ota", "updates"],
+    queryKey: compact ? ["ota", "updates", profile?.id] : ["ota", "updates"],
     queryFn: () => ota("/updates"),
     enabled: allowed,
-    refetchInterval: 30000,
+    refetchInterval: compact ? false : 30000,
   });
   if (!allowed) return null;
   const rows = query.data?.updates || [];
+  if (compact) {
+    if (query.error || !Array.isArray(rows)) return null;
+    const update = rows.find((item: { isRead: boolean; link?: string }) =>
+      item?.isRead === false && typeof item.link === "string" && item.link.startsWith("/travel/bookings/"));
+    if (!update) return null;
+    return (
+      <Link href={update.link}
+        className="mt-4 inline-flex min-h-11 max-w-full items-center gap-2 rounded-full bg-white px-4 text-sm font-bold text-[#1C1F66] shadow-sm focus-visible:ring-2 focus-visible:ring-[#FF8149]">
+        <Bell size={16} className="shrink-0" aria-hidden="true" />
+        <span className="truncate">{update.title || "New trip update"}</span>
+        <ArrowUpRight size={16} className="shrink-0" aria-hidden="true" />
+      </Link>
+    );
+  }
   return (
     <section
       className="overflow-hidden rounded-2xl border border-slate-200 bg-white print:hidden"

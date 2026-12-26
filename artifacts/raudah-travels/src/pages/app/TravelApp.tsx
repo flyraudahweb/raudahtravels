@@ -10,6 +10,8 @@ import {
   ChevronRight,
   Compass,
   Headphones,
+  ArrowUpRight,
+  IdCard,
   Heart,
   MapPin,
   Package,
@@ -19,9 +21,11 @@ import {
   UserRound,
 } from "lucide-react";
 import TravelSearchForm from "@/components/ota/TravelSearchForm";
-import aircraft from "@/assets/images/hero-aircraft.jpg";
-import makkah from "@/assets/images/hero-kaaba.png";
-import madinah from "@/assets/images/medina-mosque.png";
+import TravelUpdates from "@/components/ota/TravelUpdates";
+import { useOtaVisibility } from "@/lib/otaVisibility";
+import aircraft from "@/assets/images/hero-aircraft.webp";
+import makkah from "@/assets/images/hero-kaaba.webp";
+import madinah from "@/assets/images/medina-mosque.webp";
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const focusStyle =
@@ -34,19 +38,11 @@ function Brand({ light = false }: { light?: boolean }) {
       aria-label="Raudah app home"
       className={`inline-flex items-center gap-2.5 rounded-lg ${focusStyle}`}
     >
-      <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#FF4E00] text-white">
-        <Plane size={23} aria-hidden="true" />
-      </span>
-      <span
-        className={`text-xl font-black tracking-tight ${light ? "text-white" : "text-[#252976]"}`}
-      >
-        raudah<span className="text-[#FF4E00]">.</span>
-        <span
-          className={`block text-[9px] font-bold uppercase tracking-[.25em] ${light ? "text-indigo-200" : "text-slate-500"}`}
-        >
-          Travel & tours
-        </span>
-      </span>
+      <img
+        src="/logo.png"
+        alt="Raudah Travels & Tours"
+        className={`h-10 w-auto object-contain md:h-12 ${light ? "brightness-0 invert" : ""}`}
+      />
     </Link>
   );
 }
@@ -58,16 +54,16 @@ function PackagesSection() {
       id="app-packages"
       tabIndex={-1}
       aria-labelledby="app-packages-heading"
-      className="scroll-mt-6 outline-none"
+      className="scroll-mt-[calc(6rem+var(--raudah-safe-top))] outline-none"
     >
       <div className="mb-5 flex items-end justify-between gap-3">
         <div>
-          <p className="mb-1 text-[10px] font-bold uppercase tracking-[.18em] text-[#FF4E00]">
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-[.18em] text-[#C42D00]">
             Journeys with meaning
           </p>
           <h2
             id="app-packages-heading"
-            className="text-xl font-black tracking-tight text-slate-900"
+            className="text-xl font-bold tracking-tight text-[#1C1F66]"
           >
             Hajj & Umrah packages
           </h2>
@@ -129,7 +125,7 @@ function PackagesSection() {
               href={`/packages/${pkg.id}`}
               className={`group overflow-hidden rounded-2xl border border-slate-200 bg-white transition-colors hover:border-indigo-300 ${focusStyle}`}
             >
-              <div className="relative h-40 overflow-hidden bg-indigo-50">
+              <div className="relative aspect-[16/10] overflow-hidden bg-indigo-50">
                 <img
                   loading="lazy"
                   src={
@@ -181,75 +177,78 @@ function PackagesSection() {
   );
 }
 
+function AppServices() {
+  const { flightsStatus, hotelsStatus } = useOtaVisibility();
+  const { isSignedIn } = useUser();
+  const shortcuts = [
+    { label: "Flights", icon: Plane, href: "/flights", status: flightsStatus },
+    { label: "Hotels", icon: Building2, href: "/hotels", status: hotelsStatus },
+    { label: "Packages", icon: Package, href: "/packages" },
+    { label: "Pilgrim Portal", icon: IdCard, href: isSignedIn ? "/dashboard" : "/app/login" },
+  ];
+  return (
+    <nav aria-label="Travel services" className="mb-7 grid grid-cols-2 gap-2.5 lg:grid-cols-4 lg:gap-4">
+      {shortcuts.filter(item => item.status !== "disabled").map(({ label, icon: Icon, href, status }) => (
+        <Link key={label} href={href}
+          className={`group flex min-h-16 items-center gap-2 rounded-2xl border border-[#DCE3F0] bg-white p-2.5 text-[13px] font-bold text-[#1C1F66] shadow-sm transition-colors hover:border-[#2D3199] sm:gap-3 sm:p-4 sm:text-sm ${focusStyle}`}>
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#EEF0FF] text-[#2D3199] group-hover:bg-[#2D3199] group-hover:text-white">
+            <Icon size={19} aria-hidden="true" />
+          </span>
+          <span>{label}{status === "coming_soon" && <small className="block text-amber-800">Coming soon</small>}</span>
+          <ArrowUpRight size={16} className="ml-auto hidden shrink-0 text-[#2D3199] sm:block" aria-hidden="true" />
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 function AppHome() {
   const { user, isSignedIn } = useUser();
   return (
     <>
-      <header className="mb-6 flex items-center justify-between gap-4 md:mb-8">
-        <div>
-          <p className="text-xs text-slate-500">
-            {isSignedIn
-              ? `Welcome back${user?.firstName ? `, ${user.firstName}` : ""}`
-              : "Welcome to Raudah"}
-          </p>
-          <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-slate-700">
-            <MapPin size={12} className="text-[#FF4E00]" /> Nigeria{" "}
-            <span className="mx-1 text-slate-300">/</span> NGN
-          </p>
+      <header className="sticky top-0 z-30 -mx-4 mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE3F0] bg-white/95 px-4 pb-3 pt-[calc(.75rem+var(--raudah-safe-top))] backdrop-blur-xl sm:-mx-7 sm:px-7 md:-mx-8 md:mb-7 md:px-8 md:py-4 lg:-mx-12 lg:px-12 print:hidden">
+        <div className="md:hidden"><Brand /></div>
+        <p className="hidden min-w-0 truncate text-lg font-bold text-[#1C1F66] md:block">
+          {isSignedIn ? `Welcome back${user?.firstName ? `, ${user.firstName}` : ""}` : "Welcome to Raudah"}
+        </p>
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+            <MapPin size={14} className="text-[#2D3199]" /> Nigeria · NGN
+          </span>
+          {isSignedIn ? <UserButton /> : (
+            <Link href="/app/login" className={`inline-flex min-h-11 items-center gap-1 rounded-full bg-[#EEF0FF] px-4 text-sm font-bold text-[#2D3199] ${focusStyle}`}>
+              Log in <ArrowUpRight size={15} aria-hidden="true" />
+            </Link>
+          )}
         </div>
-        {isSignedIn ? (
-        <UserButton />
-        ) : (
-          <Link
-            href="/app/login"
-            className={`rounded-full border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#2D3199] ${focusStyle}`}
-          >
-            Log in <span aria-hidden="true">↗</span>
-          </Link>
-        )}
       </header>
-      <section
-        aria-labelledby="app-hero-heading"
-        className="relative mb-7 overflow-hidden rounded-[26px] bg-[#202563] text-white"
-      >
-        <img
-          src={aircraft}
-          alt=""
-          className="absolute inset-0 h-full w-full object-cover object-[64%_center] opacity-40 sm:opacity-55"
-        />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#1C205E]/95 via-[#1C205E]/65 to-transparent" />
-        <div className="relative max-w-xl px-6 py-8 sm:px-8 sm:py-10">
-          <p className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.2em] text-indigo-100">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#FF4E00]" /> Your next
-            chapter
+      <section aria-labelledby="app-hero-heading"
+        className="raudah-gradient relative mb-4 overflow-hidden rounded-3xl text-white">
+        <img src={aircraft} alt="" className="absolute inset-0 h-full w-full object-cover object-[65%_center] opacity-45" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#12145C] via-[#1C1F66]/75 to-[#2D3199]/10" />
+        <div className="relative px-5 py-6 sm:px-8 sm:py-9">
+          <p className="mb-3 flex items-center gap-2 text-xs font-semibold text-white/95">
+            <span className="size-2 rounded-full bg-[#FF8149]" />
+            {isSignedIn && user?.firstName ? <span className="truncate">Welcome back, {user.firstName}</span> : "Your next chapter"}
           </p>
-          <h1
-            id="app-hero-heading"
-            className="text-[32px] font-black leading-[1.12] tracking-tight text-white sm:text-[42px]"
-          >
-            A world of journeys.
-            <br />
-            <span className="text-[#FF8149]">One simple start.</span>
+          <h1 id="app-hero-heading" className="text-[29px] font-bold leading-[1.12] tracking-tight text-white sm:text-[42px]">
+            A world of journeys.<br />
+            <span className="text-[#FF996B]">One simple start.</span>
           </h1>
-          <p className="mt-4 max-w-xs text-sm leading-relaxed text-indigo-50">
-            Flights, comfortable stays and meaningful pilgrimages. All with
-            Raudah.
-          </p>
+          {isSignedIn && user?.id && <TravelUpdates compact />}
         </div>
-        <span className="absolute bottom-5 right-5 hidden items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-2 text-[10px] font-semibold text-white sm:flex">
-          <ShieldCheck size={14} /> Your journey, thoughtfully arranged.
-        </span>
       </section>
+      <AppServices />
       <section
         id="app-book"
         tabIndex={-1}
         aria-labelledby="app-book-heading"
-        className="mb-8 scroll-mt-6 outline-none"
+        className="mb-8 scroll-mt-[calc(6rem+var(--raudah-safe-top))] outline-none"
       >
-        <div className="mb-4 flex items-center justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2
             id="app-book-heading"
-            className="text-xl font-black tracking-tight text-slate-900"
+            className="text-xl font-bold tracking-tight text-[#1C1F66]"
           >
             Where are we going?
           </h2>
@@ -302,7 +301,7 @@ function AppHome() {
       <PackagesSection />
       <section className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex items-center gap-3">
-          <Headphones size={22} className="text-[#FF4E00]" />
+          <Headphones size={22} className="text-[#C42D00]" />
           <div>
             <h2 className="text-sm font-bold text-slate-900">
               A little help goes a long way.
@@ -352,7 +351,7 @@ const authAppearance = {
 function AppAuth({ signup }: { signup: boolean }) {
   const { isLoaded } = useUser();
   return (
-    <main className="flex min-h-[100dvh] bg-[#FAFAFC]">
+    <main className="flex raudah-surface min-h-[100dvh] bg-[#F6F8FE]">
       <aside className="relative hidden w-[46%] flex-col justify-between overflow-hidden bg-[#202563] p-10 text-white lg:flex xl:p-14">
         <img
           src={aircraft}
@@ -398,7 +397,7 @@ function AppAuth({ signup }: { signup: boolean }) {
           Raudah Travels & Tours · Your journey, thoughtfully arranged.
         </p>
       </aside>
-      <div className="flex min-w-0 flex-1 flex-col px-5 py-6 sm:px-10">
+      <div className="flex min-w-0 flex-1 flex-col px-4 pt-[calc(1.5rem+var(--raudah-safe-top))] pb-[calc(1.5rem+var(--raudah-safe-bottom))] sm:px-10">
         <div className="flex items-center justify-between gap-3">
           <Link
             href="/app"
@@ -417,7 +416,7 @@ function AppAuth({ signup }: { signup: boolean }) {
           <div className="mb-8 lg:hidden">
             <Brand />
           </div>
-          <p className="mb-3 text-[10px] font-bold uppercase tracking-[.2em] text-[#FF4E00]">
+          <p className="mb-3 text-[10px] font-bold uppercase tracking-[.2em] text-[#C42D00]">
             {signup ? "Let’s make new memories" : "Good to see you again"}
           </p>
           <h1 className="text-3xl font-black tracking-tight text-slate-900">
@@ -428,7 +427,7 @@ function AppAuth({ signup }: { signup: boolean }) {
               ? "Create your Raudah account to plan, book and keep your travels together."
               : "Log in to pick up your plans and find your next adventure."}
           </p>
-          <div className="min-h-64 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+          <div className="min-h-64 min-w-0 rounded-2xl sm:border sm:border-[#DCE3F0] sm:bg-white sm:p-6">
             {!isLoaded ? (
               <p
                 role="status"
@@ -479,8 +478,12 @@ function AppAuth({ signup }: { signup: boolean }) {
 
 function AppNavigation({ mobile = false }: { mobile?: boolean }) {
   const { isSignedIn } = useUser();
+  const { flightsStatus } = useOtaVisibility();
   const items = [
     { label: "Explore", href: "/app", Icon: Compass, active: true },
+    ...(flightsStatus === "disabled" ? [] : [
+      { label: "Flights", href: "/flights", Icon: Plane, active: false },
+    ]),
     {
       label: "My trips",
       href: isSignedIn ? "/dashboard/my-trips" : "/app/login",
@@ -498,16 +501,18 @@ function AppNavigation({ mobile = false }: { mobile?: boolean }) {
   return (
     <nav
       aria-label={mobile ? "App bottom navigation" : "App navigation"}
-      className={mobile ? "grid grid-cols-4" : "space-y-2"}
+      className={mobile ? "flex" : "space-y-2"}
     >
       {items.map(({ label, href, Icon, active }) => (
         <Link
           key={label}
           href={href}
           aria-current={active ? "page" : undefined}
-          className={`${focusStyle} ${mobile ? "flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-[10px]" : "flex min-h-12 items-center gap-3 rounded-xl px-4 text-sm"} ${active ? (mobile ? "font-bold text-[#2D3199]" : "bg-[#ECEEF9] font-bold text-[#2D3199]") : "text-slate-500 hover:bg-slate-50 hover:text-[#2D3199]"}`}
+          className={`${focusStyle} ${mobile ? "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl text-[11px]" : "flex min-h-12 items-center gap-3 rounded-xl px-4 text-sm"} ${active ? (mobile ? "bg-[#EEF0FF] font-bold text-[#2D3199]" : "bg-[#ECEEF9] font-bold text-[#2D3199]") : "text-slate-600 hover:bg-slate-50 hover:text-[#2D3199]"}`}
         >
-          <Icon size={mobile ? 21 : 19} strokeWidth={active ? 2.5 : 1.7} />
+          <Icon size={mobile ? 21 : 19} strokeWidth={active ? 2.5 : 1.8}
+            aria-hidden="true"
+            className={mobile && Icon === Ticket ? "box-content rounded-xl bg-[#2D3199] px-2.5 py-1 text-white" : mobile ? "py-1 box-content" : undefined} />
           <span>{label}</span>
         </Link>
       ))}
@@ -551,14 +556,14 @@ export default function TravelApp() {
       </div>
     );
   return (
-    <div className="min-h-[100dvh] bg-[#FAFAFC] text-slate-900">
+    <div className="raudah-surface min-h-[100dvh] bg-[#F6F8FE] text-slate-900">
       <a
         href="#app-main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:p-3"
       >
         Skip to content
       </a>
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[224px] flex-col border-r border-slate-200 bg-white px-5 py-8 md:flex">
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[224px] flex-col border-r border-slate-200 bg-white px-5 py-8 overflow-y-auto md:flex print:hidden">
         <div className="px-2">
           <Brand />
         </div>
@@ -567,8 +572,8 @@ export default function TravelApp() {
         </p>
         <AppNavigation />
         <div className="mt-auto">
-          <div className="mb-5 rounded-2xl bg-[#F7F5F1] p-4">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#FF4E00]">
+          <div className="mb-5 rounded-2xl bg-[#F6F8FE] p-4">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#C42D00]">
               <Headphones size={17} />
             </span>
             <p className="mt-3 text-xs font-bold">Travel with a little help.</p>
@@ -587,18 +592,15 @@ export default function TravelApp() {
           </Link>
         </div>
       </aside>
-      <div className="border-b border-slate-100 bg-white px-5 py-4 md:hidden">
-        <Brand />
-      </div>
       <main
         id="app-main"
-        className="px-4 pb-28 pt-6 sm:px-7 md:ml-[224px] md:px-8 md:pb-10 lg:px-12"
+        className="px-4 pb-[calc(6rem+var(--raudah-safe-bottom))] sm:px-7 md:ml-[224px] md:px-8 md:pb-10 lg:px-12"
       >
         <div className="mx-auto max-w-[1100px]">
           <AppHome />
         </div>
       </main>
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white px-3 pb-[max(10px,env(safe-area-inset-bottom))] pt-1 md:hidden">
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#DCE3F0] bg-white/95 px-2 pb-[calc(.375rem+var(--raudah-safe-bottom))] pt-1.5 shadow-[0_-6px_24px_rgba(28,31,102,.06)] backdrop-blur-xl md:hidden print:hidden">
         <AppNavigation mobile />
       </div>
     </div>

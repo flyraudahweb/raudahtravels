@@ -78,14 +78,14 @@ export function BookingSteps({ step }: { step: number }) {
   return (
     <ol
       aria-label="Booking progress"
-      className="mb-7 grid grid-cols-4 gap-2 print:hidden"
+      className="mb-6 grid grid-cols-4 gap-2 print:hidden"
     >
       {["Choose trip", "Traveller details", "Payment", "Confirmation"].map(
         (label, index) => (
           <li
             key={label}
             aria-current={index === step ? "step" : undefined}
-            className={`border-t-2 pt-3 text-xs sm:text-sm ${index <= step ? "border-indigo-600 text-indigo-900" : "border-slate-200 text-slate-500"}`}
+            className={`border-t-[3px] pt-2 text-xs leading-snug sm:pt-3 sm:text-sm ${index <= step ? "border-[#2D3199] font-semibold text-[#1C1F66]" : "border-[#DCE3F0] text-slate-600"}`}
           >
             <span className="mb-1 flex items-center gap-2 font-semibold">
               {index < step ? (

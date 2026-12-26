@@ -325,7 +325,7 @@ export default function FlightResults({
           type="button"
           onClick={() => setMobileFilters(!mobileFilters)}
           aria-expanded={mobileFilters}
-          className="flex items-center gap-2 rounded-xl border bg-white px-4 py-2 text-sm font-semibold text-[#2D3199] lg:hidden"
+          className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-[#DCE3F0] bg-white px-4 py-2 text-sm font-semibold text-[#2D3199] lg:hidden"
         >
           <SlidersHorizontal size={16} />
           Filters{activeCount > 0 ? ` (${activeCount})` : ""}
@@ -334,7 +334,7 @@ export default function FlightResults({
       <div className="grid items-start gap-5 lg:grid-cols-[235px_minmax(0,1fr)]">
         <aside
           aria-label="Flight filters"
-          className={`${mobileFilters ? "block" : "hidden"} space-y-0 rounded-2xl border border-slate-200 bg-white px-5 lg:block`}
+          className={`${mobileFilters ? "block" : "hidden"} raudah-card px-5 lg:sticky lg:top-24 lg:block lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto`}
         >
           <div className="flex items-center justify-between border-b py-5">
             <h3 className="font-bold text-slate-950">
@@ -470,14 +470,14 @@ export default function FlightResults({
           </details>
         </aside>
         <div className="min-w-0 space-y-3">
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-            <div className="flex items-center gap-2 bg-[#1C1F66] px-5 py-3 text-xs font-semibold text-white">
+          <div className="overflow-hidden rounded-2xl border border-[#DCE3F0] bg-white">
+            <div className="flex items-center gap-2 raudah-gradient px-5 py-3 text-sm font-semibold text-white">
               <Plane size={15} />
               {multiCity ? "Your multi-city options" : query.has("returnDate")
                 ? "Your round-trip options"
                 : "Flights to " + destination}
             </div>
-            <div className="grid grid-cols-[1fr_1fr_auto] divide-x divide-slate-100">
+            <div className="grid grid-cols-2 divide-x divide-slate-100 sm:grid-cols-[1fr_1fr_auto]">
               {[
                 ["price", "Lowest price", filteredCheapest],
                 ["duration", "Shortest journey", fastest?.pricing.totalKobo],
@@ -496,12 +496,12 @@ export default function FlightResults({
                   </span>
                 </button>
               ))}
-              <label className="flex items-center px-2 sm:px-4">
-                <span className="sr-only">Sort flight results</span>
+              <label className="col-span-2 flex items-center justify-between gap-2 border-t px-4 sm:col-span-1 sm:border-t-0">
+                <span className="text-xs font-medium text-slate-600 sm:sr-only">Sort flight results</span>
                 <select
                   value={filters.sort}
                   onChange={(e) => update({ sort: e.target.value })}
-                  className="w-24 bg-transparent text-[11px] font-semibold outline-none sm:w-28"
+                  className="min-h-11 max-w-[62%] bg-transparent text-sm font-semibold text-[#1C1F66] sm:max-w-none"
                 >
                   <option value="price">Lowest price</option>
                   <option value="duration">Shortest time</option>
@@ -542,9 +542,9 @@ export default function FlightResults({
             ) : (
               <article
                 key={offer.id}
-                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_3px_14px_-10px_rgba(28,31,102,0.2)] transition-shadow hover:shadow-md"
+                className="overflow-hidden rounded-3xl border border-[#DCE3F0] bg-white shadow-sm transition-shadow hover:shadow-md"
               >
-                <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-2.5 text-[10px] sm:px-5">
+                <div className="flex flex-wrap items-center gap-2 border-b border-[#DCE3F0] bg-[#F8F9FF] px-4 py-3 text-xs sm:px-5">
                   {!hasEstimates && offer.pricing.totalKobo === cheapest && (
                     <span className="rounded bg-[#EDEEFF] px-2 py-1 font-bold text-[#2D3199]">
                       Lowest available fare
@@ -576,10 +576,10 @@ export default function FlightResults({
                       return (
                         <div
                           key={slice.id || index}
-                          className="grid grid-cols-[1fr_1fr_70px_1fr] items-center gap-2 sm:grid-cols-[130px_1fr_105px_1fr]"
+                          className="grid grid-cols-3 items-center gap-2 tabular-nums sm:grid-cols-[130px_1fr_105px_1fr]"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                          <div className="col-span-3 mb-1 flex min-w-0 items-center justify-between gap-2 sm:col-span-1 sm:mb-0 sm:block">
+                            <div className="flex min-w-0 items-center gap-2">
                               {logo ? (
                                 <img
                                   src={logo}
@@ -590,11 +590,11 @@ export default function FlightResults({
                               ) : (
                                 <Plane size={23} className="text-[#2D3199]" />
                               )}
-                              <span className="truncate text-xs font-semibold text-slate-700" title={carrierName}>
+                              <span className="wrap-anywhere text-sm font-semibold text-[#1C1F66]" title={carrierName}>
                                 {carrierName}
                               </span>
                             </div>
-                            <p className="mt-1 text-[9px] text-slate-400">
+                            <p className="shrink-0 text-xs text-slate-600 sm:mt-1">
                               {offer.slices.length > 1 ? flightLegLabel(offer, index) : "Departure"}
                             </p>
                           </div>
@@ -609,7 +609,7 @@ export default function FlightResults({
                                 ? ` · T${first.origin_terminal}`
                                 : ""}
                             </p>
-                            <p className="mt-0.5 text-[9px] text-slate-400">
+                            <p className="mt-1 text-[11px] text-slate-600">
                               {shortDate(
                                 first?.departing_at?.slice(0, 10) || "",
                               )}
@@ -642,32 +642,34 @@ export default function FlightResults({
                                 ? ` · T${last.destination_terminal}`
                                 : ""}
                             </p>
-                            <p className="mt-0.5 text-[9px] text-slate-400">
+                            <p className="mt-1 text-[11px] text-slate-600">
                               {shortDate(last?.arriving_at?.slice(0, 10) || "")}
                             </p>
                           </div>
                         </div>
                       );
                     })}
-                    <p className="text-xs font-semibold text-slate-600 sm:hidden">
-                      {offer.owner?.name}
-                    </p>
+                    {offer.owner?.name && !(offer.slices || []).some((slice: any) =>
+                      slice.segments?.[0]?.marketing_carrier?.name === offer.owner.name
+                    ) && (
+                      <p className="text-xs font-semibold text-slate-600 sm:hidden">{offer.owner.name}</p>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between gap-3 border-t border-dashed border-slate-200 pt-4 xl:flex-col xl:items-end xl:justify-center xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-dashed border-slate-200 pt-4 xl:flex-col xl:items-end xl:justify-center xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0">
                     <div className="xl:text-right">
-                      <p className="text-[10px] text-slate-400">
+                      <p className="text-[11px] text-slate-600">
                         Total for all travellers
                       </p>
-                      <p className="mt-1 whitespace-nowrap text-xl font-black tracking-tight text-[#2D3199]">
+                      <p className="mt-1 wrap-anywhere text-xl font-bold tracking-tight text-[#1C1F66] tabular-nums">
                         {money(offer.pricing.totalKobo)}
                       </p>
-                      <p className="mt-1 text-[10px] text-slate-400">
+                      <p className="mt-1 text-[11px] text-slate-600">
                         Fare total in NGN
                       </p>
                     </div>
                     <Link
                       href={`/flights/checkout/${offer.id}`}
-                      className={`${travelButton} shrink-0 rounded-lg bg-[#FF3B00] px-4 py-2.5 hover:bg-[#dc3300] xl:w-full`}
+                      className={`${travelButton} min-h-11 shrink-0 rounded-xl bg-[#C42D00] px-4 py-2.5 hover:bg-[#A92600] xl:w-full`}
                     >
                       Select flight
                       <ArrowRight size={15} />

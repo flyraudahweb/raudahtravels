@@ -11,6 +11,8 @@ import subprocess
 import sys
 from urllib.parse import parse_qs, urlsplit
 
+sys.dont_write_bytecode = True  # Keep the test harness from marking a clean checkout dirty.
+import travel_cases
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright, expect
 
@@ -75,13 +77,18 @@ def run_case(browser, build, out, size, case, baseline_only):
     page.set_default_timeout(25000)
     errors = []
     shots = []
-    member = case == "member"
+    member = case == "member" or case in travel_cases.MEMBERS
+    calls = []
     if member:
         page.add_init_script("window.__testMember = true")
 
     def intercept(route):
         req = route.request
         url = urlsplit(req.url)
+        if case in travel_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/ota/"):
+            reply = travel_cases.response(case, req.method, url.path, calls)
+            if reply is not None:
+                return route.fulfill(json=reply)
         if req.method != "GET":
             errors.append(f"Unexpected {req.method} {url.path}")
             return route.abort()
@@ -133,7 +140,9 @@ def run_case(browser, build, out, size, case, baseline_only):
         page.wait_for_timeout(200)
 
     try:
-        if case in ("home", "imagery", "disabled"):
+        if case in travel_cases.CASES:
+            travel_cases.exercise(case, page, visit, snap, on_screen, calls, baseline_only, mobile, out)
+        elif case in ("home", "imagery", "disabled"):
             visit("/", "#home-hero-heading")
             search = page.get_by_role("region", name="Travel booking search")
             expect(search).to_be_visible()
@@ -254,6 +263,7 @@ def report(out, results, revision, baseline, baseline_only):
     failed = sum(bool(r["errors"]) for r in results)
     title = f"FlyRaudah public UI · {revision} · {len(results)-failed}/{len(results)} passed"
     hints = {
+        **travel_cases.CASES,
         "home": "Home.tsx · Navbar.tsx · TravelSearchForm.tsx",
         "catalogue": "Packages.tsx · PackageCard.tsx",
         "detail": "PackageDetail.tsx · PackageCancellationPolicy",
@@ -341,6 +351,7 @@ def report(out, results, revision, baseline, baseline_only):
 
 def main():
     cli = argparse.ArgumentParser()
+    cli.add_argument("--travel-only", action="store_true", help="Only exercise the app and OTA journeys")
     cli.add_argument("--compare", type=Path, help="Earlier report folder")
     cli.add_argument("--baseline-only", action="store_true", help="Capture pre-redesign references without new UI assertions")
     args = cli.parse_args()
@@ -357,9 +368,10 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel=os.environ.get("QA_BROWSER_CHANNEL") or None)
         try:
+            cases = [] if args.travel_only else ["home", "catalogue", "detail", "member", "closed", "disabled",
+                                                 "imagery", "about", "contact", "faq", "privacy", "terms"]
             for size in SIZES:
-                for case in ["home", "catalogue", "detail", "member", "closed", "disabled",
-                             "imagery", "about", "contact", "faq", "privacy", "terms"]:
+                for case in [*cases, *travel_cases.CASES]:
                     try:
                         row = run_case(browser, (TEMP/"build").resolve(), out, size, case, args.baseline_only)
                     except Exception as exc:

@@ -137,13 +137,13 @@ export default function TravelSearchForm({
     <div
       role={landingLayout ? "region" : undefined}
       aria-label={landingLayout ? "Travel booking search" : undefined}
-      className={`relative bg-white text-slate-900 ${landingLayout ? "rounded-3xl border border-slate-200 p-4 shadow-[0_18px_55px_-24px_rgba(28,31,102,0.35)] sm:p-6 md:p-7 max-lg:[&_[data-booking-field]]:min-h-[94px] [&_[data-booking-field]]:border-slate-200 [&_[data-booking-field]]:bg-white [&_[data-booking-field]]:px-4 [&_[data-booking-label]]:mb-1 [&_[data-booking-label]]:text-sm [&_[data-booking-label]]:font-semibold [&_[data-booking-label]]:text-slate-700 [&_[data-booking-value]]:text-lg [&_[data-booking-hint]]:text-xs [&_[data-booking-hint]]:text-slate-600" : `rounded-2xl border border-slate-200 ${appLayout ? "p-4 sm:p-6" : compact ? "p-4 shadow-sm md:p-5" : "p-4 shadow-[0_20px_70px_-25px_rgba(25,30,100,0.35)] md:p-6"}`}`}
+      className={`relative bg-white text-slate-900 ${landingLayout ? "rounded-3xl border border-slate-200 p-4 shadow-[0_18px_55px_-24px_rgba(28,31,102,0.35)] sm:p-6 md:p-7 max-lg:[&_[data-booking-field]]:min-h-[94px] [&_[data-booking-field]]:border-slate-200 [&_[data-booking-field]]:bg-white [&_[data-booking-field]]:px-4 [&_[data-booking-label]]:mb-1 [&_[data-booking-label]]:text-sm [&_[data-booking-label]]:font-semibold [&_[data-booking-label]]:text-slate-700 [&_[data-booking-value]]:text-lg [&_[data-booking-hint]]:text-xs [&_[data-booking-hint]]:text-slate-600" : `rounded-3xl border border-[#DCE3F0] ${appLayout ? "p-4 shadow-sm sm:p-6" : compact ? "p-4 shadow-sm md:p-5" : "p-4 shadow-[0_20px_70px_-25px_rgba(25,30,100,0.35)] md:p-6"}`}`}
     >
       <div
         className={
           landingLayout
             ? "-mx-4 -mt-4 mb-4 grid grid-cols-3 gap-1 rounded-t-[calc(1.5rem-1px)] border-b border-slate-200 bg-[#EEF0F8] p-1.5 sm:-mx-6 sm:-mt-6 sm:mb-5 sm:p-2 md:-mx-7 md:-mt-7"
-            : `flex flex-wrap items-center gap-2 ${compact ? "mb-3" : "mb-4 border-b border-slate-100 pb-4"}`
+            : `flex flex-wrap items-center gap-1 ${compact ? "mb-3 rounded-2xl bg-[#F6F8FE] p-1 sm:gap-2" : "mb-4 border-b border-slate-100 pb-4"}`
         }
       >
         {landingLayout && <h2 className="sr-only">Book your next journey</h2>}
@@ -191,7 +191,7 @@ export default function TravelSearchForm({
                   : "smooth",
               });
             }}
-            className={`flex items-center gap-2 rounded-xl font-bold text-slate-500 transition-colors hover:bg-indigo-50 hover:text-[#2D3199] ${compact ? "px-3 py-1.5 text-xs" : "px-3 py-2.5 text-sm sm:px-5"}`}
+            className={`flex items-center gap-2 rounded-xl font-bold text-slate-500 transition-colors hover:bg-indigo-50 hover:text-[#2D3199] ${compact ? "min-h-11 flex-1 justify-center px-1 py-1.5 text-xs sm:flex-none sm:px-4 sm:text-sm" : "px-3 py-2.5 text-sm sm:px-5"}`}
           >
             <PackageIcon size={19} aria-hidden="true" />
             Packages
@@ -237,7 +237,7 @@ export default function TravelSearchForm({
               className={
                 landingLayout
                   ? `${landingTabClass} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : inactiveLandingTabClass}`
-                  : `flex items-center gap-2 font-semibold transition-colors ${compact ? "rounded-xl px-3 py-1.5 text-xs" : "rounded-xl px-3 py-2.5 text-sm sm:px-5"} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : "border-transparent text-slate-500 hover:bg-indigo-50 hover:text-[#2D3199]"}`
+                  : `flex items-center gap-2 font-semibold transition-colors ${compact ? "min-h-11 flex-1 justify-center rounded-xl px-1 py-1.5 text-xs sm:flex-none sm:px-4 sm:text-sm" : "rounded-xl px-3 py-2.5 text-sm sm:px-5"} ${isSelected ? "bg-[#2D3199] text-white shadow-sm" : "border-transparent text-slate-500 hover:bg-indigo-50 hover:text-[#2D3199]"}`
               }
             >
               <Icon size={19} className={landingLayout ? "h-4 w-4 shrink-0 sm:h-5 sm:w-5" : undefined} aria-hidden="true" />
@@ -625,7 +625,7 @@ export default function TravelSearchForm({
             type="submit"
             data-booking-submit=""
             disabled={multiCity && !multiCityEnabled}
-            className={`${travelButton} min-h-[62px] text-[15px] shadow-[0_6px_18px_-8px_rgba(255,59,0,0.5)] ${landingLayout ? "bg-[#C42D00] hover:bg-[#A92600]" : "bg-[#FF3B00] hover:bg-[#dc3300]"} ${multiCity ? "col-span-2 lg:col-span-1 lg:col-start-5" : appLayout ? "sm:col-span-2" : ""}`}
+            className={`${travelButton} min-h-[62px] text-[15px] shadow-[0_6px_18px_-8px_rgba(255,59,0,0.5)] bg-[#C42D00] hover:bg-[#A92600] ${multiCity ? "col-span-2 lg:col-span-1 lg:col-start-5" : appLayout ? "sm:col-span-2" : ""}`}
           >
             <Search size={21} />
             <span>Search {hotel ? "hotels" : "flights"}</span>

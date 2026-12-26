@@ -28,7 +28,12 @@ await build({
         export const useClerk=()=>({signOut:()=>{}});
         export const useAuth=()=>({});
         export const UserButton=()=>createElement("button",{"aria-label":"Test account"},"QA");
-        export const SignIn=UserButton,SignUp=UserButton,SignInButton=ClerkProvider;
+        export const SignIn=({path,forceRedirectUrl})=>createElement("div",{"data-auth":path,"data-return":forceRedirectUrl},"Test sign in");
+        export const SignUp=SignIn;
+        export const SignInButton=({children,mode})=>createElement("div",{
+          "data-mode":mode,onClick:()=>{const dialog=document.createElement("dialog");
+          dialog.textContent="Test sign in";document.body.append(dialog);dialog.showModal();}
+        },children);
       `;
     },
   }],
