@@ -220,15 +220,15 @@ function MobileNavItem({ href, label, icon: Icon, exact }: {
 function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open: boolean; onClose: () => void; navGroups: NavGroupDef[]; mobileNav: typeof MOBILE_NAV; signOut: (opts?: any) => void }) {
   return (
     <Sheet open={open} onOpenChange={v => !v && onClose()}>
-      <SheetContent side="bottom" className="rounded-t-3xl p-0 border-0" style={{ maxHeight: "80vh" }}>
-        <div className="flex flex-col overflow-hidden rounded-t-3xl" style={{ maxHeight: "80vh" }}>
+      <SheetContent side="bottom" className="rounded-t-3xl p-0 border-0" style={{ maxHeight: "80dvh" }}>
+        <div className="flex flex-col overflow-hidden rounded-t-3xl" style={{ maxHeight: "80dvh" }}>
           <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-[#F1F5F9] shrink-0">
             <div>
               <p className="text-[10px] font-black text-[#94A3B8] uppercase tracking-widest mb-0.5">Admin Portal</p>
               <h2 className="text-base font-black text-[#0F172A]">All Sections</h2>
             </div>
           </div>
-          <div className="overflow-y-auto px-4 py-4 pb-8 space-y-5">
+          <div className="overflow-y-auto px-4 py-4 pb-[calc(2rem+var(--raudah-safe-bottom))] space-y-5">
             {navGroups.map(group => {
               const items = group.items.filter(item => !mobileNav.find(n => n.href === item.href));
               if (items.length === 0) return null;
@@ -344,7 +344,11 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
   }
 
   if (currentPage === "/admin/ehajj") {
-    return <AdminEhajj onExit={() => setLocation("/admin", { replace: true })} />;
+    return (
+      <Suspense fallback={<div role="status" className="flex min-h-[100dvh] items-center justify-center bg-[#F6F8FE] text-[#2D3199]">Loading EHajj workspace…</div>}>
+        <AdminEhajj onExit={() => setLocation("/admin", { replace: true })} />
+      </Suspense>
+    );
   }
   // Document Library checks its own department grants. For console pages use
   // the same assignment for direct links as for the sidebar and mobile tabs.
@@ -355,7 +359,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
       <div className="flex min-h-screen bg-[#F0F2FF]">
 
         {/* ── Mobile top header ── */}
-        <header className="raudah-safe-header md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4"
+        <header className="raudah-safe-header md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4 print:hidden"
           style={{ background: "linear-gradient(135deg, #12145C 0%, #1E2270 100%)" }}>
           <Link href="/" className="flex items-center gap-2.5">
             <img src="/logo.png" alt="Raudah" className="h-7 w-auto object-contain" style={{ filter: "brightness(0) invert(1)" }} />
@@ -527,7 +531,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         </main>
 
         {/* Mobile bottom nav */}
-        <nav className="raudah-safe-tabs md:hidden fixed bottom-0 left-0 right-0 z-40">
+        <nav className="raudah-safe-tabs md:hidden fixed bottom-0 left-0 right-0 z-40 print:hidden">
           <div className="bg-white/95 backdrop-blur-xl border-t border-[#E2E8F0] shadow-[0_-8px_32px_rgba(45,49,153,0.10)]">
             <div className="flex items-stretch h-16">
               {mobileNav.map(item => <MobileNavItem key={item.href} {...item} />)}

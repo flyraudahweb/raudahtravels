@@ -2,6 +2,23 @@
 
 > **Agent Instruction**: This is the source of truth for the project context. Before starting any task, read this file and its linked context documents.
 
+## 🎨 ACTIVE INITIATIVE — Nusuk-Inspired Cross-Portal UI Redesign (Dec 2026)
+
+> **MANDATORY FOR EVERY AI AGENT TOUCHING FRONTEND / UI CODE:**
+> Read the dedicated shared memory & context folder at **[`.ai/nusuk-ui-redesign/README.md`](nusuk-ui-redesign/README.md)** and check live phase status in **[`05-progress-tracker.md`](nusuk-ui-redesign/05-progress-tracker.md)** BEFORE editing any UI component!
+>
+> - **Live Production Baseline:** `main` @ `b4a5da4` on Railway (`https://flyraudah.com.ng`) — WhatsApp & Telegram AI Registration (Twilio + Telegram + Special Requests + Department Collaboration + Hybrid Auto-Send + Staff-for-Agent Wallet Approvals + Editable `whatsappStartMessage`) is live and CI-green.
+> - **Brand Rules:** Strictly preserve FlyRaudah's official Royal Indigo (`#2D3199`), Deep Navy (`#1C1F66`), Warm Orange (`#FF3B00`/`#F46421` with AA text steps `#C42D00`/`#FF8149`), and official `/logo.png` — **ZERO Nusuk green/gold, ZERO Saudi government emblems**.
+> - **Context Docs:**
+>   - [Entrypoint & Top 12 Invariants](nusuk-ui-redesign/README.md)
+>   - [01 — Nusuk Design System (FlyRaudah Edition)](nusuk-ui-redesign/01-nusuk-design-system.md)
+>   - [02 — FlyRaudah UI Inventory & 22 Protected Test Contracts](nusuk-ui-redesign/02-flyraudah-ui-inventory.md)
+>   - [03 — Portal Redesign Blueprint (Phase 0 → Phase 6)](nusuk-ui-redesign/03-portal-redesign-blueprint.md)
+>   - [04 — Live Production Risk & Regression Review](nusuk-ui-redesign/04-risk-and-regression-review.md)
+>   - [05 — Live Progress Tracker & Verification Commands](nusuk-ui-redesign/05-progress-tracker.md)
+
+---
+
 ## Development checkpoint — 12 November 2026
 
 EHajj deployment on 12 November follows the user clarification that it is independent of Paystack. Super Admin enters pilgrim details and the externally received first payment in a standalone registration form. Encrypted drafts, passport/package deduplication, revision checks and durable submission claims protect the workflow. Migration 0013 creates ehajj_registrations, is registered in the journal and was applied to the shared database. Release c688f78 is deployed and active on Railway; CI passed 200 tests and both builds. Provider key/base are configured. SETTINGS_ENCRYPTION_KEY is configured on Railway with the user’s approval, and the production health check passed. The connection awaits a valid HTTPS provider URL. See [current EHajj context](context/ehajj-integration.md).

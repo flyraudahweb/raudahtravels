@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 import { Switch, Route } from "wouter";
 import TravelSearchPage from "@/components/ota/TravelSearchPage";
 import TravelCheckout from "@/components/ota/TravelCheckout";
@@ -11,7 +11,11 @@ export default function HotelsModule() {
         {(params) => <TravelCheckout kind="hotel" offerId={params.quoteId} />}
       </Route>
       <Route path="/hotels/confirmation/:id">
-        {(params) => <TravelBooking bookingId={params.id} />}
+        {(params) => (
+          <Suspense fallback={<div role="status" className="flex min-h-[100dvh] items-center justify-center bg-[#F8FAFF] text-[#2D3199]">Loading your booking…</div>}>
+            <TravelBooking bookingId={params.id} />
+          </Suspense>
+        )}
       </Route>
       <Route>
         <TravelSearchPage kind="hotel" />
