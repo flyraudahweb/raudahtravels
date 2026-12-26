@@ -1064,12 +1064,13 @@ describe("real PostgreSQL + Express E2E layer", () => {
     });
     expect(twilioOnly.whatsappUrl).toBe("https://wa.me/14155238886?text=Join%20total-lead");
 
-    // 3) Both Twilio and Telegram enabled
+    // 3) Both Twilio and Telegram enabled + custom editable WhatsApp start message
     expect(
       (
         await api("/admin/registration-settings", "PUT", {
           enabled: true,
           telegramBotUsername: "@flyraudah_reg_bot",
+          whatsappStartMessage: "Join custom-code",
         })
       ).status,
     ).toBe(200);
@@ -1078,10 +1079,21 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(both).toMatchObject({
       enabled: true,
       whatsappEnabled: true,
+      whatsappStartText: "Join custom-code",
+      whatsappUrl: "https://wa.me/14155238886?text=Join%20custom-code",
       telegramEnabled: true,
       telegramBotUsername: "flyraudah_reg_bot",
       telegramUrl: "https://t.me/flyraudah_reg_bot",
     });
+
+    // Clear custom override back to automatic sandbox default
+    expect(
+      (
+        await api("/admin/registration-settings", "PUT", {
+          whatsappStartMessage: "",
+        })
+      ).status,
+    ).toBe(200);
 
     const serialized = JSON.stringify(both);
     for (const secret of [TWILIO_TOKEN, META_TOKEN, META_SECRET, META_VERIFY, TG_TOKEN, TG_SECRET]) {

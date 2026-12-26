@@ -61,7 +61,8 @@ async function buildPublicChannelInfo(): Promise<PublicChannelRegistrationInfo> 
     const whatsappSandbox = Boolean(
       whatsappEnabled && whatsappProvider === "twilio" && whatsappNumber === TWILIO_SANDBOX_NUMBER,
     );
-    const whatsappStartText = whatsappSandbox ? TWILIO_SANDBOX_JOIN_TEXT : "Hi";
+    const configuredStartText = (config.whatsappStartMessage || "").trim();
+    const whatsappStartText = configuredStartText || (whatsappSandbox ? TWILIO_SANDBOX_JOIN_TEXT : "Hi");
 
     return {
       enabled: config.enabled,

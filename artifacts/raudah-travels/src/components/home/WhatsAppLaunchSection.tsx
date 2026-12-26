@@ -164,7 +164,7 @@ export default function WhatsAppLaunchSection() {
           )}
         </div>
 
-        {whatsappUrl && whatsappSandbox && (
+        {whatsappUrl && whatsappSandbox && /^join\s+/i.test(whatsappStartText) && (
           <p className="mt-3 text-center text-xs text-slate-500">
             First time on WhatsApp? Tap Send on{" "}
             <span className="font-mono font-semibold text-slate-700">

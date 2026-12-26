@@ -71,6 +71,13 @@ const PUBLIC_WHATSAPP_FIELD: FieldDef = {
   hint: "Optional override for wa.me launch links on the website and portals. Defaults to your Twilio WhatsApp number.",
 };
 
+const WHATSAPP_START_MESSAGE_FIELD: FieldDef = {
+  key: "whatsappStartMessage",
+  label: "Register on WhatsApp Start Message",
+  placeholder: "Join total-lead (or Hi)",
+  hint: "Pre-filled message sent when visitors tap Register on WhatsApp on the website (e.g. Join total-lead for Twilio trial, or Hi for live production). Leave blank to auto-detect.",
+};
+
 const META_FIELDS: FieldDef[] = [
   { key: "whatsappPhoneNumberId", label: "WhatsApp phone number ID", placeholder: "123456789012345" },
   { key: "whatsappAccessToken", label: "WhatsApp access token", kind: "secret" },
@@ -111,6 +118,7 @@ const STORAGE_AND_LIMIT_FIELDS: FieldDef[] = [
 const ALL_FIELDS: FieldDef[] = [
   ...TWILIO_FIELDS,
   PUBLIC_WHATSAPP_FIELD,
+  WHATSAPP_START_MESSAGE_FIELD,
   ...META_FIELDS,
   ...TELEGRAM_FIELDS,
   ...AI_OCR_FIELDS,
@@ -333,6 +341,7 @@ export default function RegistrationAgentSettings() {
 
       const next = await request("PUT", payload);
       qc.setQueryData(["registration-settings"], next);
+      void qc.invalidateQueries({ queryKey: ["public-channel-registration-home"] });
       setDraft({});
       setChecks([]);
       toast({
@@ -569,9 +578,12 @@ export default function RegistrationAgentSettings() {
           </p>
         </div>
 
-        {/* Shared Public WhatsApp Number override (single unique DOM id) */}
+        {/* Shared Public WhatsApp Number override & Start Message (single unique DOM ids) */}
         <div className="pt-2 border-t border-[#F1F5F9]">
-          <div className="max-w-xl">{renderField(PUBLIC_WHATSAPP_FIELD)}</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {renderField(PUBLIC_WHATSAPP_FIELD)}
+            {renderField(WHATSAPP_START_MESSAGE_FIELD)}
+          </div>
         </div>
       </div>
 

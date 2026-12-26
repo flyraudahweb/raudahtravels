@@ -39,6 +39,7 @@ export const registrationConfigSchema = z.object({
     .transform((v) => v.replace(/[\s-]+/g, ""))
     .pipe(z.string().regex(/^(\+?\d{7,18})?$/).max(32))
     .default(""),
+  whatsappStartMessage: z.string().trim().max(240).default(""),
   whatsappAccessToken: text.default(""),
   whatsappAppSecret: text.default(""),
   whatsappVerifyToken: text.default(""),
@@ -170,6 +171,7 @@ export async function getRegistrationConfig(): Promise<RegistrationConfig> {
     twilioReviewContentSid: env.TWILIO_REVIEW_CONTENT_SID || "",
     twilioPaymentContentSid: env.TWILIO_PAYMENT_CONTENT_SID || "",
     whatsappPublicNumber: env.WHATSAPP_PUBLIC_NUMBER || "",
+    whatsappStartMessage: env.WHATSAPP_START_MESSAGE || "",
     whatsappAccessToken: env.WHATSAPP_ACCESS_TOKEN || "",
     whatsappAppSecret: env.WHATSAPP_APP_SECRET || "",
     whatsappVerifyToken: env.WHATSAPP_VERIFY_TOKEN || "",
