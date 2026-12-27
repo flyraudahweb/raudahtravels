@@ -83,6 +83,19 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 
 ## 4. Session Handoff Log
 
+### 2026-12-27 — Desktop page widths · 5dd6ad4
+
+- Shared screen-only width cap of 112rem from 64rem up across public layouts, admin/staff, agent and pilgrim pages. Overview, Analytics with a populated chart, agent and pilgrim dashboards measured 32px side margins at 1892px. Added a desktop browser assertion. No booking logic, API, data or print edits.
+- Typecheck, frontend build, 22 protected suites (178/178) passed. Chrome fixture matrix passed 165/165 at 1892×863, 390×844 and 375×667. After adjusting the banner illustration to avoid cropping, reran Overview with open and collapsed navigation at 1892 and 1440 plus mobile at 390 and 375. Previews with test data in output/layout-preview.
+- Rechecked production signed-out payment verification in mobile Chrome. QR decoded to production, 200 with matching amount and reference and no-store. Missing and invalid proofs returned the branded 404, private slip required login (401). Read only. Layout commit is local.
+
+
+### 2026-12-27 — Receipt release 6174ec3
+
+- Pushed 45db70a..6174ec3 to GitHub main. Railway production deployment status 8885310100 succeeded. GitHub Registration checks 52145328333 passed. Public UI checks 52145328270 were running at the time of this entry. Uncommitted child fare work excluded.
+- Signed-out production smoke test at 375px passed. Decoded an in-memory QR for an existing verified Paystack record, received HTTP 200 on the FlyRaudah check page, and matched amount and booking reference with no-store and no horizontal overflow. Missing and invalid proofs returned the branded 404. Private PDF returned 401 as expected. No charges, outbound messages or DB changes.
+
+
 ### 2026-12-27 — Slip typography and contact details · a0f7456
 
 - Ticket header, contact@flyraudah.com.ng in header and linked footer, shared WhatsApp and online PDF. Site-wide contact configuration unchanged.
