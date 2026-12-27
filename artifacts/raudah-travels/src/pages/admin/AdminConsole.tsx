@@ -127,7 +127,16 @@ const ALL_NAV_GROUPS: (NavGroupDef & { permKey?: string })[] = [
 
 /* ── Sub-components ───────────────────────────────────────────────────────── */
 
-function NavItem({ href, label, icon: Icon, exact }: {
+const sectionColors: Record<string, { sidebar: string; menu: string }> = {
+  Main: { sidebar: "text-[#C5BFFF]", menu: "bg-[#EAE9FF] text-[#4436B4]" },
+  Operations: { sidebar: "text-[#8BE3FF]", menu: "bg-[#E1F5FF] text-[#016694]" },
+  "Pilgrims & Travel": { sidebar: "text-[#FFB995]", menu: "bg-[#FFEADF] text-[#AD3C0C]" },
+  "Agents & Finance": { sidebar: "text-[#8AF1E6]", menu: "bg-[#DFF7F5] text-[#036B67]" },
+  System: { sidebar: "text-[#F0B6FF]", menu: "bg-[#F7E6FF] text-[#8333A7]" },
+};
+
+function NavItem({ href, label, icon: Icon, exact, section }: {
+  section: string;
   href: string; label: string; icon: typeof LayoutDashboard; exact?: boolean;
 }) {
   const [isExact] = useRoute(href);
@@ -145,7 +154,7 @@ function NavItem({ href, label, icon: Icon, exact }: {
         ${collapsed ? "justify-center px-0 py-2.5 mx-1" : "px-4 py-2.5"}
         ${isActive
           ? "bg-white text-[#2D3199] shadow-[0_2px_12px_rgba(255,255,255,0.15)]"
-          : "text-white/80 hover:bg-white/8 hover:text-white"
+          : "text-white/90 hover:bg-white/10 hover:text-white"
         }`}
     >
       {isActive && !collapsed && (
@@ -154,7 +163,7 @@ function NavItem({ href, label, icon: Icon, exact }: {
       {isActive && collapsed && (
         <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-5 bg-[#FF3B00] rounded-r-full" />
       )}
-      <Icon className={`w-4 h-4 shrink-0 ${isActive ? "text-[#2D3199]" : "text-white/75 group-hover:text-white"}`} />
+      <Icon className={`size-[17px] shrink-0 ${isActive ? "text-[#2D3199]" : sectionColors[section]?.sidebar ?? "text-white/80"}`} />
       {!collapsed && <span className="flex-1 truncate">{label}</span>}
       {!collapsed && isActive && <ChevronRight className="w-3 h-3 text-[#2D3199]/50 shrink-0" />}
     </Link>
@@ -186,7 +195,7 @@ function NavGroup({ group }: { group: NavGroupDef }) {
 
       {!sectionCollapsed && (
         <div className={`space-y-0.5 ${collapsed ? "flex flex-col items-center" : ""}`}>
-          {group.items.map(item => <NavItem key={item.href} {...item} />)}
+          {group.items.map(item => <NavItem key={item.href} section={group.label} {...item} />)}
         </div>
       )}
     </div>
@@ -210,7 +219,7 @@ function MobileNavItem({ href, label, icon: Icon, exact }: {
   return (
     <Link href={href} aria-current={isActive ? "page" : undefined} className="flex-1 flex flex-col items-center justify-center gap-1 py-2">
       <div className={`w-12 h-7 rounded-full flex items-center justify-center transition-all duration-200 ${
-        isActive ? "bg-[#2D3199]" : ""
+        isActive ? "bg-gradient-to-r from-[#2D3199] to-[#5549CE] shadow-sm" : ""
       }`}>
         <Icon className={`w-[18px] h-[18px] transition-colors ${isActive ? "text-white" : "text-[#52627A]"}`} />
       </div>
@@ -245,8 +254,8 @@ function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open
                       return (
                         <Link key={item.href} href={item.href} onClick={onClose}
                           className="flex items-center gap-3 px-3 py-3 rounded-2xl hover:bg-[#F8FAFF] active:bg-[#EEF0FF] transition-colors group">
-                          <div className="w-10 h-10 rounded-xl bg-[#EEF0FF] flex items-center justify-center shrink-0 group-hover:bg-[#2D3199] transition-colors">
-                            <Icon className="w-[18px] h-[18px] text-[#2D3199] group-hover:text-white transition-colors" />
+                          <div className={`flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors group-hover:bg-[#2D3199] ${sectionColors[group.label]?.menu ?? "bg-[#EEF0FF] text-[#2D3199]"}`}>
+                            <Icon className="w-[18px] h-[18px] group-hover:text-white transition-colors" />
                           </div>
                           <span className="font-semibold text-[#334155] text-sm flex-1 group-hover:text-[#2D3199]">{item.label}</span>
                           <ChevronRight className="w-4 h-4 text-[#CBD5E1] shrink-0" />

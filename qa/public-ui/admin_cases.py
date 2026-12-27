@@ -43,6 +43,13 @@ def response(case, path, package):
         }.get(path)
         if result is not None:
             return result
+    if case == "desk" and path == "/api/packages":
+        # Exercise schedules outside Umrah, with and without a capacity.
+        flight = dict(id="flight-hajj", outbound="2031-01-10", returnDate="2031-01-20",
+                      outboundRoute="KANO-JEDDAH", status="open")
+        hajj = dict(package, id="hajj-scheduled", name="Hajj from Kano", type="hajj",
+                    capacity=30, packageDates=[flight])
+        return dict(packages=[package, hajj])
     staff = case in ("field", "desk")
     return {
         "/api/auth/profile": dict(id="fixture", role="staff" if staff else "admin",
@@ -51,7 +58,10 @@ def response(case, path, package):
         "/api/admin/ground-staff": [],
         "/api/dashboard/admin-overview": dict(totalRevenue=23500000, totalPilgrims=80, activePackages=6,
                                               pendingPayments=3, totalAgents=7, openSupportTickets=2,
-                                              revenueByMonth=[]),
+                                              revenueByMonth=[dict(month=m, revenue=n * 100000)
+                                                              for m, n in zip(("Jan", "Feb", "Mar", "Apr", "May", "Jun"),
+                                                                              (22, 39, 27, 52, 41, 54))] if case == "ops" else [],
+                                              hajjVsUmrah=dict(hajj=18, umrah=42, hajjPercent=30, umrahPercent=70) if case == "ops" else None),
         "/api/bookings": dict(bookings=[], total=0),
         "/api/payments": dict(payments=[], total=0),
         "/api/agents": dict(agents=[], total=0),
@@ -130,6 +140,11 @@ def exercise(case, page, visit, snap, calls, mobile):
         queue = page.get_by_role("region", name="Needs action now")
         expect(queue.locator('a[href="/admin/payments"]')).to_contain_text("3")
         expect(queue.locator('a[href="/admin/support"]')).to_contain_text("2")
+        header = page.locator('[data-testid="page-admin-overview"] header')
+        expect(header.locator('a[href="/admin/book-pilgrim"]')).to_be_visible()
+        expect(header.locator('a[href="/admin/bookings"]')).to_be_visible(visible=not mobile)
+        expect(page.get_by_text("(70%)", exact=True)).to_be_visible()
+        expect(page.locator(".recharts-area-curve").first).to_be_visible()
         snap("overview")
         if mobile:
             page.get_by_role("button", name="More", exact=True).click()
@@ -145,6 +160,8 @@ def exercise(case, page, visit, snap, calls, mobile):
         snap("standalone")
         page.keyboard.press("Escape")
         expect(page.locator('[data-testid="page-admin-overview"]')).to_be_visible()
+        expect(page.get_by_text("No package bookings yet")).to_be_visible()
+        expect(page.get_by_text("No revenue data yet")).to_be_visible()
     elif case == "visarow":
         visit("/admin/visa-management", 'td[data-field="Pilgrim"]')
         checkbox = page.get_by_label("Select application", exact=True)
@@ -167,7 +184,11 @@ def exercise(case, page, visit, snap, calls, mobile):
         expect(page.locator('a[href="/admin/payments"]')).to_have_count(0)
         assert "/api/dashboard/admin-overview" not in calls
         if case == "desk":
+            expect(page.get_by_text("Departs 2031-01-10", exact=True)).to_be_visible()
+            expect(page.get_by_text("Choose a flight below · 22 slots left")).to_be_visible()
             expect(page.get_by_text("NaN slots left", exact=False)).to_have_count(0)
+            page.get_by_text("Hajj from Kano", exact=True).click()
+            expect(page.get_by_text("Selected flight", exact=True)).to_be_visible()
         snap(case)
         if case == "field":
             for task in ("Visas", "Tickets"):
