@@ -990,12 +990,17 @@ describe("Public & Admin visibility UI components", () => {
       return Promise.resolve({});
     });
     await render(h(FeaturedHotelDestinations));
+    // Config and destinations arrive in separate React Query updates.
+    // Wait for the rendered count before checking the final request count.
+    await vi.waitFor(async () => {
+      await flush();
+      expect(container.textContent).toContain("14 hotels found");
+    }, { timeout: 3000 });
     expect(
       state.api.mock.calls.filter(
         ([path]) => path === "/hotels/featured-destinations",
       ),
     ).toHaveLength(1);
-    expect(container.textContent).toContain("14 hotels found");
     expect(
       container.querySelector('a[href^="/hotels/search?"]'),
     ).not.toBeNull();
