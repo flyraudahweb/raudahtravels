@@ -58,7 +58,7 @@ export type Receipt = {
   total?: string;
   paid?: string;
   verificationUrl?: string | null;
-  contact?: { phone?: string; email?: string; address?: string };
+  contact?: { phone?: string; address?: string };
 };
 
 export const receiptMoney = (amount: string | number) =>
@@ -97,44 +97,51 @@ export async function renderReceipt(row: Receipt) {
   };
   const ref = clean(row.booking) || "See payment details";
   const phone = clean(row.contact?.phone) || "08034803504, 08036264607";
-  const email = clean(row.contact?.email) || "support@flyraudah.com.ng";
+  const email = "contact@flyraudah.com.ng";
   const address = clean(row.contact?.address) || "Raudah Building, Nitel Training Center, Zungeru Road, Kano";
-  box(0, 0, W, 6, indigo);
-  box(0, 0, 92, 6, orange);
   let logo: Buffer | undefined;
   for (const dir of ["artifacts/raudah-travels/dist/public", "../raudah-travels/public", "artifacts/raudah-travels/public"]) {
     try { logo = readFileSync(dir + "/logo.png"); break; } catch { /* API-only build */ }
   }
   if (logo) {
     const image = doc.getImageProperties(logo);
-    const scale = Math.min(141 / image.width, 70 / image.height);
+    const scale = Math.min(116 / image.width, 59 / image.height);
     const w = image.width * scale, h = image.height * scale;
-    doc.addImage(logo, "PNG", margin, 54 - h / 2, w, h, undefined, "FAST");
+    doc.addImage(logo, "PNG", margin, 49 - h / 2, w, h, undefined, "FAST");
   } else place("RAUDAH", margin, 61, 24, navy, true);
   place("RAUDAH TRAVELS & TOURS LTD", right, 32, 13, navy, true, "right");
-  let top = 49;
-  for (const contact of [address, email, "www.flyraudah.com.ng"]) {
+  let top = 48;
+  for (const contact of [address, email]) {
     for (const chunk of wrap(contact, 342, 9)) {
       place(chunk, right, top, 9, muted, false, "right");
       top += 12;
     }
   }
-  top = Math.max(101, top + 7);
-  const refLines = wrap(ref, 258, 15, true);
-  const band = 80 + (refLines.length - 1) * 17;
+  top = Math.max(92, top + 10);
+  const refLines = wrap(ref, 218, 15, true);
+  const band = 106 + (refLines.length - 1) * 17;
+  const split = margin + 280;
+  const kind = clean(row.packageType?.replace(/_/g, " ")).toUpperCase();
+  // A detachable ticket motif groups the two details used at check-in.
   box(margin, top, inner, band, navy, 10);
-  box(margin + 17, top + 16, 4, 48, "#F46421", 2);
-  place(clean(row.packageType?.replace(/_/g, " ")).toUpperCase() + (row.packageType ? " PACKAGE" : "PACKAGE PAYMENT"),
-    margin + 32, top + 24, 9, "#FFB38B", true);
-  place("Booking slip", margin + 32, top + 52, 25, white, true);
-  place("PAYMENT RECEIPT", margin + 33, top + 67, 8, "#CBD2FF", true);
-  place("BOOKING REFERENCE", right - 18, top + 22, 8.5, "#CBD2FF", true, "right");
-  refLines.forEach((v, i) => place(v, right - 18, top + 42 + i * 17, 15, white, true, "right"));
-  box(right - 135, top + band - 29, 117, 18, "#E9ECFF", 9);
-  place("PAYMENT VERIFIED", right - 31, top + band - 17, 8.5, navy, true, "right");
+  box(split, top, right - split, band, indigo, 10);
+  box(split, top, 14, band, indigo);
+  for (let yy = top + 13; yy < top + band - 10; yy += 6) box(split, yy, 0.8, 3, "#969CE2");
+  for (const yy of [top, top + band]) doc.setFillColor(white).circle(split, yy, 6, "F");
+  place(kind ? kind + " PACKAGE" : "PACKAGE PAYMENT", margin + 18, top + 22, 9, "#FFB38B", true);
+  place("Booking slip", margin + 17, top + 51, 26, white, true);
+  box(margin + 18, top + 64, 21, 2, "#F46421");
+  place("Payment receipt", margin + 18, top + 85, 11, "#E0E4FF");
+  place("BOOKING REFERENCE", split + 17, top + 23, 8.5, "#E0E4FF", true);
+  refLines.forEach((v, i) => place(v, split + 17, top + 47 + i * 17, 15, white, true));
+  const cy = top + band - 27;
+  doc.setFillColor(white).circle(split + 24, cy, 7, "F");
+  doc.setDrawColor(indigo).setLineWidth(1.4).line(split + 20.5, cy, split + 23, cy + 2.5)
+    .line(split + 23, cy + 2.5, split + 27.5, cy - 2.5);
+  place("Payment verified", split + 37, cy + 3.5, 10, white, true);
 
   const section = (x: number, y: number, title: string) => {
-    box(x, y, 3, 13, orange);
+    box(x, y + 1, 3, 11, orange, 1);
     place(title, x + 10, y + 11, 11, navy, true);
     return y + 21;
   };
@@ -147,10 +154,11 @@ export async function renderReceipt(row: Receipt) {
   };
   type Field = [string, string | null | undefined];
   const left: Field[] = [["Pilgrim name", row.name || "Pilgrim"], ["Passport no.", row.maskedPassport],
-    ["Booking ref.", row.booking]];
+  ];
   const payment: Field[] = [
     ["Method", row.paymentMethod || "Paystack"], ["Transaction ref.", row.reference],
     ["Verified on", receiptTime(row.date)],
+
     ["Booking total", row.total && receiptMoney(row.total)],
     ["Balance due", row.total && row.paid && receiptMoney(Math.max(0, Number(row.total) - Number(row.paid)))],
   ];
@@ -209,7 +217,8 @@ export async function renderReceipt(row: Receipt) {
   const noteLines = notes.map(note => wrap(note, inner - 16, 9.3));
   const notesHeight = 24 + noteLines.reduce((sum, lines) => sum + lines.length * 12 + 6, 0);
   if (y + 108 + notesHeight > bottom) y = continued();
-  box(margin, y, inner, 90, "#F0F3FF", 9);
+  box(margin, y, inner, 90, line, 9);
+  box(margin + 0.8, y + 0.8, inner - 1.6, 88.4, "#F6F8FE", 8);
   const url = row.verificationUrl || "https://flyraudah.com.ng/dashboard/payments";
   const qr = qrcode(0, "M");
   qr.addData(url);
@@ -245,7 +254,9 @@ export async function renderReceipt(row: Receipt) {
     box(0, H - 45, W, 45, navy);
     box(0, H - 47, W, 3, orange);
     place(phone, margin, H - 26, 9.5, white, true);
-    place(email + "   /   www.flyraudah.com.ng", margin, H - 12, 9, white);
+    place(email + "    /    www.flyraudah.com.ng", margin, H - 12, 9, white);
+    doc.link(margin, H - 22, 112, 13, { url: "mailto:" + email });
+    doc.link(margin + 125, H - 22, 106, 13, { url: "https://flyraudah.com.ng" });
     place("Page " + page + " of " + doc.getNumberOfPages(), right, H - 19, 9, white, true, "right");
   }
   return Buffer.from(doc.output("arraybuffer"));

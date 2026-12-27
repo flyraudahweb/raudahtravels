@@ -2547,6 +2547,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
       const content = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
       expect(content.startsWith("%PDF-")).toBe(true);
       expect(content.includes("Booking slip")).toBe(true);
+      expect(content.split("contact@flyraudah.com.ng").length).toBeGreaterThanOrEqual(3);
       expect(content.includes("A92000002")).toBe(false);
       const printed = new URL(receiptVerificationUrl(receiptId)!);
       expect(content.includes(printed.href)).toBe(true);

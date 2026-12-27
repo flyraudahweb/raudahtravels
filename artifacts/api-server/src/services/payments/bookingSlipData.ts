@@ -63,7 +63,7 @@ export async function bookingSlipPdf(id: string, access: Access) {
   });
   const info = setting?.value as Record<string, unknown> | undefined;
   const contact: Receipt["contact"] = {};
-  for (const key of ["address", "email", "phone"] as const) {
+  for (const key of ["address", "phone"] as const) {
     const text = info?.[key];
     if (typeof text === "string" && text.trim().length <= (key === "address" ? 200 : 78)) contact[key] = text.trim();
   }
