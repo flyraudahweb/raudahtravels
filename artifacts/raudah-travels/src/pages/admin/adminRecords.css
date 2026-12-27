@@ -79,9 +79,27 @@
   @keyframes ops-panel-enter { from { opacity: .5; translate: 1.5rem 0; } }
 }
 
-/* Keep profile tabs and controls reachable on short phones and at high zoom. */
+/* On short screens the banner and details scroll together below Close. */
+.ops-profile-scroll { display: contents; }
+.ops-profile-bar { display: none; }
 @media screen and (max-height: 46rem) {
-  .ops-panel:has(> .ops-profile-banner) { display: block; }
-  .ops-panel:has(> .ops-profile-banner) > .ops-panel-close { position: fixed; }
-  .ops-panel > .ops-profile-banner + .ops-panel-body { overflow-y: visible; }
+  .ops-panel:has(> .ops-profile-scroll) { overflow: hidden; }
+  .ops-profile-bar {
+    display: flex;
+    align-items: center;
+    padding-inline: 1rem 4.5rem;
+    flex: none;
+    min-height: 4.25rem;
+    background: #1C1F66;
+    color: white;
+    font-weight: 700;
+  }
+  .ops-profile-scroll {
+    display: block;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ops-profile-scroll > .ops-panel-body { overflow-y: visible; }
 }

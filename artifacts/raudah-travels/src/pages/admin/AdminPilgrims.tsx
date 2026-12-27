@@ -556,6 +556,8 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
     <Dialog open onOpenChange={onClose}>
       <RecordPanel wide>
         <DialogTitle className="sr-only">Pilgrim Profile — {pilgrim.fullName}</DialogTitle>
+        <div className="ops-profile-bar" aria-hidden="true">Pilgrim profile</div>
+        <div className="ops-profile-scroll">
 
         {/* ── Hero Banner ── */}
         <div className="relative shrink-0 overflow-hidden ops-profile-banner"
@@ -1236,6 +1238,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
               </div>
             )}
           </div>
+        </div>
         </div>
       </RecordPanel>
     </Dialog>

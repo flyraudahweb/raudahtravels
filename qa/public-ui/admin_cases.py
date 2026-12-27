@@ -188,9 +188,17 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.get_by_test_id("row-pilgrim-qa").click()
         panel("Pilgrim Profile", "pilgrim")
         profile = page.locator(".ops-panel")
-        profile.evaluate("el => { el.scrollTop = el.scrollHeight; const body = el.querySelector('.ops-panel-body'); body.scrollTop = body.scrollHeight }")
+        profile.evaluate("""el => {
+            for (const target of el.querySelectorAll('.ops-profile-scroll, .ops-panel-body'))
+                target.scrollTop = target.scrollHeight;
+        }""")
         close = profile.get_by_role("button", name="Close details")
         snap("scrolled")
+        if page.viewport_size["height"] <= 736:
+            assert profile.locator(".ops-profile-scroll").evaluate("""el =>
+                el.scrollTop > 0 && el.getBoundingClientRect().top >=
+                document.querySelector('.ops-panel-close').getBoundingClientRect().bottom
+            """)
         expect(close).to_be_in_viewport(ratio=1)
         if mobile:
             assert close.bounding_box()["y"] >= 44
