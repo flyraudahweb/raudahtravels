@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -55,6 +55,7 @@ interface BroadcastPreviewResult {
   channelsAvailable: {
     whatsapp: boolean;
     telegram: boolean;
+    workerEnabled?: boolean;
   };
   sampleRecipients: Array<{
     channel: "whatsapp" | "telegram";
@@ -97,6 +98,19 @@ const CATEGORY_LABELS: Record<string, string> = {
   premium: "Luxury (Premium)",
 };
 
+const BOOKING_STATUS_LABELS: Record<string, string> = {
+  active: "All Active (Confirmed + Pending)",
+  confirmed: "Confirmed & Paid Only",
+  pending: "Pending Payment Only",
+};
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `bc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 const PLACEHOLDERS = [
   { token: "{name}", label: "Pilgrim Name" },
   { token: "{package}", label: "Package" },
@@ -118,8 +132,14 @@ export default function ChannelBulkMessagePanel() {
   const [message, setMessage] = useState<string>("");
   const [showSampleList, setShowSampleList] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [sendIdempotencyKey, setSendIdempotencyKey] = useState<string>(() => makeIdempotencyKey());
 
-  const { data: pkgData, isLoading: loadingPackages } = useQuery<{
+  const {
+    data: pkgData,
+    isLoading: loadingPackages,
+    isError: isPackagesError,
+    refetch: refetchPackages,
+  } = useQuery<{
     packages: BroadcastPackageOption[];
   }>({
     queryKey: ["channel-broadcast-packages"],
@@ -138,12 +158,22 @@ export default function ChannelBulkMessagePanel() {
     return allPackages.filter((p) => p.category === packageCategory);
   }, [allPackages, packageCategory]);
 
-  // Reset specific package when category narrows it out
-  useEffect(() => {
-    if (packageId !== "all" && !filteredPackages.some((p) => p.id === packageId)) {
-      setPackageId("all");
+  const countForStatus = (pkg: BroadcastPackageOption) => {
+    if (bookingStatus === "confirmed") return pkg.confirmedCount;
+    if (bookingStatus === "pending") return pkg.pendingCount;
+    return pkg.activeCount;
+  };
+
+  const handleCategoryChange = (nextCategory: "all" | "budget" | "standard" | "premium") => {
+    setPackageCategory(nextCategory);
+    if (packageId !== "all") {
+      const stillValid =
+        nextCategory === "all" ||
+        allPackages.some((p) => p.id === packageId && p.category === nextCategory);
+      if (!stillValid) setPackageId("all");
     }
-  }, [filteredPackages, packageId]);
+    setSendIdempotencyKey(makeIdempotencyKey());
+  };
 
   const filterKey = useMemo(
     () => ({ packageId, packageCategory, bookingStatus, channel }),
@@ -153,6 +183,8 @@ export default function ChannelBulkMessagePanel() {
   const {
     data: preview,
     isFetching: loadingPreview,
+    isError: isPreviewError,
+    error: previewError,
     refetch: refetchPreview,
   } = useQuery<BroadcastPreviewResult>({
     queryKey: ["channel-broadcast-preview", filterKey],
@@ -173,7 +205,9 @@ export default function ChannelBulkMessagePanel() {
 
   const {
     data: historyData,
+    isLoading: loadingInitialHistory,
     isFetching: loadingHistory,
+    isError: isHistoryError,
     refetch: refetchHistory,
   } = useQuery<{ broadcasts: BroadcastHistoryItem[] }>({
     queryKey: ["channel-broadcast-history"],
@@ -197,6 +231,7 @@ export default function ChannelBulkMessagePanel() {
           ...filterKey,
           message: message.trim(),
           confirm: true,
+          idempotencyKey: sendIdempotencyKey,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -214,6 +249,7 @@ export default function ChannelBulkMessagePanel() {
     onSuccess: (res) => {
       setConfirmOpen(false);
       setMessage("");
+      setSendIdempotencyKey(makeIdempotencyKey());
       toast({
         title: `Queued ${res.queuedCount} message${res.queuedCount === 1 ? "" : "s"}`,
         description: `WhatsApp: ${res.whatsappCount} · Telegram: ${res.telegramCount}${
@@ -239,13 +275,20 @@ export default function ChannelBulkMessagePanel() {
     return total;
   }, [preview]);
 
+  const workerPaused = preview?.channelsAvailable.workerEnabled === false;
+
+  const isRecipientDeliverable = (ch: "whatsapp" | "telegram") =>
+    ch === "whatsapp"
+      ? Boolean(preview?.channelsAvailable.whatsapp)
+      : Boolean(preview?.channelsAvailable.telegram);
+
   const renderedSample = useMemo(() => {
     const trimmed = message.trim();
-    const first = preview?.sampleRecipients?.[0];
+    const first = preview?.sampleRecipients?.find((r) => isRecipientDeliverable(r.channel));
     if (!trimmed || !first) return null;
     const fmtDate = (raw?: string | null) => {
       if (!raw) return "TBA";
-      const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+      const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
       const d = dateOnly
         ? new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])))
         : new Date(raw);
@@ -269,10 +312,10 @@ export default function ChannelBulkMessagePanel() {
       departure: fmtDate(first.departureDate),
       return: fmtDate(first.returnDate),
       days: daysLabel,
-      room: first.roomType || "Standard Room",
+      room: first.roomType || "Not included",
     };
     return trimmed.replace(/\{(name|package|reference|departure|return|days|room)\}/gi, (_, k: string) => map[k.toLowerCase()] ?? "");
-  }, [message, preview?.sampleRecipients]);
+  }, [message, preview?.sampleRecipients, preview?.channelsAvailable]);
 
   const audienceLabel = useMemo(() => {
     if (packageId !== "all") {
@@ -282,10 +325,16 @@ export default function ChannelBulkMessagePanel() {
     return CATEGORY_LABELS[packageCategory] ?? "Selected Package Group";
   }, [packageId, packageCategory, allPackages]);
 
+  const trimmedLength = message.trim().length;
+  const overMaxLength = trimmedLength > 1500;
   const canSend =
-    message.trim().length >= 5 &&
-    message.trim().length <= 1500 &&
+    trimmedLength >= 5 &&
+    !overMaxLength &&
     deliverableCount > 0 &&
+    !workerPaused &&
+    !loadingPreview &&
+    !isPreviewError &&
+    Boolean(preview) &&
     !sendMutation.isPending;
 
   return (
@@ -321,6 +370,24 @@ export default function ChannelBulkMessagePanel() {
               </Button>
             </div>
 
+            {isPackagesError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                <span>Could not load package options. Check your connection and retry.</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => refetchPackages()}
+                  className="h-7 rounded-lg border-red-200 bg-white text-xs text-red-700"
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-[#334155] mb-1.5">
@@ -328,7 +395,7 @@ export default function ChannelBulkMessagePanel() {
                 </label>
                 <Select
                   value={packageCategory}
-                  onValueChange={(v) => setPackageCategory(v as any)}
+                  onValueChange={(v) => handleCategoryChange(v as any)}
                 >
                   <SelectTrigger className="rounded-xl border-[#DCE3F0] h-11">
                     <SelectValue />
@@ -348,7 +415,10 @@ export default function ChannelBulkMessagePanel() {
                 </label>
                 <Select
                   value={packageId}
-                  onValueChange={setPackageId}
+                  onValueChange={(v) => {
+                    setPackageId(v);
+                    setSendIdempotencyKey(makeIdempotencyKey());
+                  }}
                   disabled={loadingPackages}
                 >
                   <SelectTrigger className="rounded-xl border-[#DCE3F0] h-11">
@@ -356,11 +426,20 @@ export default function ChannelBulkMessagePanel() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">
-                      All {CATEGORY_LABELS[packageCategory]} ({filteredPackages.reduce((s, p) => s + p.activeCount, 0)} bookings)
+                      {packageCategory === "all"
+                        ? "All Package Tiers"
+                        : `All ${CATEGORY_LABELS[packageCategory]}`}{" "}
+                      ({filteredPackages.reduce((s, p) => s + countForStatus(p), 0)} bookings)
                     </SelectItem>
                     {filteredPackages.map((pkg) => (
                       <SelectItem key={pkg.id} value={pkg.id}>
-                        {pkg.name} ({pkg.activeCount} active)
+                        {pkg.name} ({countForStatus(pkg)}{" "}
+                        {bookingStatus === "confirmed"
+                          ? "confirmed"
+                          : bookingStatus === "pending"
+                            ? "pending"
+                            : "active"}
+                        )
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -373,7 +452,10 @@ export default function ChannelBulkMessagePanel() {
                 </label>
                 <Select
                   value={bookingStatus}
-                  onValueChange={(v) => setBookingStatus(v as any)}
+                  onValueChange={(v) => {
+                    setBookingStatus(v as any);
+                    setSendIdempotencyKey(makeIdempotencyKey());
+                  }}
                 >
                   <SelectTrigger className="rounded-xl border-[#DCE3F0] h-11">
                     <SelectValue />
@@ -392,7 +474,10 @@ export default function ChannelBulkMessagePanel() {
                 </label>
                 <Select
                   value={channel}
-                  onValueChange={(v) => setChannel(v as any)}
+                  onValueChange={(v) => {
+                    setChannel(v as any);
+                    setSendIdempotencyKey(makeIdempotencyKey());
+                  }}
                 >
                   <SelectTrigger className="rounded-xl border-[#DCE3F0] h-11">
                     <SelectValue />
@@ -408,11 +493,32 @@ export default function ChannelBulkMessagePanel() {
 
             {/* Live Recipient Summary Strip */}
             <div className="rounded-xl bg-[#F8FAFF] border border-[#DCE3F0] p-3.5 space-y-2.5">
+              {isPreviewError ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                >
+                  <span>
+                    {previewError instanceof Error
+                      ? previewError.message
+                      : "Could not load recipient preview."}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => refetchPreview()}
+                    className="h-7 rounded-lg border-red-200 bg-white text-xs text-red-700"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2D3199] text-white px-3 py-1 font-bold">
                     <Users className="w-3.5 h-3.5" />
-                    {deliverableCount} Ready to Deliver
+                    {loadingPreview ? "Updating…" : `${deliverableCount} Ready to Deliver`}
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 font-semibold">
                     WhatsApp: {preview?.whatsappCount ?? 0}
@@ -441,6 +547,14 @@ export default function ChannelBulkMessagePanel() {
                   </button>
                 )}
               </div>
+              )}
+
+              {workerPaused && (
+                <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  WhatsApp &amp; Telegram automation is paused in Admin Settings — enable it before sending broadcasts.
+                </p>
+              )}
 
               {preview && !preview.channelsAvailable.whatsapp && preview.whatsappCount > 0 && (
                 <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
@@ -474,6 +588,11 @@ export default function ChannelBulkMessagePanel() {
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {!isRecipientDeliverable(r.channel) && (
+                          <span className="rounded-full bg-amber-50 text-amber-700 px-2 py-0.5 text-[10px] font-bold uppercase">
+                            Skipped
+                          </span>
+                        )}
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                             r.channel === "whatsapp"
@@ -501,8 +620,12 @@ export default function ChannelBulkMessagePanel() {
                 <MessageCircle className="w-4 h-4 text-[#2D3199]" />
                 Direct Message
               </h3>
-              <span className="text-xs text-[#64748B] tabular-nums">
-                {message.trim().length} / 1500
+              <span
+                className={`text-xs tabular-nums ${
+                  overMaxLength ? "font-bold text-red-600" : "text-[#64748B]"
+                }`}
+              >
+                {trimmedLength} / 1500{overMaxLength ? " (too long)" : ""}
               </span>
             </div>
 
@@ -514,7 +637,19 @@ export default function ChannelBulkMessagePanel() {
                 <button
                   key={p.token}
                   type="button"
-                  onClick={() => setMessage((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}${p.token}`)}
+                  onClick={() => {
+                    const next = `${message}${message && !message.endsWith(" ") ? " " : ""}${p.token}`;
+                    if (next.length > 1500) {
+                      toast({
+                        title: "Character limit reached",
+                        description: "Broadcast messages can be at most 1,500 characters.",
+                        variant: "destructive",
+                      });
+                      return;
+                    }
+                    setMessage(next);
+                    setSendIdempotencyKey(makeIdempotencyKey());
+                  }}
                   className="rounded-lg border border-[#DCE3F0] bg-[#F8FAFF] hover:bg-[#EEF0FF] px-2 py-1 text-[11px] font-bold text-[#2D3199] transition-colors"
                 >
                   {p.token}
@@ -524,7 +659,10 @@ export default function ChannelBulkMessagePanel() {
 
             <Textarea
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                setMessage(e.target.value);
+                setSendIdempotencyKey(makeIdempotencyKey());
+              }}
               rows={5}
               maxLength={1500}
               placeholder="Assalamu Alaikum {name}, important update for your {package} ({departure}, {days}): ..."
@@ -581,7 +719,27 @@ export default function ChannelBulkMessagePanel() {
               </Button>
             </div>
 
-            {!historyData?.broadcasts?.length ? (
+            {isHistoryError ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 p-4 text-center text-xs text-red-700 space-y-2"
+              >
+                <p>Could not load recent broadcast history. Retry before sending again to avoid duplicates.</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => refetchHistory()}
+                  className="rounded-lg border-red-200 bg-white text-xs text-red-700"
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : loadingInitialHistory ? (
+              <div className="rounded-xl border border-dashed border-[#DCE3F0] p-6 text-center text-xs text-[#64748B]">
+                Loading recent broadcasts…
+              </div>
+            ) : !historyData?.broadcasts?.length ? (
               <div className="rounded-xl border border-dashed border-[#DCE3F0] p-6 text-center text-xs text-[#64748B]">
                 No package broadcasts sent yet. Choose a package tier or specific package on the left to send your first announcement.
               </div>
@@ -638,7 +796,12 @@ export default function ChannelBulkMessagePanel() {
       </div>
 
       {/* Confirmation Dialog */}
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog
+        open={confirmOpen}
+        onOpenChange={(open) => {
+          if (!sendMutation.isPending) setConfirmOpen(open);
+        }}
+      >
         <DialogContent className="max-w-lg rounded-2xl">
           <DialogHeader>
             <DialogTitle className="text-lg font-black text-[#0F172A]">
@@ -652,6 +815,12 @@ export default function ChannelBulkMessagePanel() {
                 <strong className="text-[#0F172A]">{audienceLabel}</strong>
               </p>
               <p>
+                <span className="text-[#64748B]">Booking Status:</span>{" "}
+                <strong className="text-[#0F172A]">
+                  {BOOKING_STATUS_LABELS[bookingStatus] ?? bookingStatus}
+                </strong>
+              </p>
+              <p>
                 <span className="text-[#64748B]">Delivering to:</span>{" "}
                 <strong className="text-[#2D3199]">
                   {deliverableCount} unique recipient{deliverableCount === 1 ? "" : "s"}
@@ -659,14 +828,23 @@ export default function ChannelBulkMessagePanel() {
                 (WhatsApp: {preview?.channelsAvailable.whatsapp ? preview.whatsappCount : 0}, Telegram:{" "}
                 {preview?.channelsAvailable.telegram ? preview.telegramCount : 0})
               </p>
+              {preview?.capped && (
+                <p className="pt-1 text-amber-700 font-semibold">
+                  Note: Audience exceeds the {preview.maxRecipients}-recipient safety cap; only the first {preview.maxRecipients} matching recipients will be queued.
+                </p>
+              )}
             </div>
 
-            <div className="rounded-xl border border-[#DCE3F0] p-3.5 bg-white">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] mb-1">
-                Message
+            <div className="rounded-xl border border-[#DCE3F0] p-3.5 bg-white space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                {renderedSample && /\{(name|package|reference|departure|return|days|room)\}/i.test(message)
+                  ? "Message Preview (first pilgrim)"
+                  : "Message"}
               </p>
               <p className="text-xs text-[#0F172A] whitespace-pre-wrap max-h-40 overflow-y-auto">
-                {message.trim()}
+                {renderedSample && /\{(name|package|reference|departure|return|days|room)\}/i.test(message)
+                  ? renderedSample
+                  : message.trim()}
               </p>
             </div>
 
@@ -674,6 +852,7 @@ export default function ChannelBulkMessagePanel() {
               <Button
                 type="button"
                 variant="outline"
+                disabled={sendMutation.isPending}
                 onClick={() => setConfirmOpen(false)}
                 className="rounded-xl"
               >
@@ -681,7 +860,7 @@ export default function ChannelBulkMessagePanel() {
               </Button>
               <Button
                 type="button"
-                disabled={sendMutation.isPending}
+                disabled={sendMutation.isPending || loadingPreview || isPreviewError}
                 onClick={() => sendMutation.mutate()}
                 className="bg-[#2D3199] hover:bg-[#25297F] text-white rounded-xl font-bold gap-2"
               >

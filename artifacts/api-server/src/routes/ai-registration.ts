@@ -9,7 +9,7 @@ import { TelegramAdapter } from "../services/channels/TelegramAdapter";
 import { purgeRetainedMedia } from "../services/registration/RetentionService";
 import { randomUUID } from "node:crypto";
 import {
-  profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable,
+  profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable, packageDatesTable,
   agentsTable, walletApprovalsTable, visaApplicationsTable,
   aiRegistrationSessionsTable, aiRegistrationMessagesTable, aiRegistrationSubmissionsTable,
   aiRegistrationAuditTable, aiChannelLinksTable,
@@ -41,6 +41,7 @@ import {
   getBookingWalletApprovalSummaries,
 } from "../services/payments/walletApprovals";
 import {
+  BroadcastError,
   listBroadcastPackages,
   previewPackageBroadcast,
   sendPackageBroadcast,
@@ -528,6 +529,7 @@ const broadcastPreviewSchema = broadcastFilterSchema.extend({
 const broadcastSendSchema = broadcastFilterSchema.extend({
   message: z.string().trim().min(5, "Message must be at least 5 characters").max(1500),
   confirm: z.literal(true),
+  idempotencyKey: z.string().trim().min(6).max(120).optional(),
 });
 
 router.get(
@@ -563,8 +565,10 @@ router.post(
       );
       return res.json(preview);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to preview recipients";
-      return res.status(400).json({ error: msg });
+      if (err instanceof BroadcastError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      return res.status(500).json({ error: "Failed to preview recipients" });
     }
   },
 );
@@ -592,11 +596,14 @@ router.post(
         message: parsed.data.message,
         staffId: staffProfile.id,
         staffName: staffProfile.fullName || staffProfile.email || "Staff",
+        idempotencyKey: parsed.data.idempotencyKey,
       });
       return res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to queue bulk broadcast";
-      return res.status(400).json({ error: msg });
+      if (err instanceof BroadcastError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      return res.status(500).json({ error: "Failed to queue bulk broadcast" });
     }
   },
 );
@@ -1604,6 +1611,8 @@ router.get(
     let walletApproval = null;
     let resolvedAgent: AgentSummaryRow | null = null;
     let canCurrentStaffRequestWallet = canChargeWallet;
+    let hasBookingRow = false;
+    let bookingPackageDateId: string | null = null;
 
     if (submission.bookingId) {
       const [bookingRow, linksMap, walletApprovalsMap, visaMap] = await Promise.all([
@@ -1616,6 +1625,7 @@ router.get(
             totalPrice: true,
             amountPaid: true,
             packageId: true,
+            packageDateId: true,
             agentId: true,
             registeredByStaffId: true,
             passportStatus: true,
@@ -1646,6 +1656,8 @@ router.get(
       ]);
       resolvedAgent = effectiveAgentId ? (agentMap.get(effectiveAgentId) ?? null) : null;
       if (bookingRow) {
+        hasBookingRow = true;
+        bookingPackageDateId = typeof bookingRow.packageDateId === "string" ? bookingRow.packageDateId : null;
         canCurrentStaffRequestWallet = canChargeWallet && bookingRow.registeredByStaffId === staffProfile.id;
         bookingSummary = summarizeBooking(
           bookingRow,
@@ -1680,6 +1692,31 @@ router.get(
       ? await lookupPassportRegistrationHistory(lookupPassport).catch(() => null)
       : null;
 
+    const hasRevPackageDate = typeof rev.packageDateId === "string";
+    const effectivePackageDateId = hasBookingRow
+      ? (bookingPackageDateId && bookingPackageDateId.trim() ? bookingPackageDateId.trim() : null)
+      : hasRevPackageDate
+        ? ((rev.packageDateId as string).trim() || null)
+        : (typeof snap.packageDateId === "string" && snap.packageDateId.trim()
+            ? snap.packageDateId.trim()
+            : null);
+    const selectedPackageDate = effectivePackageDateId
+      ? await db.query.packageDatesTable
+          .findFirst({
+            where: eq(packageDatesTable.id, effectivePackageDateId),
+            columns: {
+              id: true,
+              outbound: true,
+              returnDate: true,
+              outboundRoute: true,
+              returnRoute: true,
+              airline: true,
+              status: true,
+            },
+          })
+          .catch(() => null)
+      : null;
+
     await db.insert(aiRegistrationAuditTable).values({
       id: randomUUID(),
       submissionId: submission.id,
@@ -1706,6 +1743,7 @@ router.get(
       },
       session,
       booking: bookingSummary,
+      packageDate: selectedPackageDate,
       activePaymentLink,
       walletApproval,
       canCurrentStaffRequestWallet,
@@ -1757,8 +1795,15 @@ router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, 
     const result = await registrationTransaction(async () => {
       const submission = await lockPending(req.params.id);
       const before = (submission.reviewData ?? submission.snapshot) as Record<string, unknown>;
-      const changedFields = Object.keys(parsed.data).filter((key) => before[key] !== (parsed.data as any)[key]);
-      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ reviewData: { ...before, ...parsed.data }, updatedAt: new Date() })
+      const prevPkg = typeof before.packageId === "string" ? before.packageId.trim() : "";
+      const nextPkg = typeof parsed.data.packageId === "string" ? parsed.data.packageId.trim() : "";
+      const packageChanged = Boolean(nextPkg && prevPkg && nextPkg !== prevPkg);
+      const nextPatch: Record<string, unknown> = {
+        ...parsed.data,
+        ...(packageChanged && parsed.data.packageDateId === undefined ? { packageDateId: "" } : {}),
+      };
+      const changedFields = Object.keys(nextPatch).filter((key) => before[key] !== nextPatch[key]);
+      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ reviewData: { ...before, ...nextPatch }, updatedAt: new Date() })
         .where(eq(aiRegistrationSubmissionsTable.id, submission.id)).returning();
       await db.insert(aiRegistrationAuditTable).values({ id: randomUUID(), submissionId: submission.id, sessionId: submission.sessionId,
         event: "reviewer_edited", actor: `staff:${(req as any).staffProfile.id}`, metadata: { changedFields } });
@@ -1889,10 +1934,23 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         });
         if (linkedProfile) resolvedUserId = linkedProfile.id;
       }
+      const prevPackageId =
+        (typeof rev.packageId === "string" && rev.packageId.trim()) ||
+        (typeof snap.packageId === "string" && snap.packageId.trim()) ||
+        undefined;
+      const packageChanged = Boolean(prevPackageId && fields.packageId && fields.packageId !== prevPackageId);
+      const resolvedPackageDateId =
+        packageDateId !== undefined
+          ? (packageDateId.trim() || undefined)
+          : packageChanged
+            ? undefined
+            : (typeof fields.packageDateId === "string" && fields.packageDateId.trim()
+                ? fields.packageDateId.trim()
+                : undefined);
       const { booking } = await createBooking({
         ...fields,
         packageId: fields.packageId,
-        packageDateId,
+        packageDateId: resolvedPackageDateId,
         agentId: resolvedAgentId,
         userId: resolvedUserId,
         batchId: snap.bulkId as string | undefined,
@@ -1909,7 +1967,8 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (requestWalletApproval === true && packageBalanceKobo(booking) <= 0) {
         throw new RegistrationError("Booking has no unpaid balance requiring Agent Wallet approval.", 400);
       }
-      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: fields,
+      const approvedReviewData = { ...fields, packageDateId: resolvedPackageDateId ?? "" };
+      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: approvedReviewData,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: staffProfile.id,
         reviewedAt: new Date(), duplicateOverrideReason: duplicateOverrideReason ?? null, bookingId: booking.id, updatedAt: new Date() })
         .where(and(eq(aiRegistrationSubmissionsTable.id, submission.id), eq(aiRegistrationSubmissionsTable.status, "pending_review"))).returning();

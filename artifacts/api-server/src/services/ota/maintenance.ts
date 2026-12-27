@@ -249,9 +249,9 @@ export function startOtaMaintenance(
       running = true;
       try {
         await stage.run();
-      } catch {
+      } catch (err) {
         logger.warn(
-          { stage: stage.name },
+          { err, stage: stage.name },
           "OTA worker unavailable; check settings and OTA migrations",
         );
       } finally {

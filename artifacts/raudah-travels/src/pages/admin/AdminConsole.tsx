@@ -380,7 +380,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
 
         {/* ── Sidebar ── */}
         <aside
-          className={`hidden md:flex flex-shrink-0 flex-col fixed top-0 left-0 bottom-0 z-30 transition-[width] duration-300 ease-in-out ${sidebarW}`}
+          className={`hidden md:flex print:!hidden flex-shrink-0 flex-col fixed top-0 left-0 bottom-0 z-30 transition-[width] duration-300 ease-in-out ${sidebarW}`}
           style={{ background: "linear-gradient(180deg, #12145C 0%, #1C1F66 40%, #1E2270 100%)" }}
         >
           <div className="absolute top-0 left-0 right-0 h-48 pointer-events-none"
@@ -481,7 +481,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         </aside>
 
         {/* ── Content ── */}
-        <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
+        <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 print:!ml-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
           <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
             {unassigned ? (
               <p className="rounded-xl bg-white p-5 text-sm text-slate-700">

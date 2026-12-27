@@ -23,6 +23,42 @@ export function authorizedReceipt(query: Record<string, unknown>) {
   return timingSafeEqual(Buffer.from(sig), Buffer.from(sign(id, expires))) ? id : null;
 }
 
+/**
+ * jsPDF's built-in Helvetica font uses WinAnsiEncoding; any character outside WinAnsi
+ * (such as `₦`, Hausa/Yoruba hooked letters `ƙ/ɗ/ɓ/ọ/ẹ/ṣ`, `★`, `✓`, or emojis)
+ * forces UTF-16BE mojibake across the entire line. Normalize safely to WinAnsi/ASCII.
+ */
+export function sanitizePdfText(raw: string): string {
+  const WINANSI_EXTRA = new Set([
+    0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2026,
+    0x20ac, 0x2122,
+  ]);
+  const replaced = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/₦/g, "NGN ")
+    .replace(/[ƙ]/g, "k")
+    .replace(/[Ƙ]/g, "K")
+    .replace(/[ɗ]/g, "d")
+    .replace(/[Ɗ]/g, "D")
+    .replace(/[ɓ]/g, "b")
+    .replace(/[Ɓ]/g, "B")
+    .replace(/[ƴ]/g, "y")
+    .replace(/[Ƴ]/g, "Y")
+    .replace(/[★☆⭐]/g, "-Star")
+    .replace(/[✓✔✅]/g, "[OK]")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  let out = "";
+  for (const ch of replaced) {
+    const code = ch.codePointAt(0) ?? 0;
+    if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || WINANSI_EXTRA.has(code)) {
+      out += ch;
+    }
+  }
+  return out.replace(/\s{2,}/g, " ").trim();
+}
+
 export async function renderReceipt(row: {
   name: string | null;
   booking: string | null;
@@ -86,7 +122,8 @@ export async function renderReceipt(row: {
   const fontSize = compact ? 9 : 9.5;
   for (const [label, value] of detailRows) {
     doc.setFont("helvetica", "bold").setFontSize(fontSize);
-    const lines: string[] = doc.splitTextToSize(value.replace(/[\r\n\t]/g, " "), 246);
+    const cleanValue = sanitizePdfText(value) || "-";
+    const lines: string[] = doc.splitTextToSize(cleanValue, 246);
     if (y + lines.length * lineHeight > 516) { doc.addPage(); y = 44; }
     doc.setTextColor(muted).setFont("helvetica", "normal").text(label, 27, y);
     doc.setTextColor(ink).setFont("helvetica", "bold").text(lines, width - 27, y, { align: "right" });

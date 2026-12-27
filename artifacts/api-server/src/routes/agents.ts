@@ -12,7 +12,7 @@ import {
   paymentsTable, userActivityTable,
 } from "@workspace/db";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc, isNull } from "drizzle-orm";
+import { eq, and, ne, sql, desc, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 import { ownsPrivateDocument } from "../lib/privateDocuments";
@@ -359,7 +359,7 @@ router.get("/agents/commissions", async (req, res) => {
     }),
     db
       .select({
-        totalEarned: sql<string>`COALESCE(SUM(${commissionsTable.amount}::numeric), 0)`,
+        totalEarned: sql<string>`COALESCE(SUM(CASE WHEN ${commissionsTable.status} <> 'cancelled' THEN ${commissionsTable.amount}::numeric ELSE 0 END), 0)`,
         pendingAmount: sql<string>`COALESCE(SUM(CASE WHEN ${commissionsTable.status} = 'pending' THEN ${commissionsTable.amount}::numeric ELSE 0 END), 0)`,
       })
       .from(commissionsTable)
@@ -1064,6 +1064,8 @@ router.get("/agent/visas", async (req, res) => {
       .innerJoin(bookingsTable, and(
         eq(visaApplicationsTable.bookingId, bookingsTable.id),
         eq(bookingsTable.agentId, agent.id),
+        eq(bookingsTable.isArchived, false),
+        ne(bookingsTable.status, "cancelled"),
       ))
       .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
       .orderBy(desc(visaApplicationsTable.createdAt))
@@ -1075,6 +1077,8 @@ router.get("/agent/visas", async (req, res) => {
       .innerJoin(bookingsTable, and(
         eq(visaApplicationsTable.bookingId, bookingsTable.id),
         eq(bookingsTable.agentId, agent.id),
+        eq(bookingsTable.isArchived, false),
+        ne(bookingsTable.status, "cancelled"),
       )),
   ]);
 

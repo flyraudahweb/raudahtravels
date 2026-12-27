@@ -62,6 +62,8 @@ import {
 } from "../payments/channelNotifications";
 import {
   buildChatPackageInfoLines,
+  formatShortTravelDate,
+  formatTravelWindow,
   resolveBookingPackageSummary,
 } from "../payments/packageSummary";
 import {
@@ -123,6 +125,7 @@ export interface AgentTurnResult {
 }
 
 const PACKAGE_PAGE_SIZE = 5;
+const FLIGHT_DATE_PAGE_SIZE = 5;
 const AGENT_PAGE_SIZE = 5;
 
 const LINK_CODE_RE = /^(?:\/start\s+|\/link\s+)?(LINK-[A-Z0-9]{4,12})$/i;
@@ -130,6 +133,12 @@ const WELCOME_GREETING_RE =
   /^(?:hi|hello|hey|salam|salaam|(?:as-?)?salam(?:u)?\s*al(?:ai|ay)kum|assalam(?:u)?al(?:ai|ay)kum|good\s*(?:morning|afternoon|evening)|\/?start|register|join\s+[a-z0-9-]+)[!.?,\s]*$/i;
 const SPECIAL_REQ_OPEN_RE =
   /^(?:\/?special(?:_req|\s+requests?)?|(?:add|edit|change)\s+(?:special(?:\s+requests?)?|requests?))$/i;
+const FLIGHT_DATE_OPEN_RE =
+  /^(?:\/?(?:edit|change)\s+(?:flight(?:\s+(?:date|schedule))?|date|schedule|departure)|\/(?:flight|date|schedule))$/i;
+const FD_PICK_CB_RE = /^(?:fd_pick:[A-Za-z0-9_-]{1,56}|fd_long:[a-f0-9]{32})$/i;
+const FD_NEXT_RE = /^\/?(?:fd_next|n|next)[.)!\s]*$/i;
+const FD_PREV_RE = /^\/?(?:fd_prev|p|prev|previous)[.)!\s]*$/i;
+const FD_STAFF_RE = /^(?:\/?(?:fd_staff|staff|skip)|0)[.)!\s]*$/i;
 const SR_TOGGLE_CB_RE = /^(?:sr_toggle:[a-zA-Z0-9_-]{1,64}|sr_long:[a-f0-9]{32})$/i;
 const SR_DONE_RE = /^(?:\/?(?:sr_done|done|finish|finished|skip|none|ok|okay|confirm|yes|y|no|continue|next|back)|0)[.)!\s]*$/i;
 const SR_CLEAR_RE = /^(?:\/?(?:sr_clear|clear|reset)|remove\s+all)[.!\s]*$/i;
@@ -501,13 +510,30 @@ async function syncActorToSession(
   return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
 }
 
+function bulkCarryoverFlightPatch(data: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof data.packageDateId === "string" && data.packageDateId
+      ? { packageDateId: data.packageDateId }
+      : {}),
+    ...(typeof data.departureCity === "string" && data.departureCity
+      ? { departureCity: data.departureCity }
+      : {}),
+    ...(data.packageDateSkipped === true ? { packageDateSkipped: true } : {}),
+  };
+}
+
 function resolveQuickChoice(session: AiRegistrationSession, rawText: string): string {
   const trimmed = rawText.trim();
   if (!trimmed) return trimmed;
   const data = (session.collectedData as Record<string, unknown>) || {};
   // Never remap numbers when user is entering a custom group size (2–20), typing a department note,
-  // or toggling numbered special request upgrades
-  if (data.awaitingBulkCount || data.awaitingDeptInput === "note" || data.awaitingSpecialRequest) {
+  // toggling numbered special request upgrades, or picking a flight schedule
+  if (
+    data.awaitingBulkCount ||
+    data.awaitingDeptInput === "note" ||
+    data.awaitingSpecialRequest ||
+    data.awaitingFlightDate
+  ) {
     return trimmed;
   }
   // Never remap a full phone number when awaiting contact
@@ -570,11 +596,17 @@ async function persistQuickChoices(
   const nextData = { ...data };
   let changed = false;
 
-  // /status and resumed sessions may show Final Check while the picker was open.
-  // The next number must follow the displayed menu, never toggle a paid upgrade.
+  // /status and resumed sessions may show Final Check while a picker was open.
+  // The next number must follow the displayed menu, never toggle a paid upgrade or flight.
   if (displayedQuote !== undefined && data.awaitingSpecialRequest) {
     delete nextData.awaitingSpecialRequest;
     delete nextData.upgradeMenu;
+    changed = true;
+  }
+  if (displayedQuote !== undefined && data.awaitingFlightDate) {
+    delete nextData.awaitingFlightDate;
+    delete nextData.flightDatePage;
+    delete nextData.flightDateMenu;
     changed = true;
   }
   if (displayedQuote !== undefined && data.displayedQuote !== displayedQuote) {
@@ -1214,6 +1246,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
         awaitingSpecialRequest: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         activeBookingId: undefined,
@@ -1474,6 +1509,24 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       }
       const curData = (session.collectedData as Record<string, unknown>) || {};
       const prunedAddons = await pruneAddonsForPackage(curData.specialRequestAddonIds, pkg.id);
+      const alreadyHasPhone = typeof curData.phone === "string" && Boolean(curData.phone.trim());
+      let soleDate: OpenFlightDateRow | null = null;
+      let deepFlightPatch: Record<string, unknown>;
+      if (alreadyHasPhone) {
+        const resolved = await resolvePackageDatePatch(pkg.id);
+        deepFlightPatch = resolved.patch;
+      } else {
+        const deepDates = await getAvailableFlightDates(pkg.id);
+        soleDate = deepDates.dates.length === 1 ? deepDates.dates[0] : null;
+        deepFlightPatch = {
+          packageDateId: soleDate ? soleDate.id : undefined,
+          departureCity: soleDate ? extractDepartureCity(soleDate.outboundRoute) : undefined,
+          packageDateSkipped: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+        };
+      }
       session = await mergeCollectedData(session.id, {
         packageId: pkg.id,
         specialRequestAddonIds: prunedAddons,
@@ -1485,14 +1538,16 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         packagePage: undefined,
         quickChoices: undefined,
         lastFeedback: undefined,
+        ...deepFlightPatch,
       });
       const built = await buildReplyWithChoices(session, actor);
       session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+      const soleDateLine = soleDate ? `\n✈️ Flight Schedule: ${formatFlightScheduleLine(soleDate)}` : "";
       return {
         session,
         deduped: false,
         reply: {
-          text: `Selected Package: ${pkg.name} (${formatNaira(pkg.price)})\n\n${built.reply?.text || "Send a clear photo of the passport data page or type the pilgrim's full name."}`,
+          text: `Selected Package: ${pkg.name} (${formatNaira(pkg.price)})${soleDateLine}\n\n${built.reply?.text || "Send a clear photo of the passport data page or type the pilgrim's full name."}`,
           buttons: built.reply?.buttons,
           suppressButtonMenu: built.reply?.suppressButtonMenu,
         },
@@ -1862,6 +1917,23 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     if (SPECIAL_REQ_OPEN_RE.test(trimmedCmd)) {
       return renderSpecialRequestPicker(session, actor);
     }
+    // 3e. Flight Schedule Selection / Edit ("edit flight", "edit date", "/flight", "/date", or Telegram callbacks)
+    if (FLIGHT_DATE_OPEN_RE.test(trimmedCmd)) {
+      return renderFlightDatePicker(session, actor);
+    }
+    if (
+      FD_PICK_CB_RE.test(trimmedCmd) ||
+      /^fd_(?:next|prev|staff)$/i.test(trimmedCmd)
+    ) {
+      if (!activeData.awaitingFlightDate) {
+        return {
+          session,
+          deduped: false,
+          reply: { text: "That flight schedule list is closed. Send 'edit flight' to see current departures." },
+        };
+      }
+      return handleFlightDateInput(session, trimmedCmd, actor);
+    }
     if (
       SR_TOGGLE_CB_RE.test(trimmedCmd) ||
       /^sr_clear$/i.test(trimmedCmd) ||
@@ -1950,6 +2022,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       activeData.awaitingBulkCount ||
       activeData.awaitingAgentSelect ||
       activeData.awaitingSpecialRequest ||
+      activeData.awaitingFlightDate ||
       activeData.bulkId ||
       activeData.quickChoices ||
       activeData.activeBookingId ||
@@ -1960,6 +2033,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
         awaitingSpecialRequest: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         activeBookingId: undefined,
@@ -2007,6 +2082,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       awaitingBulkCount: true,
       awaitingAgentSelect: undefined,
       awaitingSpecialRequest: undefined,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
       quickChoices: undefined,
@@ -2044,6 +2122,10 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: true,
         awaitingAgentSelect: undefined,
+        awaitingSpecialRequest: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
         quickChoices: undefined,
@@ -2087,6 +2169,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       awaitingBulkCount: undefined,
       awaitingAgentSelect: undefined,
       awaitingSpecialRequest: undefined,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
       quickChoices: undefined,
@@ -2124,6 +2209,19 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         quickChoices: undefined,
         lastFeedback: undefined,
       });
+    } else if (activeData.awaitingFlightDate) {
+      stepped = await mergeCollectedData(session.id, {
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        packageDateId: undefined,
+        packageDateSkipped: undefined,
+        departureCity: undefined,
+        packageId: undefined,
+        confirmed: false,
+        packagePage: 0,
+        quickChoices: undefined,
+        lastFeedback: undefined,
+      });
     } else if (activeData.awaitingAgentSelect) {
       stepped = await mergeCollectedData(session.id, {
         awaitingAgentSelect: undefined,
@@ -2138,6 +2236,11 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         case "awaiting_passport_image":
           stepped = await mergeCollectedData(session.id, {
             packageId: undefined,
+            packageDateId: undefined,
+            packageDateSkipped: undefined,
+            departureCity: undefined,
+            awaitingFlightDate: undefined,
+            flightDatePage: undefined,
             confirmed: false,
             packagePage: 0,
             quickChoices: undefined,
@@ -2172,7 +2275,8 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     (firstTurn || (!hasStartedCurrent && session.currentStep === "awaiting_name")) &&
     !activeData.awaitingBulkCount &&
     !activeData.awaitingAgentSelect &&
-    !activeData.awaitingSpecialRequest
+    !activeData.awaitingSpecialRequest &&
+    !activeData.awaitingFlightDate
   ) {
     let isWelcomeTrigger = WELCOME_GREETING_RE.test(trimmedCmd);
     if (!isWelcomeTrigger && session.channel === "whatsapp" && trimmedCmd.length <= 240) {
@@ -2222,11 +2326,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         },
       };
     }
-    if (activeData.awaitingBulkCount || activeData.awaitingAgentSelect || activeData.awaitingSpecialRequest) {
+    if (activeData.awaitingBulkCount || activeData.awaitingAgentSelect || activeData.awaitingSpecialRequest || activeData.awaitingFlightDate) {
       session = await mergeCollectedData(session.id, {
         awaitingBulkCount: undefined,
         awaitingAgentSelect: undefined,
         awaitingSpecialRequest: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
         agentSearchQuery: undefined,
         agentPage: undefined,
       });
@@ -2311,6 +2417,36 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       }
       if (!trimmedCmd.startsWith("/") || SR_DONE_RE.test(trimmedCmd) || SR_CLEAR_RE.test(trimmedCmd)) {
         return handleSpecialRequestInput(current, trimmedCmd, actor);
+      }
+    }
+
+    // Handle active Flight Schedule Picker BEFORE Company Q&A and step router
+    if (curData.awaitingFlightDate) {
+      if (
+        msg.type === "button" &&
+        !FD_PICK_CB_RE.test(trimmedCmd) &&
+        !FD_NEXT_RE.test(trimmedCmd) &&
+        !FD_PREV_RE.test(trimmedCmd) &&
+        !FD_STAFF_RE.test(trimmedCmd)
+      ) {
+        return renderFlightDatePicker(current, actor, "Finish choosing a flight schedule before continuing.");
+      }
+      const explicitQuestion = /^\/?ask(?:\s|$)/i.test(trimmedCmd) || trimmedCmd.endsWith("?");
+      if (explicitQuestion) {
+        const answer = await answerCompanyQuestion(trimmedCmd);
+        const panel = await renderFlightDatePicker(current, actor);
+        return {
+          session: panel.session,
+          deduped: false,
+          reply: {
+            text: panel.reply?.text ? `${answer}\n\n—\n${panel.reply.text}` : answer,
+            buttons: panel.reply?.buttons,
+            suppressButtonMenu: panel.reply?.suppressButtonMenu,
+          },
+        };
+      }
+      if (!trimmedCmd.startsWith("/") || FD_NEXT_RE.test(trimmedCmd) || FD_PREV_RE.test(trimmedCmd) || FD_STAFF_RE.test(trimmedCmd)) {
+        return handleFlightDateInput(current, trimmedCmd, actor);
       }
     }
 
@@ -2473,22 +2609,48 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       };
     }
 
-    // Rebuild the same quote shown to the sender before any instant or reviewed submission.
-    if (current.currentStep === "awaiting_confirmation" &&
-        /^(yes|confirm|y|instant_book|agent_instant_book)$/i.test(trimmedCmd) &&
-        (curData.displayedQuote || curData.specialRequestAddonIds?.length)) {
-      const latest = await buildReplyWithChoices(current, actor);
-      const selected = latest.availableSelections ?? [];
-      if (selected.length !== (curData.specialRequestAddonIds?.length ?? 0) ||
-          curData.displayedQuote !== latest.displayedQuote) {
-        const refreshed = await mergeCollectedData(current.id, {
-          specialRequestAddonIds: selected.length ? selected : undefined,
-          confirmed: false,
-          lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
-        });
-        const built = await buildReplyWithChoices(refreshed, actor);
-        const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote);
-        return { session: saved, deduped: false, reply: built.reply };
+    // Rebuild the same quote shown to the sender AND verify any selected flight schedule is still open before committing.
+    if (
+      current.currentStep === "awaiting_confirmation" &&
+      /^(yes|confirm|y|instant_book|agent_instant_book)$/i.test(trimmedCmd) &&
+      typeof curData.packageId === "string" &&
+      curData.packageId !== "staff_assign"
+    ) {
+      if (typeof curData.packageDateId === "string" && curData.packageDateId.trim()) {
+        const { dates } = await getAvailableFlightDates(curData.packageId);
+        if (!dates.some((d) => d.id === curData.packageDateId)) {
+          const cleared = await mergeCollectedData(current.id, {
+            packageDateId: undefined,
+            departureCity: undefined,
+            packageDateSkipped: undefined,
+            awaitingFlightDate: dates.length > 0 ? true : undefined,
+            flightDatePage: dates.length > 0 ? 0 : undefined,
+            confirmed: false,
+            quickChoices: undefined,
+            lastFeedback:
+              dates.length > 0
+                ? "⚠️ That flight schedule is no longer available. Please choose another departure:"
+                : "⚠️ That flight schedule is no longer available. Please review the updated summary before confirming.",
+          });
+          const built = await buildReplyWithChoices(cleared, actor);
+          const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+          return { session: saved, deduped: false, reply: built.reply };
+        }
+      }
+      if (curData.displayedQuote || curData.specialRequestAddonIds?.length) {
+        const latest = await buildReplyWithChoices(current, actor);
+        const selected = latest.availableSelections ?? [];
+        if (selected.length !== (curData.specialRequestAddonIds?.length ?? 0) ||
+            curData.displayedQuote !== latest.displayedQuote) {
+          const refreshed = await mergeCollectedData(current.id, {
+            specialRequestAddonIds: selected.length ? selected : undefined,
+            confirmed: false,
+            lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
+          });
+          const built = await buildReplyWithChoices(refreshed, actor);
+          const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote);
+          return { session: saved, deduped: false, reply: built.reply };
+        }
       }
     }
 
@@ -2533,6 +2695,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
         ...bulkCarryoverAgentPatch(data),
+        ...bulkCarryoverFlightPatch(data),
         bulkId: data.bulkId,
         bulkSize: data.bulkSize,
         bulkIndex: data.bulkIndex + 1,
@@ -2571,6 +2734,9 @@ async function applySelectedAgent(
     agentCode: agent.agentCode ?? undefined,
     awaitingAgentSelect: undefined,
     awaitingSpecialRequest: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
     agentSearchQuery: undefined,
     agentPage: undefined,
     quickChoices: undefined,
@@ -2631,6 +2797,9 @@ async function handleSwitchToDirect(
     agentCode: undefined,
     awaitingAgentSelect: undefined,
     awaitingSpecialRequest: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
     agentSearchQuery: undefined,
     agentPage: undefined,
     quickChoices: undefined,
@@ -2680,6 +2849,9 @@ async function renderAgentPicker(
     const updated = await mergeCollectedData(session.id, {
       awaitingAgentSelect: undefined,
       awaitingSpecialRequest: undefined,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
       agentSearchQuery: undefined,
       agentPage: undefined,
     });
@@ -2700,6 +2872,9 @@ async function renderAgentPicker(
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
     awaitingSpecialRequest: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
     agentPage: result.page,
     agentSearchQuery: options.query || undefined,
     awaitingBulkCount: undefined,
@@ -2772,6 +2947,9 @@ async function renderAgentShortlist(
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
     awaitingSpecialRequest: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
     agentPage: 0,
     agentSearchQuery: query,
     awaitingBulkCount: undefined,
@@ -2983,8 +3161,12 @@ async function handleStaffPaystackAction(
             id: booking.id,
             reference: booking.reference,
             fullName: booking.fullName,
+            packageId: booking.packageId,
+            packageDateId: booking.packageDateId,
+            roomPreference: booking.roomPreference,
             specialRequests: booking.specialRequests,
             specialRequestAddons: booking.specialRequestAddons,
+            capacityHoldExpiresAt: booking.capacityHoldExpiresAt,
           },
           checkout,
           {
@@ -3012,6 +3194,21 @@ async function handleStaffPaystackAction(
 
     const refLabel = booking.reference || booking.id.slice(0, 8);
     const formattedAmt = formatNaira(checkout.amountNgn);
+    const payLinkSummary = await resolveBookingPackageSummary(
+      {
+        packageId: booking.packageId,
+        packageDateId: booking.packageDateId,
+        roomPreference: booking.roomPreference,
+        specialRequestAddons: booking.specialRequestAddons,
+      },
+      rootDb,
+    ).catch(() => null);
+    const payLinkPkgLines = buildChatPackageInfoLines(payLinkSummary);
+    const payLinkHoldLine =
+      booking.capacityHoldExpiresAt &&
+      !Number.isNaN(new Date(booking.capacityHoldExpiresAt).getTime())
+        ? `• Payment Hold: Complete payment by ${new Date(booking.capacityHoldExpiresAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" })} WAT to keep your slot.`
+        : null;
     const payLinkAddons = parseBookingSpecialRequestSnapshots(booking.specialRequestAddons);
     const payLinkAddonLine = payLinkAddons.length
       ? `• Special Upgrades: ${payLinkAddons.map((a) => formatAddonLabel(a)).join(", ")}`
@@ -3042,9 +3239,11 @@ async function handleStaffPaystackAction(
           `• Booking Ref: ${refLabel}`,
           `• Pilgrim: ${booking.fullName || "Pilgrim"}`,
           ...(packageName ? [`• Package: ${packageName}`] : []),
+          ...payLinkPkgLines,
           ...(payLinkAddonLine ? [payLinkAddonLine] : []),
           ...(payLinkNote ? [`• Special Request: ${payLinkNote}`] : []),
           `• Full Amount: ${formattedAmt}`,
+          ...(payLinkHoldLine ? [payLinkHoldLine] : []),
           "",
           checkout.checkoutUrl,
         ].join("\n"),
@@ -4036,6 +4235,8 @@ async function renderSpecialRequestPicker(
 
   const updated = await mergeCollectedData(session.id, {
     awaitingSpecialRequest: true,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
     upgradeMenu: addonMenuKey(addons),
     displayedQuote: undefined,
     awaitingAgentSelect: undefined,
@@ -4247,6 +4448,433 @@ async function handleSpecialRequestInput(
     actor,
     `✅ Special note saved: "${noteText}"`,
   );
+}
+
+/* ── Flight Schedule Selection (package_dates) ─────────────────────────────── */
+
+interface OpenFlightDateRow {
+  id: string;
+  outbound: string;
+  returnDate: string;
+  outboundRoute: string | null;
+  returnRoute: string | null;
+  airline: string | null;
+  islamicDate: string | null;
+  islamicReturnDate: string | null;
+}
+
+const LAGOS_CALENDAR = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
+
+function lagosTodayIso(): string {
+  return LAGOS_CALENDAR.format(new Date());
+}
+
+function titleCaseCity(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\b([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
+function formatFlightRoute(route: string | null | undefined): string | null {
+  if (!route || !route.trim()) return null;
+  const parts = route
+    .split(/\s*[-–→>]+\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  return parts.map(titleCaseCity).join(" → ");
+}
+
+function extractDepartureCity(route: string | null | undefined): string | undefined {
+  if (!route || !route.trim()) return undefined;
+  const origin = route.split(/\s*[-–→>]+\s*/)[0]?.trim();
+  return origin ? titleCaseCity(origin) : undefined;
+}
+
+function formatFlightScheduleLine(d: OpenFlightDateRow): string {
+  const windowLabel =
+    formatTravelWindow(d.outbound, d.returnDate) ||
+    `${d.outbound} – ${d.returnDate}`;
+  const route = formatFlightRoute(d.outboundRoute);
+  const airline = d.airline?.trim() || null;
+  return [windowLabel, route, airline].filter(Boolean).join(" · ");
+}
+
+function flightDateAction(dateId: string): string {
+  const direct = `fd_pick:${dateId}`;
+  if (Buffer.byteLength(direct, "utf8") <= 64 && /^[A-Za-z0-9_-]+$/.test(dateId)) {
+    return direct;
+  }
+  return `fd_long:${createHash("sha256").update(dateId).digest("hex").slice(0, 32)}`;
+}
+
+function formatFlightButtonLabel(d: OpenFlightDateRow): string {
+  const dep = formatShortTravelDate(d.outbound)?.replace(/\s+\d{4}$/, "") || d.outbound;
+  const ret = formatShortTravelDate(d.returnDate)?.replace(/\s+\d{4}$/, "") || d.returnDate;
+  const route = formatFlightRoute(d.outboundRoute);
+  const base = route ? `✈️ ${dep}–${ret} · ${route}` : `✈️ ${dep}–${ret}`;
+  return base.length > 44 ? `${base.slice(0, 41)}...` : base;
+}
+
+async function getAvailableFlightDates(packageId: string | null | undefined): Promise<{
+  pkg: { id: string; name: string; type: string } | null;
+  dates: OpenFlightDateRow[];
+}> {
+  if (!packageId || packageId === "staff_assign") {
+    return { pkg: null, dates: [] };
+  }
+  const pkg = await db.query.packagesTable.findFirst({
+    where: eq(packagesTable.id, packageId),
+    columns: { id: true, name: true, type: true },
+  });
+  if (!pkg) return { pkg: null, dates: [] };
+
+  const today = lagosTodayIso();
+  const isUmrah = String(pkg.type || "").toLowerCase() === "umrah";
+  const rows = await db
+    .select({
+      id: packageDatesTable.id,
+      outbound: packageDatesTable.outbound,
+      returnDate: packageDatesTable.returnDate,
+      outboundRoute: packageDatesTable.outboundRoute,
+      returnRoute: packageDatesTable.returnRoute,
+      airline: packageDatesTable.airline,
+      islamicDate: packageDatesTable.islamicDate,
+      islamicReturnDate: packageDatesTable.islamicReturnDate,
+    })
+    .from(packageDatesTable)
+    .where(
+      and(
+        eq(packageDatesTable.status, "open"),
+        sql`${packageDatesTable.outbound} >= ${today}`,
+        sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`,
+        isUmrah
+          ? or(eq(packageDatesTable.packageId, pkg.id), isNull(packageDatesTable.packageId))
+          : eq(packageDatesTable.packageId, pkg.id),
+      ),
+    )
+    .orderBy(
+      asc(packageDatesTable.outbound),
+      asc(packageDatesTable.returnDate),
+      asc(packageDatesTable.createdAt),
+    );
+
+  return { pkg, dates: rows };
+}
+
+async function resolvePackageDatePatch(packageId: string): Promise<{
+  patch: Record<string, unknown>;
+}> {
+  const { dates } = await getAvailableFlightDates(packageId);
+  if (dates.length === 0) {
+    return {
+      patch: {
+        packageDateId: undefined,
+        departureCity: undefined,
+        packageDateSkipped: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
+      },
+    };
+  }
+  if (dates.length === 1) {
+    const sole = dates[0];
+    return {
+      patch: {
+        packageDateId: sole.id,
+        departureCity: extractDepartureCity(sole.outboundRoute),
+        packageDateSkipped: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
+        lastFeedback: `✈️ Flight schedule selected: ${formatFlightScheduleLine(sole)}`,
+      },
+    };
+  }
+  return {
+    patch: {
+      packageDateId: undefined,
+      departureCity: undefined,
+      packageDateSkipped: undefined,
+      awaitingFlightDate: true,
+      flightDatePage: 0,
+      flightDateMenu: dates.slice(0, FLIGHT_DATE_PAGE_SIZE).map((d) => d.id),
+    },
+  };
+}
+
+function buildFlightDatePickerPayload(params: {
+  session: AiRegistrationSession;
+  pkgName: string;
+  dates: OpenFlightDateRow[];
+  page: number;
+  selectedDateId?: string;
+  bulkTag: string;
+  feedbackPrefix: string;
+  hadFeedback: boolean;
+}): { reply: OutboundReply; quickChoices?: QuickChoice[]; flightDateMenu: string[]; hadFeedback: boolean } {
+  const { session, pkgName, dates, selectedDateId, bulkTag, feedbackPrefix, hadFeedback } = params;
+  const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(totalPages - 1, params.page));
+  const pageDates = dates.slice(safePage * FLIGHT_DATE_PAGE_SIZE, (safePage + 1) * FLIGHT_DATE_PAGE_SIZE);
+  const pageTag = totalPages > 1 ? ` (Page ${safePage + 1} of ${totalPages})` : "";
+
+  const listLines = pageDates.map((d, idx) => {
+    const marker = selectedDateId && d.id === selectedDateId ? " ✓" : "";
+    return `${idx + 1}. ${formatFlightScheduleLine(d)}${marker}`;
+  });
+  listLines.push("0. Let staff assign flight date");
+
+  const navHints: string[] = [];
+  const navButtons: Array<{ id: string; label: string }> = [];
+  if (safePage > 0) {
+    navHints.push("Reply P for previous dates");
+    navButtons.push({ id: "fd_prev", label: "⬅️ Previous dates" });
+  }
+  if (safePage + 1 < totalPages) {
+    navHints.push("Reply N for more dates");
+    navButtons.push({ id: "fd_next", label: "More dates ➡️" });
+  }
+
+  const lines = [
+    `${feedbackPrefix}✈️ Choose a Flight Schedule${bulkTag}${pageTag} · ${pkgName}:`,
+    "",
+    ...listLines,
+    "",
+    ...(navHints.length ? [`${navHints.join(" · ")} · Send /back to change package`] : ["Reply with a number above (e.g. 1), or send /back to change package."]),
+  ];
+
+  const buttons =
+    session.channel === "telegram"
+      ? [
+          ...pageDates.map((d) => ({
+            id: flightDateAction(d.id),
+            label: formatFlightButtonLabel(d),
+          })),
+          ...navButtons,
+          { id: "fd_staff", label: "Let staff assign flight date" },
+        ]
+      : undefined;
+
+  return {
+    reply: {
+      text: lines.join("\n"),
+      buttons,
+      suppressButtonMenu: true,
+    },
+    flightDateMenu: pageDates.map((d) => d.id),
+    hadFeedback,
+  };
+}
+
+async function renderFlightDatePicker(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  feedback?: string,
+  pageOverride?: number,
+): Promise<AgentTurnResult> {
+  const rawData = (session.collectedData as Record<string, unknown>) || {};
+  const packageId = typeof rawData.packageId === "string" ? rawData.packageId : null;
+  if (!packageId || packageId === "staff_assign") {
+    return {
+      session,
+      deduped: false,
+      reply: {
+        text: "Please select a package first before choosing a flight schedule (or send 'edit package').",
+      },
+    };
+  }
+  const { pkg, dates } = await getAvailableFlightDates(packageId);
+  if (!pkg || dates.length === 0) {
+    const cleared = await mergeCollectedData(session.id, {
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
+      lastFeedback: "This package uses fixed travel dates — no separate flight schedules to choose from.",
+    });
+    const built = await buildReplyWithChoices(cleared, actor);
+    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    return { session: saved, deduped: false, reply: built.reply };
+  }
+
+  const requestedPage =
+    pageOverride !== undefined
+      ? pageOverride
+      : Number.isInteger(Number(rawData.flightDatePage))
+        ? Number(rawData.flightDatePage)
+        : 0;
+  const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(totalPages - 1, requestedPage));
+  const pageDates = dates.slice(safePage * FLIGHT_DATE_PAGE_SIZE, (safePage + 1) * FLIGHT_DATE_PAGE_SIZE);
+
+  const updated = await mergeCollectedData(session.id, {
+    awaitingFlightDate: true,
+    flightDatePage: safePage,
+    flightDateMenu: pageDates.map((d) => d.id),
+    awaitingSpecialRequest: undefined,
+    awaitingAgentSelect: undefined,
+    awaitingBulkCount: undefined,
+    confirmed: false,
+    quickChoices: undefined,
+    lastFeedback: undefined,
+  });
+
+  const bulkTag = rawData.bulkId ? ` (Pilgrim ${rawData.bulkIndex} of ${rawData.bulkSize})` : "";
+  const feedbackPrefix = feedback ? `${feedback.trim()}\n\n` : "";
+  const built = buildFlightDatePickerPayload({
+    session: updated,
+    pkgName: pkg.name,
+    dates,
+    page: safePage,
+    selectedDateId: typeof rawData.packageDateId === "string" ? rawData.packageDateId : undefined,
+    bulkTag,
+    feedbackPrefix,
+    hadFeedback: Boolean(feedback),
+  });
+  return { session: updated, deduped: false, reply: built.reply };
+}
+
+async function handleFlightDateInput(
+  session: AiRegistrationSession,
+  rawInput: string,
+  actor: ResolvedChannelActor,
+): Promise<AgentTurnResult> {
+  const trimmed = rawInput.trim();
+  const data = (session.collectedData as Record<string, unknown>) || {};
+  const packageId = typeof data.packageId === "string" ? data.packageId : null;
+
+  // Allow switching packages directly while inside the Flight Schedule Picker
+  if (/^(?:edit|change)\s+package$/i.test(trimmed)) {
+    const resetPkg = await mergeCollectedData(session.id, {
+      packageId: undefined,
+      packageDateId: undefined,
+      packageDateSkipped: undefined,
+      departureCity: undefined,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
+      confirmed: false,
+      packagePage: 0,
+      quickChoices: undefined,
+      lastFeedback: undefined,
+    });
+    const built = await buildReplyWithChoices(resetPkg, actor);
+    const saved = await persistQuickChoices(resetPkg, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    return { session: saved, deduped: false, reply: built.reply };
+  }
+
+  const { pkg, dates } = await getAvailableFlightDates(packageId);
+
+  if (!pkg || dates.length === 0) {
+    const cleared = await mergeCollectedData(session.id, {
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
+      packageDateId: undefined,
+      departureCity: undefined,
+      lastFeedback: undefined,
+    });
+    const built = await buildReplyWithChoices(cleared, actor);
+    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    return { session: saved, deduped: false, reply: built.reply };
+  }
+
+  const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
+  const curPage = Math.max(
+    0,
+    Math.min(totalPages - 1, Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0),
+  );
+
+  if (FD_NEXT_RE.test(trimmed)) {
+    return renderFlightDatePicker(session, actor, undefined, Math.min(totalPages - 1, curPage + 1));
+  }
+  if (FD_PREV_RE.test(trimmed)) {
+    return renderFlightDatePicker(session, actor, undefined, Math.max(0, curPage - 1));
+  }
+  if (FD_STAFF_RE.test(trimmed)) {
+    const updated = await mergeCollectedData(session.id, {
+      packageDateId: undefined,
+      departureCity: undefined,
+      packageDateSkipped: true,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
+      flightDateMenu: undefined,
+      confirmed: false,
+      quickChoices: undefined,
+      lastFeedback: "✈️ Flight schedule will be assigned by our staff.",
+    });
+    const built = await buildReplyWithChoices(updated, actor);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    return { session: saved, deduped: false, reply: built.reply };
+  }
+
+  let chosen: OpenFlightDateRow | undefined;
+  if (FD_PICK_CB_RE.test(trimmed)) {
+    chosen = dates.find((d) => flightDateAction(d.id) === trimmed);
+    if (!chosen) {
+      return renderFlightDatePicker(
+        session,
+        actor,
+        "⚠️ That flight schedule is no longer available. Please choose another departure:",
+        0,
+      );
+    }
+  } else {
+    const numToken = trimmed.replace(/[.)]+$/, "");
+    if (/^[1-9]\d?$/.test(numToken)) {
+      const idx = Number(numToken) - 1;
+      // Pin numbered picks to the exact IDs rendered on screen so closing an earlier
+      // departure never silently books the next flight!
+      const displayedIds = Array.isArray(data.flightDateMenu)
+        ? (data.flightDateMenu as unknown[]).filter((v): v is string => typeof v === "string" && v.length > 0)
+        : [];
+      if (displayedIds.length > 0) {
+        if (idx >= 0 && idx < displayedIds.length) {
+          const targetId = displayedIds[idx];
+          chosen = dates.find((d) => d.id === targetId);
+          if (!chosen) {
+            return renderFlightDatePicker(
+              session,
+              actor,
+              "⚠️ That flight schedule is no longer available. Please choose from the updated list:",
+              0,
+            );
+          }
+        }
+      } else {
+        const pageDates = dates.slice(curPage * FLIGHT_DATE_PAGE_SIZE, (curPage + 1) * FLIGHT_DATE_PAGE_SIZE);
+        if (idx >= 0 && idx < pageDates.length) {
+          chosen = pageDates[idx];
+        }
+      }
+    }
+  }
+
+  if (!chosen) {
+    return renderFlightDatePicker(
+      session,
+      actor,
+      "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
+      curPage,
+    );
+  }
+
+  const updated = await mergeCollectedData(session.id, {
+    packageDateId: chosen.id,
+    departureCity: extractDepartureCity(chosen.outboundRoute),
+    packageDateSkipped: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
+    confirmed: false,
+    quickChoices: undefined,
+    lastFeedback: `✈️ Flight schedule selected: ${formatFlightScheduleLine(chosen)}`,
+  });
+  const built = await buildReplyWithChoices(updated, actor);
+  const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+  return { session: saved, deduped: false, reply: built.reply };
 }
 
 function checkBookingHubAccess(actor: ResolvedChannelActor): string | null {
@@ -5064,6 +5692,7 @@ async function handleStaffInstantBook(
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
         ...bulkCarryoverAgentPatch(sData),
+        ...bulkCarryoverFlightPatch(sData),
         bulkId: sData.bulkId,
         bulkSize: sData.bulkSize,
         bulkIndex: sData.bulkIndex + 1,
@@ -5092,6 +5721,9 @@ async function handleStaffInstantBook(
 
   if (data.packageId === "staff_assign") {
     return fallbackToReview("package is set to 'Let staff choose'");
+  }
+  if (data.packageDateSkipped === true) {
+    return fallbackToReview("flight schedule is set to 'Let staff assign'");
   }
 
   const cleanedForParse = Object.fromEntries(
@@ -5184,6 +5816,8 @@ async function handleStaffInstantBook(
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId!,
+      packageDateId: fields.packageDateId || undefined,
+      departureCity: fields.departureCity || undefined,
       specialRequestAddonIds: staffAddonIds.length > 0 ? staffAddonIds : undefined,
       expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       agentId: selectedAgentId,
@@ -5291,6 +5925,7 @@ async function handleStaffInstantBook(
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        ...bulkCarryoverFlightPatch(bulkData),
         bulkId: bulkData.bulkId,
         bulkSize: bulkData.bulkSize,
         bulkIndex: bulkData.bulkIndex + 1,
@@ -5341,6 +5976,9 @@ async function handleStaffInstantBook(
           ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(booking.totalPrice)})`] : []),
           ...staffSpecialLines,
           ...(dupNote ? [dupNote] : []),
+          ...(booking.capacityHoldExpiresAt
+            ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
+            : []),
           "",
           "If online payment is enabled, a Paystack checkout link will follow right here.",
         ].join("\n"),
@@ -5367,6 +6005,7 @@ async function handleStaffInstantBook(
     const nextSession = await mergeCollectedData(next.id, {
       ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
       ...bulkCarryoverAgentPatch(bulkData),
+      ...bulkCarryoverFlightPatch(bulkData),
       bulkId: bulkData.bulkId,
       bulkSize: bulkData.bulkSize,
       bulkIndex: bulkData.bulkIndex + 1,
@@ -5493,6 +6132,7 @@ async function handleAgentInstantBook(
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        ...bulkCarryoverFlightPatch(sData),
         bulkId: sData.bulkId,
         bulkSize: sData.bulkSize,
         bulkIndex: sData.bulkIndex + 1,
@@ -5528,6 +6168,9 @@ async function handleAgentInstantBook(
   }
   if (data.packageId === "staff_assign") {
     return fallbackToReview("package is set to 'Let staff choose'");
+  }
+  if (data.packageDateSkipped === true) {
+    return fallbackToReview("flight schedule is set to 'Let staff assign'");
   }
 
   const cleanedForParse = Object.fromEntries(
@@ -5617,6 +6260,8 @@ async function handleAgentInstantBook(
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId!,
+      packageDateId: fields.packageDateId || undefined,
+      departureCity: fields.departureCity || undefined,
       specialRequestAddonIds: agentAddonIds.length > 0 ? agentAddonIds : undefined,
       expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       agentId: agentRow.id,
@@ -5717,6 +6362,7 @@ async function handleAgentInstantBook(
     const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
     const nextSession = await mergeCollectedData(next.id, {
       ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+      ...bulkCarryoverFlightPatch(bulkData),
       bulkId: bulkData.bulkId,
       bulkSize: bulkData.bulkSize,
       bulkIndex: bulkData.bulkIndex + 1,
@@ -5810,6 +6456,9 @@ async function handleAgentInstantBook(
         `• Agency: ${agencyDisplay}`,
         `• Agency Net Amount: ${formattedNet}`,
         ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatNaira(walletBalance)}`] : []),
+        ...(booking.capacityHoldExpiresAt
+          ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
+          : []),
         ...batchSummaryLines,
         "",
         "How would you like to pay right now?",
@@ -5848,6 +6497,7 @@ async function handleNormalUserSmartAutoApprove(
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
       const nextSession = await mergeCollectedData(next.id, {
         ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+        ...bulkCarryoverFlightPatch(sData),
         bulkId: sData.bulkId,
         bulkSize: sData.bulkSize,
         bulkIndex: sData.bulkIndex + 1,
@@ -5867,9 +6517,12 @@ async function handleNormalUserSmartAutoApprove(
     return { session: saved, deduped: false, reply: built.reply };
   };
 
-  // Guardrail 1: Must have selected a real package (not staff_assign)
+  // Guardrail 1: Must have selected a real package (not staff_assign) and not deferred flight date to staff
   if (!data.packageId || data.packageId === "staff_assign") {
     return fallbackToManualReview("package set to 'Let staff choose'");
+  }
+  if (data.packageDateSkipped === true) {
+    return fallbackToManualReview("flight schedule requires staff assignment");
   }
 
   // Guardrail 2: Must have an uploaded passport photo with clean, acceptable AI OCR extraction
@@ -5931,31 +6584,44 @@ async function handleNormalUserSmartAutoApprove(
     return fallbackToManualReview("selected package is currently full");
   }
   let effectiveDepartureDate: string | null = null;
-  if (pkgRow.departureDate) {
+  if (fields.packageDateId) {
+    const [selectedFlight] = await db
+      .select({ outbound: packageDatesTable.outbound })
+      .from(packageDatesTable)
+      .where(eq(packageDatesTable.id, fields.packageDateId))
+      .limit(1);
+    if (selectedFlight?.outbound) {
+      const selIso = String(selectedFlight.outbound).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(selIso) && selIso > today) {
+        effectiveDepartureDate = selIso;
+      }
+    }
+  }
+  if (!effectiveDepartureDate && pkgRow.departureDate) {
     const depIso = String(pkgRow.departureDate).slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(depIso) && depIso > today) {
       effectiveDepartureDate = depIso;
     }
   }
-  const isUmrah = String(pkgRow.type || "").toLowerCase() === "umrah";
-  const [earliestOpenDate] = await db
-    .select({ outbound: packageDatesTable.outbound })
-    .from(packageDatesTable)
-    .where(
-      and(
-        eq(packageDatesTable.status, "open"),
-        sql`${packageDatesTable.outbound} > ${today}`,
-        isUmrah
-          ? or(eq(packageDatesTable.packageId, pkgRow.id), isNull(packageDatesTable.packageId))
-          : eq(packageDatesTable.packageId, pkgRow.id),
-      ),
-    )
-    .orderBy(asc(packageDatesTable.outbound))
-    .limit(1);
-  if (earliestOpenDate?.outbound) {
-    const openIso = String(earliestOpenDate.outbound).slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(openIso) && openIso > today) {
-      if (!effectiveDepartureDate || openIso > effectiveDepartureDate) {
+  if (!effectiveDepartureDate) {
+    const isUmrah = String(pkgRow.type || "").toLowerCase() === "umrah";
+    const [earliestOpenDate] = await db
+      .select({ outbound: packageDatesTable.outbound })
+      .from(packageDatesTable)
+      .where(
+        and(
+          eq(packageDatesTable.status, "open"),
+          sql`${packageDatesTable.outbound} > ${today}`,
+          isUmrah
+            ? or(eq(packageDatesTable.packageId, pkgRow.id), isNull(packageDatesTable.packageId))
+            : eq(packageDatesTable.packageId, pkgRow.id),
+        ),
+      )
+      .orderBy(asc(packageDatesTable.outbound))
+      .limit(1);
+    if (earliestOpenDate?.outbound) {
+      const openIso = String(earliestOpenDate.outbound).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(openIso) && openIso > today) {
         effectiveDepartureDate = openIso;
       }
     }
@@ -6010,6 +6676,8 @@ async function handleNormalUserSmartAutoApprove(
     const created = await createBooking({
       ...fields,
       packageId: fields.packageId,
+      packageDateId: fields.packageDateId || undefined,
+      departureCity: fields.departureCity || undefined,
       specialRequestAddonIds: userAddonIds.length > 0 ? userAddonIds : undefined,
       expectedChannelQuote: typeof data.displayedQuote === "string" ? data.displayedQuote : undefined,
       userId: actor.isLinked && actor.profileId ? actor.profileId : undefined,
@@ -6094,6 +6762,7 @@ async function handleNormalUserSmartAutoApprove(
     const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
     const nextSession = await mergeCollectedData(next.id, {
       ...(actor.isLinked ? actorMetadataPatch(actor) : {}),
+      ...bulkCarryoverFlightPatch(bulkData),
       bulkId: bulkData.bulkId,
       bulkSize: bulkData.bulkSize,
       bulkIndex: bulkData.bulkIndex + 1,
@@ -6170,6 +6839,33 @@ async function buildReplyWithChoices(
   const bulkTag = data.bulkId ? ` (Pilgrim ${data.bulkIndex} of ${data.bulkSize})` : "";
   const hadFeedback = typeof data.lastFeedback === "string" && Boolean(data.lastFeedback.trim());
   const feedbackPrefix = hadFeedback ? `${data.lastFeedback.trim()}\n\n` : "";
+
+  // Render active Flight Schedule Picker before step prompt whenever awaitingFlightDate is set
+  if (
+    session.status === "collecting" &&
+    data.awaitingFlightDate &&
+    typeof data.packageId === "string" &&
+    data.packageId !== "staff_assign"
+  ) {
+    const { pkg, dates } = await getAvailableFlightDates(data.packageId);
+    if (pkg && dates.length > 0) {
+      const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
+      const builtFlight = buildFlightDatePickerPayload({
+        session,
+        pkgName: pkg.name,
+        dates,
+        page: requestedPage,
+        selectedDateId: typeof data.packageDateId === "string" ? data.packageDateId : undefined,
+        bulkTag,
+        feedbackPrefix,
+        hadFeedback,
+      });
+      if (JSON.stringify(data.flightDateMenu) !== JSON.stringify(builtFlight.flightDateMenu)) {
+        await patchTransientSessionData(session, { flightDateMenu: builtFlight.flightDateMenu }).catch(() => {});
+      }
+      return builtFlight;
+    }
+  }
 
   switch (session.currentStep) {
     case "awaiting_name": {
@@ -6371,12 +7067,30 @@ async function buildReplyWithChoices(
       const specialNote = typeof data.specialRequests === "string" ? data.specialRequests.trim() : "";
       const hasAnySpecial = resolvedSpecial.addons.length > 0 || Boolean(specialNote);
 
+      const flightInfo =
+        typeof data.packageId === "string" && data.packageId !== "staff_assign"
+          ? await getAvailableFlightDates(data.packageId)
+          : { pkg: null, dates: [] };
+      const selectedFlight =
+        typeof data.packageDateId === "string"
+          ? flightInfo.dates.find((d) => d.id === data.packageDateId) ?? null
+          : null;
+      const flightScheduleLine = selectedFlight
+        ? `• Flight Schedule: ${formatFlightScheduleLine(selectedFlight)}`
+        : typeof data.packageDateId === "string" && data.packageDateId.trim()
+          ? "• Flight Schedule: ⚠️ Selected departure is no longer available — send 'edit flight' to pick another"
+          : flightInfo.dates.length > 0
+            ? "• Flight Schedule: To be assigned by staff"
+            : null;
+      const editFlightHint = flightInfo.dates.length > 0 ? ", 'edit flight'" : "";
+
       const summaryLines = [
         ...(feedbackPrefix ? [feedbackPrefix.trim(), ""] : []),
         `Final Check${bulkTag} — Please review and confirm:`,
         `• Name: ${data.fullName || "—"}`,
         `• Phone: ${data.phone || "—"}`,
         `• Package: ${packageDisplay}`,
+        ...(flightScheduleLine ? [flightScheduleLine] : []),
         ...(specialInfo.includesRoom
           ? [
               roomAddon
@@ -6410,8 +7124,8 @@ async function buildReplyWithChoices(
             : []),
         "",
         actor.actorRole === "staff"
-          ? "Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', 'special', 'edit agent', or /back."
-          : "Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package', 'special', or /back.",
+          ? `Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package'${editFlightHint}, 'special', 'edit agent', or /back.`
+          : `Need to edit? Send 'name: ...', 'phone: ...', 'request: ...', 'edit package'${editFlightHint}, 'special', or /back.`,
       ];
 
       const cfg = await getRegistrationConfig();
@@ -6502,6 +7216,11 @@ async function handleTextAnswer(
   if (/^(?:edit|change)\s+package$/i.test(trimmed)) {
     return mergeCollectedData(session.id, {
       packageId: undefined,
+      packageDateId: undefined,
+      packageDateSkipped: undefined,
+      departureCity: undefined,
+      awaitingFlightDate: undefined,
+      flightDatePage: undefined,
       awaitingSpecialRequest: undefined,
       confirmed: false,
       packagePage: 0,
@@ -6522,6 +7241,11 @@ async function handleTextAnswer(
       if (/^(staff|skip)$/i.test(rawVal)) {
         return mergeCollectedData(session.id, {
           packageId: "staff_assign",
+          packageDateId: undefined,
+          packageDateSkipped: undefined,
+          departureCity: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
           specialRequestAddonIds: undefined,
           confirmed: false,
           packagePage: undefined,
@@ -6538,6 +7262,7 @@ async function handleTextAnswer(
       );
       if (matched) {
         const pruned = await pruneAddonsForPackage(prevData.specialRequestAddonIds, matched.id);
+        const { patch: flightPatch } = await resolvePackageDatePatch(matched.id);
         return mergeCollectedData(session.id, {
           packageId: matched.id,
           specialRequestAddonIds: pruned,
@@ -6545,6 +7270,7 @@ async function handleTextAnswer(
           packagePage: undefined,
           quickChoices: undefined,
           lastFeedback: undefined,
+          ...flightPatch,
         });
       }
       return mergeCollectedData(session.id, {
@@ -6593,25 +7319,39 @@ async function handleTextAnswer(
     }
 
     case "awaiting_contact": {
+      const contactData = (session.collectedData as Record<string, unknown>) || {};
+      let chosenPhone: string | null = null;
       if (/^use_my_phone$/i.test(trimmed) && actor.actorRole === "user") {
         const digits = (session.phone || msg.phone || "").replace(/\D/g, "");
         if (digits.length >= 7) {
-          return mergeCollectedData(session.id, {
-            phone: `+${digits}`,
-            quickChoices: undefined,
-            lastFeedback: undefined,
-          });
+          chosenPhone = `+${digits}`;
         }
       }
-      if (!reviewFieldsSchema.safeParse({ phone: trimmed }).success) {
-        return mergeCollectedData(session.id, {
-          lastFeedback: "That doesn't look like a valid phone number. Please enter 7–15 digits (e.g. 08031234567 or +2348031234567).",
-        });
+      if (!chosenPhone) {
+        if (!reviewFieldsSchema.safeParse({ phone: trimmed }).success) {
+          return mergeCollectedData(session.id, {
+            lastFeedback: "That doesn't look like a valid phone number. Please enter 7–15 digits (e.g. 08031234567 or +2348031234567).",
+          });
+        }
+        chosenPhone = trimmed;
+      }
+      // If a package was already pre-selected via pkg_<id> deep link and has multiple flight schedules,
+      // prompt the flight schedule picker cleanly right after collecting phone.
+      let deepFlightPatch: Record<string, unknown> = {};
+      if (
+        typeof contactData.packageId === "string" &&
+        contactData.packageId !== "staff_assign" &&
+        !contactData.packageDateId &&
+        !contactData.packageDateSkipped
+      ) {
+        const resolved = await resolvePackageDatePatch(contactData.packageId);
+        deepFlightPatch = resolved.patch;
       }
       return mergeCollectedData(session.id, {
-        phone: trimmed,
+        phone: chosenPhone,
         quickChoices: undefined,
         lastFeedback: undefined,
+        ...deepFlightPatch,
       });
     }
 
@@ -6640,6 +7380,11 @@ async function handleTextAnswer(
       if (/^(0|staff|skip)$/i.test(pkgChoiceToken)) {
         return mergeCollectedData(session.id, {
           packageId: "staff_assign",
+          packageDateId: undefined,
+          packageDateSkipped: undefined,
+          departureCity: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
           specialRequestAddonIds: undefined,
           packagePage: undefined,
           quickChoices: undefined,
@@ -6653,12 +7398,14 @@ async function handleTextAnswer(
         const pagePkgs = allPkgs.slice(curPage * PACKAGE_PAGE_SIZE, (curPage + 1) * PACKAGE_PAGE_SIZE);
         if (idx >= 0 && idx < pagePkgs.length) {
           const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, pagePkgs[idx].id);
+          const { patch: flightPatch } = await resolvePackageDatePatch(pagePkgs[idx].id);
           return mergeCollectedData(session.id, {
             packageId: pagePkgs[idx].id,
             specialRequestAddonIds: pruned,
             packagePage: undefined,
             quickChoices: undefined,
             lastFeedback: undefined,
+            ...flightPatch,
           });
         }
       }
@@ -6668,12 +7415,14 @@ async function handleTextAnswer(
       );
       if (selected) {
         const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, selected.id);
+        const { patch: flightPatch } = await resolvePackageDatePatch(selected.id);
         return mergeCollectedData(session.id, {
           packageId: selected.id,
           specialRequestAddonIds: pruned,
           packagePage: undefined,
           quickChoices: undefined,
           lastFeedback: undefined,
+          ...flightPatch,
         });
       }
 

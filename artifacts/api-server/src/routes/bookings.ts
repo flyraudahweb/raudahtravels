@@ -3,14 +3,27 @@ import { departureAvailable, unavailableDeparture } from "../services/registrati
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
-import { bookingsTable, packagesTable, packageDatesTable, paymentsTable, profilesTable, visaApplicationsTable, userActivityTable, siteSettingsTable } from "@workspace/db";
+import {
+  bookingsTable,
+  packagesTable,
+  packageDatesTable,
+  paymentsTable,
+  profilesTable,
+  visaApplicationsTable,
+  userActivityTable,
+  siteSettingsTable,
+  commissionsTable,
+  commissionRecordsTable,
+  walletApprovalsTable,
+} from "@workspace/db";
 import { createNotification } from "../utils/notify.js";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc, or, inArray } from "drizzle-orm";
+import { eq, and, ne, sql, desc, or, inArray, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 import { confirmPaidGroup, confirmTravellerRecords, packageDependants } from "../services/payments/packageConfirmation";
 import { retireExpiredPackageCheckouts } from "../services/payments/packagePaystack";
+import { buildSummaryFromRecords } from "../services/payments/packageSummary";
 import { canAttachTravelDocument, ownsPrivateDocument } from "../lib/privateDocuments";
 import {
   normalizeSpecialRequestAddons,
@@ -78,6 +91,18 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
   const cd = (b.customData && typeof b.customData === "object" ? b.customData : null) as Record<string, unknown> | null;
   const registrationNumber = typeof cd?.registrationNumber === "number" ? cd.registrationNumber : null;
   const registrationOrdinal = typeof cd?.registrationOrdinal === "string" ? cd.registrationOrdinal : null;
+  const pkgSummary = pkg
+    ? buildSummaryFromRecords({
+        packageId: b.packageId,
+        pkg,
+        packageDate:
+          packageDate?.outbound || packageDate?.returnDate
+            ? { outbound: packageDate.outbound, returnDate: packageDate.returnDate }
+            : null,
+        roomPreference: b.roomPreference,
+        specialRequestAddons: b.specialRequestAddons,
+      })
+    : null;
   return {
     id: b.id,
     reference: b.reference,
@@ -102,6 +127,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
     address: b.address,
     departureCity: b.departureCity,
     roomPreference: b.roomPreference,
+    roomType: pkgSummary ? pkgSummary.roomType : undefined,
     specialRequests: b.specialRequests,
     specialRequestAddons: parseBookingSpecialRequestSnapshots(b.specialRequestAddons),
     specialRequestTotal: Number(b.specialRequestTotal || 0),
@@ -126,7 +152,11 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
       category: pkg.category,
       price: Number(pkg.price),
       imageUrl: pkg.imageUrl,
-      departureDate: pkg.departureDate,
+      departureDate: pkgSummary?.departureDate ?? pkg.departureDate,
+      returnDate: pkgSummary?.returnDate ?? pkg.returnDate,
+      durationDays: pkgSummary?.durationDays ?? pkg.durationDays,
+      inclusions: pkg.inclusions ?? [],
+      compactInclusions: pkgSummary?.compactInclusions ?? null,
     } : null,
     packageDate: packageDate ? {
       id: packageDate.id,
@@ -418,6 +448,14 @@ router.put("/bookings/:id", async (req, res) => {
         throw new PackageBookingError("Verify the full payment for this booking before confirming or completing it.");
     }
     if (status && status !== current.status) {
+      const memberIds = [current.id, ...linked.map((item) => item.id)];
+      if (status === "cancelled") {
+        if (!(await retireExpiredPackageCheckouts(tx, memberIds))) {
+          throw new PackageBookingError(
+            "This booking has an open or unresolved Paystack payment. Resolve it before cancelling.",
+          );
+        }
+      }
       if (status === "cancelled" || current.status === "cancelled") {
         const [pkg] = await tx.select().from(packagesTable)
           .where(eq(packagesTable.id, current.packageId)).for("update");
@@ -429,6 +467,56 @@ router.put("/bookings/:id", async (req, res) => {
           throw new PackageBookingError("There is insufficient capacity to restore this booking");
         await tx.update(packagesTable).set({ currentBookings: Math.max(0, next) })
           .where(eq(packagesTable.id, pkg.id));
+      }
+      if (status === "cancelled") {
+        const cancelNow = new Date();
+        await tx.delete(visaApplicationsTable).where(
+          and(
+            inArray(visaApplicationsTable.bookingId, memberIds),
+            eq(visaApplicationsTable.status, "awaiting_payment"),
+          ),
+        );
+        await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
+          and(
+            inArray(walletApprovalsTable.bookingId, memberIds),
+            isNull(walletApprovalsTable.spentAt),
+            isNull(walletApprovalsTable.revokedAt),
+          ),
+        ).catch(() => {});
+        await tx.update(commissionsTable).set({ status: "cancelled" }).where(
+          and(
+            inArray(commissionsTable.bookingId, memberIds),
+            eq(commissionsTable.status, "pending"),
+          ),
+        ).catch(() => {});
+        await tx.update(commissionRecordsTable).set({
+          status: "cancelled",
+          cancelledReason: "Booking cancelled",
+          updatedAt: cancelNow,
+        }).where(
+          and(
+            inArray(commissionRecordsTable.bookingId, memberIds),
+            eq(commissionRecordsTable.status, "unpaid"),
+            sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+            sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
+          ),
+        ).catch(() => {});
+      } else if (current.status === "cancelled" && status === "pending") {
+        // Refresh an expired 24h hold when reopening a cancelled booking so payment is allowed
+        // and the hold worker does not immediately re-cancel it within 60 seconds.
+        if (current.capacityHoldExpiresAt && current.capacityHoldExpiresAt.getTime() <= Date.now()) {
+          updateData.capacityHoldExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        }
+        const existingCd =
+          current.customData && typeof current.customData === "object" && !Array.isArray(current.customData)
+            ? { ...(current.customData as Record<string, unknown>) }
+            : null;
+        if (existingCd) {
+          delete existingCd.unpaidReminderSentAt;
+          delete existingCd.autoCancelledAt;
+          delete existingCd.cancelReason;
+          updateData.customData = existingCd;
+        }
       }
       if (linked.length) await tx.update(bookingsTable).set({ status, updatedAt: new Date() })
         .where(inArray(bookingsTable.id, linked.map((item) => item.id)));
@@ -535,15 +623,51 @@ router.delete("/bookings/:id", async (req, res) => {
         throw new PackageBookingError("Only unpaid pending bookings can be cancelled here");
       const ids = pending.map((traveller) => traveller.id);
       const paidPayment = await tx.query.paymentsTable.findFirst({
-        where: and(inArray(paymentsTable.bookingId, ids), eq(paymentsTable.status, "verified")),
+        where: and(
+          inArray(paymentsTable.bookingId, ids),
+          eq(paymentsTable.status, "verified"),
+          eq(paymentsTable.isArchived, false),
+        ),
       });
       if (paidPayment)
         throw new PackageBookingError("A payment has been recorded. Contact support to cancel.");
       if (!await retireExpiredPackageCheckouts(tx, ids))
         throw new PackageBookingError("This booking has an open or unresolved payment. Check its payment status before cancelling.");
       const seats = pending.reduce((total, traveller) => total + traveller.pilgrimCount, 0);
-      await tx.update(bookingsTable).set({ status: "cancelled", updatedAt: new Date() })
+      const cancelNow = new Date();
+      await tx.update(bookingsTable).set({ status: "cancelled", updatedAt: cancelNow })
         .where(inArray(bookingsTable.id, ids));
+      await tx.delete(visaApplicationsTable).where(
+        and(
+          inArray(visaApplicationsTable.bookingId, ids),
+          eq(visaApplicationsTable.status, "awaiting_payment"),
+        ),
+      );
+      await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
+        and(
+          inArray(walletApprovalsTable.bookingId, ids),
+          isNull(walletApprovalsTable.spentAt),
+          isNull(walletApprovalsTable.revokedAt),
+        ),
+      ).catch(() => {});
+      await tx.update(commissionsTable).set({ status: "cancelled" }).where(
+        and(
+          inArray(commissionsTable.bookingId, ids),
+          eq(commissionsTable.status, "pending"),
+        ),
+      ).catch(() => {});
+      await tx.update(commissionRecordsTable).set({
+        status: "cancelled",
+        cancelledReason: "Booking cancelled by user",
+        updatedAt: cancelNow,
+      }).where(
+        and(
+          inArray(commissionRecordsTable.bookingId, ids),
+          eq(commissionRecordsTable.status, "unpaid"),
+          sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+          sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
+        ),
+      ).catch(() => {});
       await tx.update(packagesTable)
         .set({ currentBookings: sql`greatest(0, ${packagesTable.currentBookings} - ${seats})` })
         .where(eq(packagesTable.id, booking.packageId));
@@ -625,8 +749,28 @@ router.put("/bookings/:id/restore", async (req, res) => {
         .where(and(inArray(paymentsTable.bookingId, allIds), eq(paymentsTable.archivedWithBooking, true)));
       const paid = sql`COALESCE((SELECT SUM(amount) FROM payments WHERE booking_id = ${existing.id} AND status = 'verified' AND is_archived = false), 0)`;
       const canAutoConfirm = !existing.parentBookingId && Number(existing.totalPrice) > 0;
+      const shouldRefreshHold =
+        existing.status === "pending" &&
+        existing.capacityHoldExpiresAt !== null &&
+        existing.capacityHoldExpiresAt.getTime() <= now.getTime();
+      const restoredCustomData = (() => {
+        if (!shouldRefreshHold) return undefined;
+        const base =
+          existing.customData && typeof existing.customData === "object" && !Array.isArray(existing.customData)
+            ? { ...(existing.customData as Record<string, unknown>) }
+            : null;
+        if (!base) return undefined;
+        delete base.unpaidReminderSentAt;
+        delete base.autoCancelledAt;
+        delete base.cancelReason;
+        return base;
+      })();
       const [updated] = await tx.update(bookingsTable).set({
         amountPaid: paid,
+        ...(shouldRefreshHold
+          ? { capacityHoldExpiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }
+          : {}),
+        ...(restoredCustomData !== undefined ? { customData: restoredCustomData } : {}),
         ...(canAutoConfirm
           ? {
               status: sql`CASE WHEN ${bookingsTable.status} = 'pending' AND ${paid} >= ${bookingsTable.totalPrice}

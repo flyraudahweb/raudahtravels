@@ -309,7 +309,12 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
     )
     .leftJoin(bookingsTable, eq(bookingsTable.id, commissionsTable.bookingId))
     .leftJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
-    .where(sql`${commissionRecordsTable.id} IS NULL`);
+    .where(
+      and(
+        sql`${commissionRecordsTable.id} IS NULL`,
+        ne(commissionsTable.status, "cancelled"),
+      ),
+    );
 
   if (missingRows.length === 0) return 0;
 

@@ -44,17 +44,23 @@ export function packageVerificationKey(attempt: {
   return "";
 }
 
-export function canPayPackage(booking: {
-  status: string;
-  isArchived: boolean;
-  parentBookingId: string | null;
-  totalPrice: string;
-  amountPaid?: string;
-  capacityHoldExpiresAt?: Date | null;
-}) {
+export function canPayPackage(
+  booking: {
+    status: string;
+    isArchived: boolean;
+    parentBookingId: string | null;
+    totalPrice: string;
+    amountPaid?: string;
+    capacityHoldExpiresAt?: Date | null;
+  },
+  options?: { allowExpiredPendingHold?: boolean },
+) {
   return (!booking.parentBookingId || Number(booking.totalPrice) > 0) && !booking.isArchived &&
     (booking.status === "confirmed" || (booking.status === "pending" &&
-      (!booking.capacityHoldExpiresAt || booking.capacityHoldExpiresAt.getTime() > Date.now() || Number(booking.amountPaid) > 0)));
+      (options?.allowExpiredPendingHold === true ||
+        !booking.capacityHoldExpiresAt ||
+        booking.capacityHoldExpiresAt.getTime() > Date.now() ||
+        Number(booking.amountPaid) > 0)));
 }
 
 export function packageBalanceKobo(booking: { totalPrice: string; amountPaid: string }) {
@@ -73,7 +79,7 @@ export async function retireExpiredPackageCheckouts(tx: Transaction, bookingIds:
   });
   if (!attempts.length) return true;
   if (attempts.some(({ checkoutExpiresAt, checkoutInitializedAt, checkoutUrl }) =>
-    (checkoutExpiresAt && checkoutExpiresAt.getTime() > Date.now()) ||
+    (Boolean(checkoutUrl) && checkoutExpiresAt && checkoutExpiresAt.getTime() > Date.now()) ||
     (!checkoutUrl && checkoutInitializedAt && Date.now() - checkoutInitializedAt.getTime() < 45000))) return false;
   try {
     const { secretKey } = await getPackagePaystackKeys(tx);

@@ -19,7 +19,7 @@ export interface BookingPackageSummary {
   compactInclusions: string | null;
 }
 
-function parseCalendarDateUtc(raw: string | null | undefined): Date | null {
+function parseCalendarDateUtc(raw: string | null | undefined): { date: Date; isUtcCalendar: boolean } | null {
   if (!raw || typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -34,22 +34,23 @@ function parseCalendarDateUtc(raw: string | null | undefined): Date | null {
       dt.getUTCMonth() === month &&
       dt.getUTCDate() === day
     ) {
-      return dt;
+      return { date: dt, isUtcCalendar: true };
     }
     return null;
   }
   const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (Number.isNaN(parsed.getTime())) return null;
+  return { date: parsed, isUtcCalendar: /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed) };
 }
 
 export function formatShortTravelDate(raw: string | null | undefined): string | null {
-  const dt = parseCalendarDateUtc(raw);
-  if (!dt) return null;
-  return dt.toLocaleDateString("en-GB", {
+  const parsed = parseCalendarDateUtc(raw);
+  if (!parsed) return null;
+  return parsed.date.toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
-    timeZone: "UTC",
+    ...(parsed.isUtcCalendar ? { timeZone: "UTC" } : {}),
   });
 }
 
@@ -58,8 +59,8 @@ export function computeDurationDays(
   returnDate: string | null | undefined,
   fallbackDays?: number | null,
 ): number | null {
-  const dep = parseCalendarDateUtc(departureDate);
-  const ret = parseCalendarDateUtc(returnDate);
+  const dep = parseCalendarDateUtc(departureDate)?.date ?? null;
+  const ret = parseCalendarDateUtc(returnDate)?.date ?? null;
   if (dep && ret && ret.getTime() > dep.getTime()) {
     const diffDays = Math.round((ret.getTime() - dep.getTime()) / (24 * 60 * 60 * 1000));
     if (diffDays > 0 && diffDays <= 365) return diffDays;
@@ -104,7 +105,14 @@ export function formatRoomTypeLabel(
   if (hasTwoPersonUpgrade) {
     return "2-Person Room (Upgraded)";
   }
-  if (!normalized || normalized === "quad" || normalized === "4" || normalized.includes("4-person") || normalized.includes("4 person")) {
+  if (
+    !normalized ||
+    normalized === "quad" ||
+    normalized === "quadruple" ||
+    normalized === "4" ||
+    normalized.includes("4-person") ||
+    normalized.includes("4 person")
+  ) {
     return "4-Person Room (Standard)";
   }
   if (normalized === "triple" || normalized === "3" || normalized.includes("3-person") || normalized.includes("3 person")) {
@@ -120,7 +128,7 @@ export function formatRoomTypeLabel(
 }
 
 export function formatCompactInclusions(
-  inclusions: readonly string[] | null | undefined,
+  inclusions: readonly string[] | string | null | undefined,
   specialRequestAddons?: unknown,
   maxItems = 4,
   maxChars = 115,
@@ -128,14 +136,22 @@ export function formatCompactInclusions(
   const cleaned: string[] = [];
   const seen = new Set<string>();
 
-  for (const raw of inclusions ?? []) {
-    if (typeof raw !== "string") continue;
-    const item = raw.replace(/\s+/g, " ").trim();
-    if (!item) continue;
-    const key = item.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    cleaned.push(item);
+  if (Array.isArray(inclusions)) {
+    for (const raw of inclusions) {
+      if (typeof raw !== "string") continue;
+      const item = raw.replace(/\s+/g, " ").trim();
+      if (!item) continue;
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(item);
+    }
+  } else if (typeof inclusions === "string") {
+    const item = inclusions.replace(/\s+/g, " ").trim();
+    if (item) {
+      seen.add(item.toLowerCase());
+      cleaned.push(item);
+    }
   }
 
   for (const addon of parseBookingSpecialRequestSnapshots(specialRequestAddons)) {

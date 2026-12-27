@@ -341,6 +341,19 @@ export async function enqueueChannelPaymentLink(
         }
       : undefined;
 
+  const holdLine = (() => {
+    if (booking.capacityHoldExpiresAt === null) return null;
+    if (booking.capacityHoldExpiresAt instanceof Date && !Number.isNaN(booking.capacityHoldExpiresAt.getTime())) {
+      const deadline = booking.capacityHoldExpiresAt.toLocaleString("en-NG", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "Africa/Lagos",
+      });
+      return `• Payment Hold: Complete payment by ${deadline} WAT (within 24 hours of booking) to keep your reserved slot.`;
+    }
+    return "• Payment Hold: Complete payment within 24 hours to keep your reserved slot.";
+  })();
+
   const greeting = pilgrimName ? `Assalamu Alaikum ${pilgrimName},` : "Assalamu Alaikum,";
   const detailsLines = [
     `• Booking Ref: ${bookingRef}`,
@@ -349,7 +362,7 @@ export async function enqueueChannelPaymentLink(
     ...(addonSummary ? [`• Special Upgrades: ${addonSummary}`] : []),
     ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
     `• Full Amount Due: ${formattedAmt}`,
-    "• Payment Hold: Complete payment within 24 hours to keep your reserved slot.",
+    ...(holdLine ? [holdLine] : []),
   ].join("\n");
   const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
 

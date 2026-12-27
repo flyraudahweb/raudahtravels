@@ -16,7 +16,7 @@ export function StickySummaryPanel({
     ? "bottom-[calc(4rem+var(--raudah-safe-bottom))]"
     : "bottom-0 pb-[calc(1rem+var(--raudah-safe-bottom))]";
   const spacerHeight = aboveTabs
-    ? "h-[calc(10rem+var(--raudah-safe-bottom))]"
+    ? "h-20"
     : "h-[calc(6rem+var(--raudah-safe-bottom))]";
 
   return (

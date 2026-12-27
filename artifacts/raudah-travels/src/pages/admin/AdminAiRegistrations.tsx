@@ -34,6 +34,7 @@ import {
   calculateSpecialRequestsTotal,
   type SpecialRequestAddonSnapshot,
 } from "@/lib/specialRequests";
+import { bookingSchedule } from "@/lib/package-registration";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
@@ -138,6 +139,15 @@ interface AiSubmission {
   passportSpotCheckedAt?: string | null;
   autoApproveFallbackReason?: string | null;
   booking?: BookingPaymentSummary | null;
+  packageDate?: {
+    id: string;
+    outbound: string;
+    returnDate?: string | null;
+    outboundRoute?: string | null;
+    returnRoute?: string | null;
+    airline?: string | null;
+    status?: string | null;
+  } | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
   walletApproval?: WalletApprovalSummary | null;
 }
@@ -154,6 +164,15 @@ interface AiSubmissionDetail {
     extractionResult?: { faceBoundingBox?: BBox | null } | null;
   };
   booking?: BookingPaymentSummary | null;
+  packageDate?: {
+    id: string;
+    outbound: string;
+    returnDate?: string | null;
+    outboundRoute?: string | null;
+    returnRoute?: string | null;
+    airline?: string | null;
+    status?: string | null;
+  } | null;
   activePaymentLink?: ActivePaymentLinkSummary | null;
   walletApproval?: WalletApprovalSummary | null;
   canCurrentStaffRequestWallet?: boolean;
@@ -184,11 +203,42 @@ interface AiSubmissionDetail {
   audit: Array<{ id: string; event: string; actor: string; metadata?: any; createdAt: string }>;
 }
 
+interface PackageDateOption {
+  id: string;
+  outbound: string;
+  returnDate?: string | null;
+  outboundRoute?: string | null;
+  returnRoute?: string | null;
+  airline?: string | null;
+  status?: string;
+}
+
 interface PackageOption {
   id: string;
   name: string;
   type: string;
   price?: number | string | null;
+  packageDates?: PackageDateOption[];
+}
+
+function formatReviewFlightLabel(d: {
+  outbound: string;
+  returnDate?: string | null;
+  outboundRoute?: string | null;
+  airline?: string | null;
+}): string {
+  const fmt = (raw?: string | null) => {
+    if (!raw) return "";
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+    if (!m) return raw;
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    return Number.isNaN(dt.getTime())
+      ? raw
+      : dt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  };
+  const range = d.returnDate ? `${fmt(d.outbound)} – ${fmt(d.returnDate)}` : fmt(d.outbound);
+  const route = d.outboundRoute?.replace(/\s*-\s*/g, " → ") || null;
+  return [range, route, d.airline].filter(Boolean).join(" · ");
 }
 
 /* ── Config ────────────────────────────────────────────────────────────── */
@@ -627,6 +677,8 @@ export default function AdminAiRegistrations() {
   const [rejectReason, setRejectReason] = useState("");
   const [editedFields, setEditedFields] = useState<Record<string, string>>({});
   const [selectedPackageId, setSelectedPackageId] = useState("");
+  const [selectedPackageDateId, setSelectedPackageDateId] = useState("");
+  const [packageDateTouched, setPackageDateTouched] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [agentSelectionTouched, setAgentSelectionTouched] = useState(false);
   const [selectedSpecialRequestIds, setSelectedSpecialRequestIds] = useState<string[]>([]);
@@ -750,6 +802,7 @@ export default function AdminAiRegistrations() {
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       toast({ title: "Changes saved" });
       setEditedFields({});
+      setPackageDateTouched(false);
       setSpecialRequestsTouched(false);
     },
     onError: (e: any) => toast({ title: "Save failed", description: e.message, variant: "destructive" }),
@@ -985,6 +1038,8 @@ export default function AdminAiRegistrations() {
     setRejectReason("");
     setEditedFields({});
     setSelectedPackageId("");
+    setSelectedPackageDateId("");
+    setPackageDateTouched(false);
     setSelectedAgentId("");
     setAgentSelectionTouched(false);
     setSelectedSpecialRequestIds([]);
@@ -1000,6 +1055,8 @@ export default function AdminAiRegistrations() {
     setReviewingId(id);
     setEditedFields({});
     setSelectedPackageId("");
+    setSelectedPackageDateId("");
+    setPackageDateTouched(false);
     setSelectedAgentId("");
     setAgentSelectionTouched(false);
     setSelectedSpecialRequestIds([]);
@@ -1056,6 +1113,29 @@ export default function AdminAiRegistrations() {
   const packages = pkgData?.packages || [];
   const effectivePackageId = selectedPackageId || String(mergedData.packageId || "");
   const selectedPkgObj = packages.find((p) => p.id === effectivePackageId);
+  const availablePackageDates = useMemo(
+    () => (selectedPkgObj ? bookingSchedule(selectedPkgObj).available : []),
+    [selectedPkgObj],
+  );
+  const initialPackageDateId = String(
+    detail?.booking
+      ? (detail.packageDate?.id ?? "")
+      : (detail?.submission?.reviewData?.packageDateId ??
+          detail?.submission?.snapshot?.packageDateId ??
+          detail?.packageDate?.id ??
+          ""),
+  ).trim();
+  const effectivePackageDateId = packageDateTouched ? selectedPackageDateId : initialPackageDateId;
+  const resolvedFlightScheduleDisplay = useMemo(() => {
+    if (!effectivePackageDateId) return null;
+    const fromPkg = selectedPkgObj?.packageDates?.find((d) => d.id === effectivePackageDateId);
+    if (fromPkg) return formatReviewFlightLabel(fromPkg);
+    if (detail?.packageDate && detail.packageDate.id === effectivePackageDateId) {
+      const closedTag = detail.packageDate.status && detail.packageDate.status !== "open" ? " (Closed)" : "";
+      return `${formatReviewFlightLabel(detail.packageDate)}${closedTag}`;
+    }
+    return effectivePackageDateId;
+  }, [effectivePackageDateId, selectedPkgObj?.packageDates, detail?.packageDate]);
   const specialRequestAddons = useMemo(
     () =>
       parseSpecialRequestAddons(
@@ -1087,7 +1167,7 @@ export default function AdminAiRegistrations() {
     specialRequestAddons,
     effectiveSpecialRequestIds,
   );
-  const hasUnsavedReviewEdits = Object.keys(editedFields).length > 0 || specialRequestsTouched;
+  const hasUnsavedReviewEdits = Object.keys(editedFields).length > 0 || specialRequestsTouched || packageDateTouched;
 
   const rawReviewAgentId = detail?.submission?.reviewData?.agentId;
   const reviewClearedAgent = typeof rawReviewAgentId === "string" && rawReviewAgentId.trim() === "";
@@ -1124,6 +1204,7 @@ export default function AdminAiRegistrations() {
       id: reviewingId,
       data: {
         ...editedFields,
+        ...(packageDateTouched ? { packageDateId: selectedPackageDateId } : {}),
         ...(specialRequestsTouched || Boolean(editedFields.packageId)
           ? { specialRequestAddonIds: effectiveSpecialRequestIds }
           : {}),
@@ -1180,6 +1261,11 @@ export default function AdminAiRegistrations() {
       data: {
         ...editedFields,
         packageId,
+        ...(packageDateTouched
+          ? { packageDateId: selectedPackageDateId }
+          : effectivePackageDateId
+            ? { packageDateId: effectivePackageDateId }
+            : {}),
         agentId: effectiveAgentId || (agentExplicitlyCleared ? "" : undefined),
         ...(pubSettingsLoaded || specialRequestsTouched || Boolean(editedFields.packageId)
           ? { specialRequestAddonIds: effectiveSpecialRequestIds }
@@ -2422,6 +2508,14 @@ export default function AdminAiRegistrations() {
                     </span>
                   </div>
                 ))}
+                {resolvedFlightScheduleDisplay && (
+                  <div className="grid grid-cols-3 gap-3 text-sm">
+                    <span className="text-[#64748B] font-semibold text-xs">Flight Schedule</span>
+                    <span className="col-span-2 text-[#0F172A] text-xs font-medium">
+                      {resolvedFlightScheduleDisplay}
+                    </span>
+                  </div>
+                )}
                 {(detail.booking?.agentName || detail.submission.agentName) && (
                   <div className="grid grid-cols-3 gap-3 text-sm">
                     <span className="text-[#64748B] font-semibold text-xs">Travel Agent</span>
@@ -2774,6 +2868,8 @@ export default function AdminAiRegistrations() {
                     value={selectedPackageId || mergedData.packageId || ""}
                     onValueChange={(pkgId) => {
                       setSelectedPackageId(pkgId);
+                      setPackageDateTouched(true);
+                      setSelectedPackageDateId("");
                       setEditedFields((f) => ({ ...f, packageId: pkgId }));
                     }}
                   >
@@ -2789,6 +2885,36 @@ export default function AdminAiRegistrations() {
                     </SelectContent>
                   </Select>
                 </div>
+                {(availablePackageDates.length > 0 || Boolean(effectivePackageDateId)) && (
+                  <div className="grid grid-cols-3 gap-3 items-center text-sm">
+                    <label className="text-[#64748B] font-semibold text-xs">Flight Schedule</label>
+                    <Select
+                      value={effectivePackageDateId || "__none__"}
+                      onValueChange={(val) => {
+                        setPackageDateTouched(true);
+                        setSelectedPackageDateId(val === "__none__" ? "" : val);
+                      }}
+                    >
+                      <SelectTrigger className="col-span-2 h-8 text-sm rounded-lg">
+                        <SelectValue placeholder="Fixed package dates / Staff to assign" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">Fixed package dates / Unassigned</SelectItem>
+                        {effectivePackageDateId &&
+                          !availablePackageDates.some((d) => d.id === effectivePackageDateId) && (
+                            <SelectItem value={effectivePackageDateId}>
+                              {resolvedFlightScheduleDisplay || effectivePackageDateId}
+                            </SelectItem>
+                          )}
+                        {availablePackageDates.map((d) => (
+                          <SelectItem key={d.id} value={d.id}>
+                            {formatReviewFlightLabel(d)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="grid grid-cols-3 gap-3 items-center text-sm">
                   <label className="text-[#64748B] font-semibold text-xs">Travel Agent (Optional)</label>
                   <Select

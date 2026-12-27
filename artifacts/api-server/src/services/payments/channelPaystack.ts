@@ -163,7 +163,7 @@ export async function createChannelPaystackPaymentLink(
         status: "pending",
         reference,
         checkoutInitializedAt: initializedAt,
-        checkoutExpiresAt: new Date(initializedAt.getTime() + timeout * 1000),
+        checkoutExpiresAt: null,
         checkoutMode: mode,
         checkoutKeyFingerprint: fingerprint,
         notes: "Full-amount Paystack payment link initialized from AI registration",
@@ -172,6 +172,7 @@ export async function createChannelPaystackPaymentLink(
     return {
       action: "initialize" as const,
       payment: created,
+      timeout,
       fullBalanceKobo,
       fullAmountNgn,
     };
@@ -188,7 +189,7 @@ export async function createChannelPaystackPaymentLink(
     };
   }
 
-  const { fullBalanceKobo, fullAmountNgn } = prep;
+  const { fullBalanceKobo, fullAmountNgn, timeout } = prep;
   const draftPayment = prep.payment;
   if (!draftPayment || !draftPayment.reference) {
     throw new ChannelPaystackError("Could not prepare Paystack payment record.", 500);
@@ -200,8 +201,6 @@ export async function createChannelPaystackPaymentLink(
     booking.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(booking.email)
       ? booking.email
       : `pilgrim-${booking.id.slice(0, 8)}@flyraudah.com.ng`;
-
-  const expiresAt = draftPayment.checkoutExpiresAt;
 
   let checkoutUrl: string | undefined;
   let accessCode: string | null = null;
@@ -276,13 +275,18 @@ export async function createChannelPaystackPaymentLink(
     throw new ChannelPaystackError("Paystack is temporarily unreachable. Please retry.", 502);
   }
 
+  const expiresAt = new Date(Date.now() + timeout * 1000);
   await db.transaction(async tx => {
     const [current] = await tx.select().from(bookingsTable)
       .where(eq(bookingsTable.id, booking.id)).for("update");
     if (!current || current.userId !== booking.userId || !canPayPackage(current) ||
-        packageBalanceKobo(current) !== fullBalanceKobo || !expiresAt || expiresAt.getTime() <= Date.now())
+        packageBalanceKobo(current) !== fullBalanceKobo || expiresAt.getTime() <= Date.now())
       throw new ChannelPaystackError("The booking changed. Refresh before sending a payment link.", 409);
-    const [saved] = await tx.update(paymentsTable).set({ checkoutUrl, checkoutAccessCode: accessCode })
+    const [saved] = await tx.update(paymentsTable).set({
+      checkoutUrl,
+      checkoutAccessCode: accessCode,
+      checkoutExpiresAt: expiresAt,
+    })
       .where(and(eq(paymentsTable.id, draftPayment.id), eq(paymentsTable.bookingId, current.id),
         eq(paymentsTable.status, "pending"), eq(paymentsTable.isArchived, false),
         eq(paymentsTable.amount, draftPayment.amount), eq(paymentsTable.checkoutInitializedAt, draftPayment.checkoutInitializedAt!),

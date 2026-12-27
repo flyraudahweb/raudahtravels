@@ -4,12 +4,14 @@ import {
   aiChannelLinksTable,
   aiRegistrationSessionsTable,
   bookingsTable as bookings,
+  commissionRecordsTable,
   commissionsTable,
   db,
   notificationsTable,
   packagesTable,
   paymentsTable,
   profilesTable,
+  visaApplicationsTable,
   walletApprovalsTable,
 } from "@workspace/db";
 import type { AiChannel } from "../channels/ChannelAdapter";
@@ -105,11 +107,26 @@ async function hasPendingManualProof(tx: Transaction, bookingIds: string[]): Pro
       eq(paymentsTable.status, "pending"),
       ne(paymentsTable.method, "paystack"),
       isNotNull(paymentsTable.proofUrl),
+      sql`btrim(${paymentsTable.proofUrl}) <> ''`,
       eq(paymentsTable.isArchived, false),
     ),
     columns: { id: true },
   });
   return Boolean(proof);
+}
+
+async function hasActiveWalletApproval(tx: Transaction, bookingIds: string[]): Promise<boolean> {
+  if (!(await hasTable("wallet_approvals", tx))) return false;
+  const open = await tx.query.walletApprovalsTable.findFirst({
+    where: and(
+      inArray(walletApprovalsTable.bookingId, bookingIds),
+      isNull(walletApprovalsTable.revokedAt),
+      isNull(walletApprovalsTable.spentAt),
+      sql`${walletApprovalsTable.expiresAt} > now()`,
+    ),
+    columns: { id: true },
+  });
+  return Boolean(open);
 }
 
 async function resolveHoldRecipients(
@@ -137,11 +154,23 @@ async function resolveHoldRecipients(
           : {};
       const actorRole = typeof cd.actorRole === "string" ? cd.actorRole : null;
       const isOperatorSession = actorRole === "staff" || actorRole === "agent";
-      if (!isOperatorSession) {
-        pilgrimHasDirectChatSession = true;
-      }
       const allowed = session.channel === "whatsapp" ? waReady : tgReady;
-      if (allowed) {
+      let operatorStillLinked = true;
+      if (isOperatorSession && allowed && (await hasTable("ai_channel_links", tx))) {
+        const activeLink = await tx.query.aiChannelLinksTable.findFirst({
+          where: and(
+            eq(aiChannelLinksTable.channel, session.channel),
+            eq(aiChannelLinksTable.channelUserId, session.channelUserId),
+            eq(aiChannelLinksTable.role, actorRole!),
+          ),
+          columns: { id: true },
+        });
+        operatorStillLinked = Boolean(activeLink);
+      }
+      if (allowed && (!isOperatorSession || operatorStillLinked)) {
+        if (!isOperatorSession) {
+          pilgrimHasDirectChatSession = true;
+        }
         recipients.set(`${session.channel}:${session.channelUserId}`, {
           channel: session.channel,
           channelUserId: session.channelUserId,
@@ -164,9 +193,9 @@ async function resolveHoldRecipients(
       .from(aiChannelLinksTable)
       .where(eq(aiChannelLinksTable.profileId, booking.userId));
     for (const link of links) {
-      pilgrimHasDirectChatSession = true;
       const allowed = link.channel === "whatsapp" ? waReady : tgReady;
       if (!allowed) continue;
+      pilgrimHasDirectChatSession = true;
       const key = `${link.channel}:${link.channelUserId}`;
       if (!recipients.has(key)) {
         recipients.set(key, {
@@ -259,12 +288,20 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
     sql`(${bookings.customData} IS NULL OR (${bookings.customData}::jsonb ->> 'unpaidReminderSentAt') IS NULL)`,
     sql`NOT EXISTS (
       SELECT 1 FROM payments p
-      WHERE p.booking_id = ${bookings.id}
+      LEFT JOIN bookings child ON child.id = p.booking_id
+      WHERE (p.booking_id = ${bookings.id} OR child.parent_booking_id = ${bookings.id})
         AND p.is_archived = false
         AND (
           p.status = 'verified'
-          OR (p.status = 'pending' AND p.method <> 'paystack' AND p.proof_url IS NOT NULL)
+          OR (p.status = 'pending' AND p.method <> 'paystack' AND p.proof_url IS NOT NULL AND btrim(p.proof_url) <> '')
         )
+    )`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM bookings child
+      WHERE child.parent_booking_id = ${bookings.id}
+        AND child.is_archived = false
+        AND child.status <> 'cancelled'
+        AND (child.status <> 'pending' OR child.amount_paid::numeric > 0)
     )`,
   );
 
@@ -282,6 +319,7 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
   let reminded = 0;
 
   for (const { id } of candidates) {
+    try {
     await db.transaction(async (tx) => {
       const [booking] = await tx
         .select()
@@ -291,13 +329,19 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
       if (!booking || !booking.capacityHoldExpiresAt) return;
 
       const children = await tx
-        .select({ id: bookings.id })
+        .select({ id: bookings.id, status: bookings.status, amountPaid: bookings.amountPaid })
         .from(bookings)
-        .where(and(packageDependants(booking), eq(bookings.status, "pending")));
-      const ids = [booking.id, ...children.map((row) => row.id)];
+        .where(and(packageDependants(booking), eq(bookings.isArchived, false)));
+      const activeChildren = children.filter((row) => row.status !== "cancelled");
+      if (activeChildren.some((row) => row.status !== "pending" || Number(row.amountPaid) > 0)) return;
+      const ids = [booking.id, ...activeChildren.map((row) => row.id)];
 
       const paid = await tx.query.paymentsTable.findFirst({
-        where: and(inArray(paymentsTable.bookingId, ids), eq(paymentsTable.status, "verified")),
+        where: and(
+          inArray(paymentsTable.bookingId, ids),
+          eq(paymentsTable.status, "verified"),
+          eq(paymentsTable.isArchived, false),
+        ),
         columns: { id: true },
       });
       if (paid || (await hasPendingManualProof(tx, ids))) return;
@@ -347,7 +391,9 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
           ? recipient.channel === "telegram"
             ? "Tap the button below to complete payment now."
             : `Complete payment here:\n${paymentUrl}`
-          : `Reply /pay_link ${bookingRef} to receive a Paystack payment link right now.`;
+          : recipient.isOperator
+            ? `Reply /pay_link ${bookingRef} to send a fresh Paystack payment link.`
+            : "Reply /human here to request a fresh payment link from our support team, or complete payment via your FlyRaudah portal.";
 
         const lines = recipient.isOperator
           ? [
@@ -430,7 +476,8 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
 
       const emailTo = resolveNotificationEmail(booking, profile);
       if (emailTo) {
-        const payLinkHref = paymentUrl || `${appUrl}/dashboard/bookings/${booking.id}/pay`;
+        const isWalkInAccount = (profile?.clerkUserId || "").startsWith("walkin-");
+        const payLinkHref = paymentUrl || (!isWalkInAccount ? `${appUrl}/dashboard/bookings/${booking.id}/pay` : null);
         emailsToSend.push({
           bookingId: booking.id,
           to: emailTo,
@@ -446,7 +493,9 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
             `Deadline: ${deadlineStr}`,
             "",
             "Unpaid bookings are automatically cancelled after 24 hours and their slots released.",
-            `Complete your payment here: ${payLinkHref}`,
+            payLinkHref
+              ? `Complete your payment here: ${payLinkHref}`
+              : "Please contact our WhatsApp/Telegram desk or support@flyraudah.com.ng for a fresh payment link.",
           ].join("\n"),
           html: `
             <p>Assalamu Alaikum ${escapeHtml(pilgrimName)},</p>
@@ -457,13 +506,20 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
               ${summary?.roomType ? `<li><strong>Room Type:</strong> ${escapeHtml(summary.roomType)}</li>` : ""}
               <li><strong>Amount Due:</strong> ${escapeHtml(formattedAmt)}</li>
             </ul>
-            <p><a href="${escapeHtml(payLinkHref)}" style="display:inline-block;background:#2D3199;color:#ffffff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Complete Payment Now</a></p>
+            ${
+              payLinkHref
+                ? `<p><a href="${escapeHtml(payLinkHref)}" style="display:inline-block;background:#2D3199;color:#ffffff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Complete Payment Now</a></p>`
+                : `<p>Please reply to our WhatsApp/Telegram desk or contact <a href="mailto:support@flyraudah.com.ng">support@flyraudah.com.ng</a> to receive a fresh payment link.</p>`
+            }
           `,
         });
       }
 
       reminded++;
     });
+    } catch (err) {
+      logger.warn({ err, bookingId: id }, "Unpaid booking reminder failed for candidate (continuing)");
+    }
   }
 
   for (const job of emailsToSend) {
@@ -495,11 +551,13 @@ export async function expirePackageHolds() {
     sql`${bookings.capacityHoldExpiresAt} <= now()`,
     sql`NOT EXISTS (
       SELECT 1 FROM payments p
-      WHERE p.booking_id = ${bookings.id}
+      LEFT JOIN bookings child ON child.id = p.booking_id
+      WHERE (p.booking_id = ${bookings.id} OR child.parent_booking_id = ${bookings.id})
         AND p.is_archived = false
         AND p.status = 'pending'
         AND p.method <> 'paystack'
         AND p.proof_url IS NOT NULL
+        AND btrim(p.proof_url) <> ''
     )`,
   );
   const candidates = await db.select({ id: bookings.id }).from(bookings)
@@ -509,18 +567,32 @@ export async function expirePackageHolds() {
   const emailsToSend: PendingEmailJob[] = [];
 
   for (const { id } of candidates) {
+    try {
     await db.transaction(async (tx) => {
       const [booking] = await tx.select().from(bookings)
         .where(and(expired, eq(bookings.id, id))).for("update", { skipLocked: true });
       if (!booking) return;
-      const children = await tx.select().from(bookings)
-        .where(and(packageDependants(booking), eq(bookings.status, "pending")))
+      const allChildren = await tx.select().from(bookings)
+        .where(and(packageDependants(booking), eq(bookings.isArchived, false)))
         .orderBy(asc(bookings.id)).for("update");
+      const activeChildren = allChildren.filter((row) => row.status !== "cancelled");
+      if (activeChildren.some((row) => row.status !== "pending" || Number(row.amountPaid) > 0)) {
+        return;
+      }
+      const children = activeChildren;
       const ids = [booking.id, ...children.map((row) => row.id)];
       const paid = await tx.query.paymentsTable.findFirst({
-        where: and(inArray(paymentsTable.bookingId, ids), eq(paymentsTable.status, "verified")),
+        where: and(
+          inArray(paymentsTable.bookingId, ids),
+          eq(paymentsTable.status, "verified"),
+          eq(paymentsTable.isArchived, false),
+        ),
         columns: { id: true },
       });
+      if (await hasActiveWalletApproval(tx, ids)) {
+        // Never cancel or touch `updated_at` while an agent's wallet approval is still active!
+        return;
+      }
       if (paid || (await hasPendingManualProof(tx, ids)) || !await retireExpiredPackageCheckouts(tx, ids)) {
         await tx.update(bookings).set({ updatedAt: new Date() }).where(eq(bookings.id, id));
         return;
@@ -544,7 +616,19 @@ export async function expirePackageHolds() {
         }),
       }).where(eq(bookings.id, booking.id));
 
-      // Revoke any open wallet approvals and cancel pending commissions tied to the expired booking
+      // Remove unpaid `awaiting_payment` visa applications so cancelled bookings don't pollute visa queues
+      if (await hasTable("visa_applications", tx)) {
+        await tx
+          .delete(visaApplicationsTable)
+          .where(
+            and(
+              inArray(visaApplicationsTable.bookingId, ids),
+              eq(visaApplicationsTable.status, "awaiting_payment"),
+            ),
+          );
+      }
+
+      // Revoke any open wallet approvals and cancel pending commissions/records tied to the expired booking
       if (await hasTable("wallet_approvals", tx)) {
         await tx
           .update(walletApprovalsTable)
@@ -565,6 +649,23 @@ export async function expirePackageHolds() {
             and(
               inArray(commissionsTable.bookingId, ids),
               eq(commissionsTable.status, "pending"),
+            ),
+          );
+      }
+      if (await hasTable("commission_records", tx)) {
+        await tx
+          .update(commissionRecordsTable)
+          .set({
+            status: "cancelled",
+            cancelledReason: "Booking auto-cancelled after 24h without payment",
+            updatedAt: now,
+          })
+          .where(
+            and(
+              inArray(commissionRecordsTable.bookingId, ids),
+              eq(commissionRecordsTable.status, "unpaid"),
+              sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+              sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
             ),
           );
       }
@@ -675,6 +776,9 @@ export async function expirePackageHolds() {
         });
       }
     });
+    } catch (err) {
+      logger.warn({ err, bookingId: id }, "Auto-cancel hold expiry failed for candidate (continuing)");
+    }
   }
 
   for (const job of emailsToSend) {
@@ -692,6 +796,14 @@ export async function expirePackageHolds() {
 }
 
 export async function maintainPackageHolds() {
-  await sendUnpaidBookingReminders();
-  await expirePackageHolds();
+  try {
+    await sendUnpaidBookingReminders();
+  } catch (err) {
+    logger.warn({ err }, "sendUnpaidBookingReminders failed (continuing to expirePackageHolds)");
+  }
+  try {
+    await expirePackageHolds();
+  } catch (err) {
+    logger.warn({ err }, "expirePackageHolds failed");
+  }
 }

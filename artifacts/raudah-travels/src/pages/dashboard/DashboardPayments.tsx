@@ -57,7 +57,7 @@ export default function DashboardPayments() {
       departureDate: (payment.booking as any)?.package?.departureDate,
       returnDate: (payment.booking as any)?.package?.returnDate,
       durationDays: (payment.booking as any)?.package?.durationDays,
-      roomType: (payment.booking as any)?.roomType || (payment.booking as any)?.roomPreference,
+      roomType: (payment.booking as any)?.roomType !== undefined ? (payment.booking as any).roomType : (payment.booking as any)?.roomPreference,
       packageIncludes: (payment.booking as any)?.package?.compactInclusions || (payment.booking as any)?.package?.inclusions,
       bookingId: payment.booking?.id,
       totalPrice: (payment.booking as any)?.totalPrice,

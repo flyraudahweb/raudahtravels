@@ -4779,9 +4779,10 @@ describe("real PostgreSQL + Express E2E layer", () => {
       roomType: "3-Person Room",
     });
 
-    // 4. Send bulk message to Economy (budget) package holders
+    // 4. Send bulk message to Economy (budget) package holders (with idempotencyKey)
     mocks.twilioSend.mockClear();
     mocks.telegramSend.mockClear();
+    const idemKey = `test-idem-${randomUUID()}`;
     const sendRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/send`, {
       method: "POST",
       headers: { "x-test-user": "clerk-staff", "Content-Type": "application/json" },
@@ -4792,6 +4793,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
         channel: "all",
         message: "Assalamu Alaikum {name}, departure briefing for {package} ({departure}, {days}) holds Friday 10am.",
         confirm: true,
+        idempotencyKey: idemKey,
       }),
     });
     expect(sendRes.status).toBe(200);
@@ -4800,7 +4802,26 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(sendJson.whatsappCount).toBe(2);
     expect(sendJson.telegramCount).toBe(1);
 
-    // Drain outbound queue and confirm both WhatsApp & Telegram personalized deliveries
+    // Retrying with the exact same idempotencyKey MUST return the same broadcastId and NOT duplicate jobs!
+    const retryRes = await fetch(`${baseUrl}/admin/ai-registrations/broadcast/send`, {
+      method: "POST",
+      headers: { "x-test-user": "clerk-staff", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packageCategory: "budget",
+        packageId: "all",
+        bookingStatus: "active",
+        channel: "all",
+        message: "Assalamu Alaikum {name}, departure briefing for {package} ({departure}, {days}) holds Friday 10am.",
+        confirm: true,
+        idempotencyKey: idemKey,
+      }),
+    });
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as any;
+    expect(retryJson.broadcastId).toBe(sendJson.broadcastId);
+    expect(retryJson.queuedCount).toBe(3);
+
+    // Drain outbound queue and confirm both WhatsApp & Telegram personalized deliveries (no duplicates!)
     while (await queue.processNextJob()) { /* drain */ }
 
     const waBroadcasts = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348031110001");
@@ -4833,6 +4854,37 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(entry).toBeTruthy();
     expect(entry.queuedCount).toBe(3);
     expect(entry.delivery.completed).toBe(3);
+
+    // 6. Permanent 63016 (outside 24h window) failure on a broadcast job MUST fail immediately on attempt 1
+    //    and MUST NOT flip needs_assistance=true on the pilgrim's session!
+    const failSessionId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_sessions (id, channel, channel_user_id, display_name, status, current_step, expires_at)
+       VALUES ($1, 'whatsapp', '2348031110001', 'Ibrahim Musa', 'approved', 'done', now() + interval '7 days')`,
+      [failSessionId],
+    );
+    await queue.enqueueReply(
+      "whatsapp",
+      "2348031110001",
+      { text: "Broadcast test 63016", suppressButtonMenu: true },
+      `broadcast:failtest:whatsapp:2348031110001`,
+      failSessionId,
+    );
+    mocks.twilioSend.mockRejectedValueOnce(new Error("Twilio send failed: HTTP 400 (code 63016)"));
+    await queue.processNextJob();
+    const [failedBcJob] = (
+      await dbModule.pool.query(
+        "SELECT status, attempts FROM ai_registration_jobs WHERE dedupe_key = 'broadcast:failtest:whatsapp:2348031110001'",
+      )
+    ).rows;
+    expect(failedBcJob).toMatchObject({ status: "failed", attempts: 1 });
+    const [failSessAfter] = (
+      await dbModule.pool.query(
+        "SELECT needs_assistance FROM ai_registration_sessions WHERE id = $1",
+        [failSessionId],
+      )
+    ).rows;
+    expect(failSessAfter?.needs_assistance).toBe(false);
   });
 
   it("sends unpaid booking payment reminders before 24h and cancels + releases slots with notice after 24h (protecting uploaded proofs)", async () => {
@@ -4871,6 +4923,13 @@ describe("real PostgreSQL + Express E2E layer", () => {
          ($2, 'whatsapp', '2348099997777', 'Desk Officer', 'approved', 'done', '{"actorRole":"staff"}'::jsonb, now() + interval '7 days')`,
       [waSessionId, staffHoldSessionId],
     );
+    // Staff operator MUST hold an active link in ai_channel_links to receive staff notices
+    await dbModule.pool.query(
+      `INSERT INTO ai_channel_links (id, channel, channel_user_id, profile_id, role, linked_via)
+       VALUES ($1, 'whatsapp', '2348099997777', $2, 'staff', 'portal_code')
+       ON CONFLICT (channel, channel_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id, role = EXCLUDED.role`,
+      [randomUUID(), staffProfileId],
+    );
 
     const onlineBkId = randomUUID();
     const waBkId = randomUUID();
@@ -4894,10 +4953,16 @@ describe("real PostgreSQL + Express E2E layer", () => {
       ],
     );
 
+    const proofPaymentId = randomUUID();
     await dbModule.pool.query(
       `INSERT INTO payments (id, booking_id, user_id, amount, method, status, reference, proof_url)
        VALUES ($1, $2, $3, '1500000', 'bank_transfer', 'pending', 'TRF-PROOF-001', 'https://r2.example.test/proof.jpg')`,
-      [randomUUID(), proofBkId, proofUserId],
+      [proofPaymentId, proofBkId, proofUserId],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO visa_applications (id, booking_id, pilgrim_name, status)
+       VALUES ($1, $2, 'Sadiq Umar', 'awaiting_payment')`,
+      [randomUUID(), onlineBkId],
     );
 
     // Seed an active wallet_approval + pending commission on the staff-registered booking
@@ -4936,7 +5001,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(String(onlineReminders[0][1]?.text || "")).toContain("RDH-HOLD-ONL");
     expect(String(onlineReminders[0][1]?.text || "")).toContain("24 hours");
 
-    // Staff-registered booking reminder notifies BOTH initiating staff (with Staff/Agent Notice) AND the pilgrim!
+    // Staff-registered booking reminder notifies BOTH linked initiating staff (with Staff/Agent Notice) AND the pilgrim!
     const staffReminderNotice = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348099997777");
     expect(staffReminderNotice).toHaveLength(1);
     expect(String(staffReminderNotice[0][1]?.text || "")).toContain("Staff/Agent Notice");
@@ -4968,23 +5033,55 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await expirePackageHolds();
     while (await queue.processNextJob()) { /* drain */ }
 
-    const rowsAfter = (
+    const rowsAfter1 = (
       await dbModule.pool.query(
         "SELECT id, status, custom_data FROM bookings WHERE id IN ($1, $2, $3, $4)",
         [onlineBkId, waBkId, proofBkId, staffClientBkId],
       )
     ).rows;
-    const byId = new Map(rowsAfter.map((r: any) => [r.id, r]));
-    expect(byId.get(onlineBkId)?.status).toBe("cancelled");
-    expect(byId.get(onlineBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
-    expect(byId.get(waBkId)?.status).toBe("cancelled");
-    expect(byId.get(waBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
-    expect(byId.get(staffClientBkId)?.status).toBe("cancelled");
-    expect(byId.get(staffClientBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
-    // Uploaded bank-transfer proof MUST protect the booking from auto-cancellation!
-    expect(byId.get(proofBkId)?.status).toBe("pending");
+    const byId1 = new Map(rowsAfter1.map((r: any) => [r.id, r]));
+    expect(byId1.get(onlineBkId)?.status).toBe("cancelled");
+    expect(byId1.get(onlineBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+    expect(byId1.get(waBkId)?.status).toBe("cancelled");
+    expect(byId1.get(waBkId)?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+    // Uploaded bank-transfer proof AND active unexpired wallet approval MUST BOTH protect bookings from auto-cancellation!
+    expect(byId1.get(proofBkId)?.status).toBe("pending");
+    expect(byId1.get(staffClientBkId)?.status).toBe("pending");
 
-    // Open wallet_approvals must be revoked and pending commissions cancelled!
+    // Orphaned awaiting_payment visa application on auto-cancelled booking MUST be cleaned up!
+    const remainingOnlineVisas = (
+      await dbModule.pool.query("SELECT id FROM visa_applications WHERE booking_id = $1", [onlineBkId])
+    ).rows;
+    expect(remainingOnlineVisas).toHaveLength(0);
+
+    // CRITICAL DEADLOCK FIX: Admin MUST still be able to verify the bank-transfer proof on proofBkId even past hour 24!
+    const verifyProofRes = await api(
+      `/payments/${proofPaymentId}/verify`,
+      "PUT",
+      { status: "verified", notes: "Verified after 24h hold window" },
+      "clerk-admin",
+    );
+    expect(verifyProofRes.status, verifyProofRes.ok ? undefined : await verifyProofRes.text()).toBe(200);
+    const [proofBkConfirmed] = (
+      await dbModule.pool.query("SELECT status, amount_paid FROM bookings WHERE id = $1", [proofBkId])
+    ).rows;
+    expect(proofBkConfirmed?.status).toBe("confirmed");
+    expect(Number(proofBkConfirmed?.amount_paid)).toBe(1500000);
+
+    // 3. Now expire the wallet approval on staffClientBkId and run expirePackageHolds() again -> must cancel + revoke + cancel commission!
+    await dbModule.pool.query(
+      `UPDATE wallet_approvals SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [walletApprovalId],
+    );
+    await expirePackageHolds();
+    while (await queue.processNextJob()) { /* drain */ }
+
+    const [staffBkFinal] = (
+      await dbModule.pool.query("SELECT status, custom_data FROM bookings WHERE id = $1", [staffClientBkId])
+    ).rows;
+    expect(staffBkFinal?.status).toBe("cancelled");
+    expect(staffBkFinal?.custom_data?.cancelReason).toBe("unpaid_24h_expired");
+
     const [waApprovalAfter] = (
       await dbModule.pool.query("SELECT revoked_at FROM wallet_approvals WHERE id = $1", [walletApprovalId])
     ).rows;
@@ -4994,13 +5091,13 @@ describe("real PostgreSQL + Express E2E layer", () => {
     ).rows;
     expect(commAfter?.status).toBe("cancelled");
 
-    // Package capacity released by 3 seats (4 -> 1 remaining for the protected proof booking)
+    // Package capacity released by 3 seats (4 -> 1 remaining for the verified proof booking)
     const [pkgAfter] = (
       await dbModule.pool.query("SELECT current_bookings FROM packages WHERE id = $1", [holdPkgId])
     ).rows;
     expect(Number(pkgAfter.current_bookings)).toBe(1);
 
-    // Online, WA self-booked, AND staff-registered (both staff + pilgrim) received clear cancellation notices
+    // Online, WA self-booked, AND staff-registered (both linked staff + pilgrim) received clear cancellation notices
     const onlineCancel = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550001");
     expect(onlineCancel).toHaveLength(1);
     expect(String(onlineCancel[0][1]?.text || "")).toContain("Booking Cancelled");
@@ -5029,5 +5126,387 @@ describe("real PostgreSQL + Express E2E layer", () => {
       await dbModule.pool.query("SELECT title FROM notifications WHERE user_id = $1", [onlineUserId])
     ).rows;
     expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
+  });
+
+  it("supports Flight Schedule selection on WhatsApp & Telegram (pagination, sole auto-select, edit flight, stale guard, deep-link, and review approval)", async () => {
+    // 1. Seed 6 open flight schedules on packageIds[0] (Umrah Tier 1) so pagination + numbered pick + edit flight are exercised
+    await dbModule.pool.query(
+      `UPDATE packages SET departure_date = '2027-01-05', return_date = '2027-01-19', duration_days = 14 WHERE id = $1`,
+      [packageIds[0]],
+    );
+    const d1 = randomUUID();
+    const d2 = randomUUID();
+    const d3 = randomUUID();
+    const d4 = randomUUID();
+    const d5 = randomUUID();
+    const d6 = randomUUID();
+    const closedDateId = randomUUID();
+    const solePkgId = packageIds[1]; // Umrah Tier 2 (will get 1 sole open flight date)
+    const soleDateId = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, package_id, outbound, outbound_route, return_date, return_route, airline, status)
+       VALUES
+         ($1, $10, '2027-02-10', 'KANO-JEDDAH', '2027-02-24', 'MADINAH-KANO', 'Air Peace', 'open'),
+         ($2, $10, '2027-02-18', 'ABUJA-MADINAH', '2027-03-04', 'JEDDAH-ABUJA', 'Saudi Airlines', 'open'),
+         ($3, $10, '2027-03-01', 'LAGOS-JEDDAH', '2027-03-15', 'MADINAH-LAGOS', 'Ethiopian Airlines', 'open'),
+         ($4, $10, '2027-03-10', 'KANO-MADINAH', '2027-03-24', 'JEDDAH-KANO', 'EgyptAir', 'open'),
+         ($5, $10, '2027-03-20', 'ABUJA-JEDDAH', '2027-04-03', 'MADINAH-ABUJA', 'Qatar Airways', 'open'),
+         ($6, $10, '2027-04-05', 'LAGOS-MADINAH', '2027-04-19', 'JEDDAH-LAGOS', 'Turkish Airlines', 'open'),
+         ($7, $10, '2027-02-12', 'KANO-JEDDAH', '2027-02-26', 'MADINAH-KANO', 'Closed Airline', 'closed'),
+         ($8, $9,  '2027-06-10', 'ABUJA-JEDDAH', '2027-06-22', 'MADINAH-ABUJA', 'Max Air', 'open')`,
+      [d1, d2, d3, d4, d5, d6, closedDateId, soleDateId, solePkgId, packageIds[0]],
+    );
+
+    // Enable smart auto-approve so WhatsApp booking creates a real bookings row with package_date_id
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value, updated_at)
+       VALUES ($1, 'ai_registration_config', $2::jsonb, now())
+       ON CONFLICT (key) DO UPDATE
+       SET value = jsonb_set(COALESCE(site_settings.value::jsonb, '{}'::jsonb), '{autoApproveCleanRegistrations}', 'true'::jsonb),
+           updated_at = now()`,
+      [randomUUID(), JSON.stringify({ autoApproveCleanRegistrations: true })],
+    );
+
+    // A. WhatsApp user selects Package 1 -> sees Flight Schedule Picker (Page 1 of 2, excluding closed schedule),
+    //    pages to Page 2 with 'N', picks '1' (d6: Turkish Airlines), uploads passport, edits flight to d2,
+    //    hits stale-flight guard when d2 closes, re-picks d1 (Air Peace), and confirms!
+    const waUser = "2348077112233";
+    await waTurn(waUser, "Hi");
+    await waTurn(waUser, "Fatima Abdullahi");
+    await waTurn(waUser, "08077112233");
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1"); // Package 1 (Umrah Tier 1, 6 open schedules)
+
+    const flightPage1 = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(flightPage1).toContain("Choose a Flight Schedule");
+    expect(flightPage1).toContain("Page 1 of 2");
+    expect(flightPage1).toContain("10 Feb 2027 – 24 Feb 2027 (14 days) · Kano → Jeddah · Air Peace");
+    expect(flightPage1).toContain("Reply N for more dates");
+    expect(flightPage1).not.toContain("Closed Airline");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "N");
+    const flightPage2 = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(flightPage2).toContain("Page 2 of 2");
+    expect(flightPage2).toContain("5 Apr 2027 – 19 Apr 2027 (14 days) · Lagos → Madinah · Turkish Airlines");
+
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1."); // Pick Turkish Airlines (d6) on Page 2
+    const afterPick = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(afterPick).toContain("Flight schedule selected: 5 Apr 2027 – 19 Apr 2027");
+    expect(afterPick).toContain("Step 4 of 4");
+
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Fatima",
+        lastName: "Abdullahi",
+        documentNumber: "H11223344",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1993-04-12",
+        sex: "F",
+        dateOfIssue: "2024-03-01",
+        dateOfExpiry: "2032-03-01",
+      },
+    });
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "", "image");
+    const finalCheck1 = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(finalCheck1).toContain("Final Check");
+    expect(finalCheck1).toContain("Flight Schedule: 5 Apr 2027 – 19 Apr 2027 (14 days) · Lagos → Madinah · Turkish Airlines");
+    expect(finalCheck1).toContain("'edit flight'");
+
+    // Edit flight from Final Check -> choose option 2 (d2: Saudi Airlines)
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "edit flight");
+    expect(String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "")).toContain("Choose a Flight Schedule");
+    await waTurn(waUser, "2");
+    const finalCheck2 = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(finalCheck2).toContain("18 Feb 2027 – 4 Mar 2027 (14 days) · Abuja → Madinah · Saudi Airlines");
+
+    // Admin closes d2 BEFORE user confirms -> stale guard MUST block confirmation and re-open picker!
+    await dbModule.pool.query("UPDATE package_dates SET status = 'closed' WHERE id = $1", [d2]);
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1"); // Confirm -> blocked because d2 closed!
+    const staleReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(staleReply).toContain("no longer available");
+    expect(staleReply).toContain("Choose a Flight Schedule");
+
+    // Pick d1 (Air Peace) and confirm -> booking is created with package_date_id = d1 & departure_city = 'Kano'
+    await waTurn(waUser, "1");
+    mocks.twilioSend.mockClear();
+    await waTurn(waUser, "1"); // Confirm & submit
+    const bookedReply = mocks.twilioSend.mock.calls.map(([, r]) => String(r?.text || "")).join("\n");
+    expect(bookedReply).toContain("Registration Confirmed & Booking Created!");
+    expect(bookedReply).toContain("Travel Dates: 10 Feb 2027 – 24 Feb 2027 (14 days)");
+
+    const [createdWaBk] = (
+      await dbModule.pool.query(
+        "SELECT id, package_date_id, departure_city FROM bookings WHERE passport_number = 'H11223344'",
+      )
+    ).rows;
+    expect(createdWaBk).toMatchObject({ package_date_id: d1, departure_city: "Kano" });
+
+    // B. Sole open flight schedule on Umrah Tier 2 auto-selects with zero extra step!
+    const waSole = "2348077112244";
+    await waTurn(waSole, "Hi");
+    await waTurn(waSole, "Yusuf Garba");
+    await waTurn(waSole, "08077112244");
+    mocks.twilioSend.mockClear();
+    await waTurn(waSole, "Umrah Tier 2");
+    const soleReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(soleReply).toContain("Flight schedule selected: 10 Jun 2027 – 22 Jun 2027 (12 days) · Abuja → Jeddah · Max Air");
+    expect(soleReply).toContain("Step 4 of 4");
+
+    // C. Telegram inline button selection (fd_pick:<id>) + manual review approval preserves packageDateId!
+    await dbModule.pool.query(
+      `UPDATE site_settings
+       SET value = jsonb_set(COALESCE(value::jsonb, '{}'::jsonb), '{autoApproveCleanRegistrations}', 'false'::jsonb)
+       WHERE key = 'ai_registration_config'`,
+    );
+    const tgUser = "tg-flight-user-01";
+    await tgTurn(tgUser, `/start pkg_${packageIds[0]}`);
+    await tgTurn(tgUser, "Aisha Danladi");
+    mocks.telegramSend.mockClear();
+    await tgTurn(tgUser, "08077112255"); // Deep-link pre-selected package -> immediately opens Flight Schedule Picker!
+    const tgPickerMsg = mocks.telegramSend.mock.calls.at(-1)?.[1];
+    expect(String(tgPickerMsg?.text || "")).toContain("Choose a Flight Schedule");
+    expect((tgPickerMsg?.buttons ?? []).some((b: any) => b.id === `fd_pick:${d3}`)).toBe(true);
+
+    await tgTurn(tgUser, `fd_pick:${d3}`, "button");
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Aisha",
+        lastName: "Danladi",
+        documentNumber: "H55667788",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1990-08-20",
+        sex: "F",
+        dateOfIssue: "2024-03-01",
+        dateOfExpiry: "2032-03-01",
+      },
+    });
+    await tgTurn(tgUser, "", "image", regressionJpg(99));
+    await tgTurn(tgUser, "confirm");
+
+    const [tgSub] = (
+      await dbModule.pool.query(
+        "SELECT id, snapshot FROM ai_registration_submissions WHERE snapshot->>'fullName' = 'Aisha Danladi'",
+      )
+    ).rows;
+    expect(tgSub?.snapshot?.packageDateId).toBe(d3);
+    expect(tgSub?.snapshot?.departureCity).toBe("Lagos");
+
+    // Admin approves submission without overriding packageDateId -> booking inherits d3 automatically!
+    const approveRes = await api(`/admin/ai-registrations/${tgSub.id}/approve`, "POST", {}, "clerk-admin");
+    expect(approveRes.status, approveRes.ok ? undefined : await approveRes.text()).toBe(200);
+    const approveJson = await approveRes.json();
+    const [tgBk] = (
+      await dbModule.pool.query("SELECT package_date_id, departure_city FROM bookings WHERE id = $1", [
+        approveJson.booking.id,
+      ])
+    ).rows;
+    expect(tgBk).toMatchObject({ package_date_id: d3, departure_city: "Lagos" });
+  });
+
+  it("guards Flight Schedule edge cases: pinned menu picks, edit package / menu exit, deferred staff assignment, admin package swap, and long Telegram callback IDs", async () => {
+    const pkgA = packageIds[0];
+    const pkgB = packageIds[1];
+    // Reset clean schedules on pkgA (3 open schedules including a >64-byte Telegram callback ID)
+    await dbModule.pool.query("DELETE FROM package_dates WHERE package_id = $1", [pkgA]);
+    const pinD1 = randomUUID();
+    const pinD2 = randomUUID();
+    const longDateId = `pkg-flight-schedule-${"x".repeat(44)}`; // 64 chars -> fd_pick:<id> would exceed Telegram 64-byte limit!
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, package_id, outbound, outbound_route, return_date, return_route, airline, status)
+       VALUES
+         ($1, $4, '2027-07-01', 'KANO-JEDDAH', '2027-07-15', 'MADINAH-KANO', 'Pinned Air One', 'open'),
+         ($2, $4, '2027-07-10', 'ABUJA-MADINAH', '2027-07-24', 'JEDDAH-ABUJA', 'Pinned Air Two', 'open'),
+         ($3, $4, '2027-07-20', 'LAGOS-JEDDAH', '2027-08-03', 'MADINAH-LAGOS', 'LongId Express', 'open')`,
+      [pinD1, pinD2, longDateId, pkgA],
+    );
+
+    // 1. Pinned numbered picks: user views Page 1 (1=pinD1, 2=pinD2, 3=longDateId); admin closes pinD1 BEFORE user replies "1"
+    //    -> MUST NOT silently pick pinD2; MUST warn & refresh picker!
+    const waPinUser = "2348088112233";
+    await waTurn(waPinUser, "Hi");
+    await waTurn(waPinUser, "Ibrahim Musa");
+    await waTurn(waPinUser, "08088112233");
+    mocks.twilioSend.mockClear();
+    await waTurn(waPinUser, "1");
+    const pageShown = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(pageShown).toContain("1. 1 Jul 2027");
+    expect(pageShown).toContain("Pinned Air One");
+
+    await dbModule.pool.query("UPDATE package_dates SET status = 'closed' WHERE id = $1", [pinD1]);
+    mocks.twilioSend.mockClear();
+    await waTurn(waPinUser, "1");
+    const closedPickReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(closedPickReply).toContain("no longer available");
+    expect(closedPickReply).toContain("Choose a Flight Schedule");
+    expect(closedPickReply).toContain("Pinned Air Two");
+    expect(closedPickReply).not.toContain("Flight schedule selected:");
+
+    // 2. 'edit package' while inside awaitingFlightDate returns to Step 3 package list; '/menu' clears awaitingFlightDate
+    mocks.twilioSend.mockClear();
+    await waTurn(waPinUser, "edit package");
+    const backToPkg = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(backToPkg).toContain("Step 3 of 4");
+    expect(backToPkg).toContain("Umrah Tier 1");
+
+    await waTurn(waPinUser, "1"); // Re-enter awaitingFlightDate
+    mocks.twilioSend.mockClear();
+    await waTurn(waPinUser, "/menu");
+    const menuReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(menuReply).not.toContain("Please pick a flight schedule");
+    const [pinSess] = (
+      await dbModule.pool.query(
+        "SELECT collected_data FROM ai_registration_sessions WHERE channel = 'whatsapp' AND channel_user_id = $1 ORDER BY updated_at DESC LIMIT 1",
+        [waPinUser],
+      )
+    ).rows;
+    expect(pinSess?.collected_data?.awaitingFlightDate).toBeFalsy();
+
+    // 3. Choosing '0' ("Let staff assign flight date") MUST route to manual pending_review even when autoApproveCleanRegistrations = true!
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value, updated_at)
+       VALUES ($1, 'ai_registration_config', $2::jsonb, now())
+       ON CONFLICT (key) DO UPDATE
+       SET value = jsonb_set(COALESCE(site_settings.value::jsonb, '{}'::jsonb), '{autoApproveCleanRegistrations}', 'true'::jsonb),
+           updated_at = now()`,
+      [randomUUID(), JSON.stringify({ autoApproveCleanRegistrations: true })],
+    );
+    const waDeferUser = "2348088112244";
+    await waTurn(waDeferUser, "Hi");
+    await waTurn(waDeferUser, "Zainab Bello");
+    await waTurn(waDeferUser, "08088112244");
+    await waTurn(waDeferUser, "1");
+    mocks.twilioSend.mockClear();
+    await waTurn(waDeferUser, "0"); // Defer flight schedule to staff
+    const deferAck = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(deferAck).toContain("Step 4 of 4");
+
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Zainab",
+        lastName: "Bello",
+        documentNumber: "H77889900",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1994-05-15",
+        sex: "F",
+        dateOfIssue: "2024-03-01",
+        dateOfExpiry: "2032-03-01",
+      },
+    });
+    await waTurn(waDeferUser, "", "image", regressionJpg(101));
+    await waTurn(waDeferUser, "1"); // Confirm
+
+    const [deferSub] = (
+      await dbModule.pool.query(
+        "SELECT id, status, booking_id, snapshot FROM ai_registration_submissions WHERE snapshot->>'fullName' = 'Zainab Bello'",
+      )
+    ).rows;
+    expect(deferSub?.status).toBe("pending_review");
+    expect(deferSub?.booking_id).toBeNull();
+    expect(deferSub?.snapshot?.packageDateId).toBeUndefined();
+    expect(String(deferSub?.snapshot?.autoApproveFallbackReason || "")).toContain("staff assignment");
+
+    // 4. Long package_dates.id (>56 chars) on Telegram + /start pkg_<id> when phone is already collected
+    //    AND GET /admin/ai-registrations/:id enriched packageDate + Admin switching packageId on approve!
+    await dbModule.pool.query(
+      `UPDATE site_settings
+       SET value = jsonb_set(COALESCE(site_settings.value::jsonb, '{}'::jsonb), '{autoApproveCleanRegistrations}', 'false'::jsonb)
+       WHERE key = 'ai_registration_config'`,
+    );
+    const tgLongUser = "tg-flight-long-01";
+    await tgTurn(tgLongUser, "/start");
+    await tgTurn(tgLongUser, "Sadiq Umar");
+    await tgTurn(tgLongUser, "08088112255"); // Phone is already collected
+    mocks.telegramSend.mockClear();
+    await tgTurn(tgLongUser, `/start pkg_${pkgA}`); // Deep-link with phone already collected -> opens flight picker!
+    const tgLongPicker = mocks.telegramSend.mock.calls.at(-1)?.[1];
+    expect(String(tgLongPicker?.text || "")).toContain("Choose a Flight Schedule");
+    expect(String(tgLongPicker?.text || "")).toContain("LongId Express");
+    const longBtn = (tgLongPicker?.buttons ?? []).find((b: any) => String(b.label || "").includes("20 Jul"));
+    expect(longBtn).toBeDefined();
+    expect(String(longBtn.id)).toMatch(/^fd_long:[0-9a-f]{32}$/);
+    expect(Buffer.byteLength(String(longBtn.id), "utf8")).toBeLessThanOrEqual(64);
+
+    mocks.telegramSend.mockClear();
+    await tgTurn(tgLongUser, String(longBtn.id), "button");
+    expect(String(mocks.telegramSend.mock.calls.at(-1)?.[1]?.text || "")).toContain("LongId Express");
+
+    mocks.extract.mockResolvedValueOnce({
+      ok: true,
+      provider: "gemini",
+      fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true,
+        rejectionReason: "",
+        firstName: "Sadiq",
+        lastName: "Umar",
+        documentNumber: "H88990011",
+        nationality: "NIGERIAN",
+        dateOfBirth: "1989-11-02",
+        sex: "M",
+        dateOfIssue: "2024-03-01",
+        dateOfExpiry: "2032-03-01",
+      },
+    });
+    await tgTurn(tgLongUser, "", "image", regressionJpg(102));
+    await tgTurn(tgLongUser, "confirm");
+
+    const [longSub] = (
+      await dbModule.pool.query(
+        "SELECT id, snapshot FROM ai_registration_submissions WHERE snapshot->>'fullName' = 'Sadiq Umar'",
+      )
+    ).rows;
+    expect(longSub?.snapshot?.packageDateId).toBe(longDateId);
+
+    // GET /admin/ai-registrations/:id returns enriched packageDate metadata
+    const detailBefore = await api(`/admin/ai-registrations/${longSub.id}`, "GET", undefined, "clerk-admin");
+    expect(detailBefore.status).toBe(200);
+    const detailBeforeJson = await detailBefore.json();
+    expect(detailBeforeJson.packageDate).toMatchObject({
+      id: longDateId,
+      airline: "LongId Express",
+      outboundRoute: "LAGOS-JEDDAH",
+    });
+
+    // Admin switches packageId from pkgA -> pkgB WITHOUT explicitly passing packageDateId -> must succeed (200) and drop stale longDateId!
+    const swapApprove = await api(
+      `/admin/ai-registrations/${longSub.id}/approve`,
+      "POST",
+      { packageId: pkgB },
+      "clerk-admin",
+    );
+    expect(swapApprove.status, swapApprove.ok ? undefined : await swapApprove.text()).toBe(200);
+    const swapJson = await swapApprove.json();
+    const [swappedBk] = (
+      await dbModule.pool.query("SELECT package_id, package_date_id FROM bookings WHERE id = $1", [
+        swapJson.booking.id,
+      ])
+    ).rows;
+    expect(swappedBk).toMatchObject({ package_id: pkgB, package_date_id: null });
+
+    // GET detail AFTER approval reflects booking's packageDate (null), not stale snapshot longDateId!
+    const detailAfter = await api(`/admin/ai-registrations/${longSub.id}`, "GET", undefined, "clerk-admin");
+    expect(detailAfter.status).toBe(200);
+    const detailAfterJson = await detailAfter.json();
+    expect(detailAfterJson.packageDate).toBeNull();
   });
 });

@@ -60,7 +60,6 @@
   scroll-margin-block: calc(6rem + var(--raudah-safe-top)) calc(12rem + var(--raudah-safe-bottom));
 }
 .pilgrim-wizard > .grid > aside > div.fixed { bottom: calc(4rem + var(--raudah-safe-bottom) + 1px); }
-.pilgrim-wizard > .grid > aside { padding-bottom: 4rem; }
 .pilgrim-wizard > .grid > aside > .raudah-card { padding: 1.25rem; }
 .pilgrim-portal .raudah-safe-tabs { background: rgb(255 255 255 / .96); backdrop-filter: blur(16px); }
 .pilgrim-portal .raudah-safe-tabs a[aria-current="page"] { background-color: #eef0ff; }

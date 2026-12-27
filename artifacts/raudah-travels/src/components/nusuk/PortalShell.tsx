@@ -168,7 +168,7 @@ export function PortalShell({
               key={href}
               href={href}
               aria-current={active ? "page" : undefined}
-              className="flex min-h-16 flex-1 flex-col items-center justify-center gap-0.5 px-1 aria-[current=page]:text-[#2D3199]"
+              className="flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 aria-[current=page]:text-[#2D3199]"
             >
               <span
                 className={
@@ -192,7 +192,7 @@ export function PortalShell({
           aria-expanded={more}
           aria-haspopup="dialog"
           onClick={() => setMore(true)}
-          className="flex min-h-16 flex-1 flex-col items-center justify-center gap-0.5 px-1"
+          className="flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1"
         >
           <span className="grid size-9 place-items-center">
             <LayoutGrid size={20} aria-hidden />

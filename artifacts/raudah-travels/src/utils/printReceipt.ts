@@ -55,8 +55,8 @@ export function printReceipt(data: ReceiptData) {
   const statusInfo = STATUS_LABELS[data.status] || STATUS_LABELS.pending;
   const methodLabel = METHOD_LABELS[data.method] || data.method.replace(/_/g, " ");
   const formatTravelDate = (raw?: string | null) => {
-    if (!raw) return null;
-    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+    if (!raw || typeof raw !== "string") return null;
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
     const d = dateOnly
       ? new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])))
       : new Date(raw);
@@ -92,7 +92,11 @@ export function printReceipt(data: ReceiptData) {
   const compactIncludes = (() => {
     if (!data.packageIncludes) return null;
     if (typeof data.packageIncludes === "string") return data.packageIncludes.trim() || null;
-    const cleaned = data.packageIncludes.map((s) => s.trim()).filter(Boolean);
+    if (!Array.isArray(data.packageIncludes)) return null;
+    const cleaned = data.packageIncludes
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (cleaned.length === 0) return null;
     const top = cleaned.slice(0, 4);
     const extra = cleaned.length - top.length;

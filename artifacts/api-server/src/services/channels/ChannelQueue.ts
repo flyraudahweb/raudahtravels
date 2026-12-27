@@ -90,6 +90,8 @@ export async function processNextJob(): Promise<boolean> {
       // Inbound keeps strict HoL behind failed jobs until staff skip/retry;
       // outbound only blocks behind pending jobs so a dead-lettered 24h-window
       // outbound job never permanently blocks future links, approvals, or receipts.
+      // Always prioritize live inbound chats and transactional outbound messages
+      // ahead of bulk `broadcast:*` jobs so bulk sends never starve active pilgrims.
       [job] = rowsOf<Job>(await db.execute(sql`SELECT j.* FROM ai_registration_jobs j
         WHERE j.status = 'pending' AND j.available_at <= now()
         AND NOT EXISTS (
@@ -103,7 +105,7 @@ export async function processNextJob(): Promise<boolean> {
               OR (j.direction = 'outbound' AND earlier.status = 'pending')
             )
         )
-        ORDER BY j.sequence FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
+        ORDER BY (COALESCE(j.dedupe_key, '') LIKE 'broadcast:%') ASC, j.sequence ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
       if (!job) return false;
       const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
       if (job.direction === "inbound") {
@@ -184,11 +186,20 @@ export async function processNextJob(): Promise<boolean> {
       void answerTelegramCallbackQuery(telegramCallbackQueryId);
     }
     if (!job) throw new Error("Channel queue unavailable");
-    const failed = job.attempts + 1 >= 6;
+    const isBroadcast = typeof job.dedupe_key === "string" && job.dedupe_key.startsWith("broadcast:");
     const safeError = err instanceof Error ? sanitizeQueueError(err.message) : "Channel processing failed";
+    // Bulk broadcast permanent provider rejections (WhatsApp 24h window 63016/131047,
+    // invalid number 131026/21211, Telegram 403 blocked / chat not found) should fail
+    // immediately on attempt 1 so they never HoL-block transactional receipts or payment links.
+    const isPermanentBroadcastFailure =
+      isBroadcast &&
+      /\b(?:63016|131047|131026|131030|21211|21614|403)\b|chat not found|bot was blocked|user is deactivated/i.test(
+        safeError,
+      );
+    const failed = isPermanentBroadcastFailure || job.attempts + 1 >= 6;
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
-    if (failed) {
+    if (failed && !isBroadcast) {
       try {
         // A delayed failure belongs to the original conversation, even after a restart.
         const target = job.session_id ?? sql`(

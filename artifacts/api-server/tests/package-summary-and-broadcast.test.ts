@@ -26,7 +26,7 @@ import {
   formatShortTravelDate,
   formatTravelWindow,
 } from "../src/services/payments/packageSummary";
-import { renderReceipt } from "../src/services/payments/receiptPdf";
+import { renderReceipt, sanitizePdfText } from "../src/services/payments/receiptPdf";
 import { buildReceiptEmail } from "../src/utils/email";
 import {
   renderBroadcastMessage,
@@ -42,6 +42,9 @@ describe("Package summary & compact receipts", () => {
     );
 
     expect(formatRoomTypeLabel("Quad", "umrah")).toBe("4-Person Room (Standard)");
+    expect(formatRoomTypeLabel("quadruple", "umrah")).toBe("4-Person Room (Standard)");
+    expect(formatCompactInclusions("Return Flight" as any)).toBe("Return Flight");
+    expect(formatCompactInclusions({ bad: true } as any)).toBeNull();
     expect(
       formatRoomTypeLabel("Double", "umrah", [
         { id: "two_person_room", name: "2-Person Room Upgrade", price: 350000 },
@@ -130,6 +133,30 @@ describe("Package summary & compact receipts", () => {
     expect(pageMatches.length).toBe(1);
   });
 
+  it("sanitizes non-WinAnsi characters (₦, Nigerian diacritics, stars, emoji) in A5 PDF receipts without mojibake", async () => {
+    expect(sanitizePdfText("5★ Makkah Hotel 🕋 — ₦350,000 (Ọláwálé ƙano ✓)")).toBe(
+      "5-Star Makkah Hotel — NGN 350,000 (Olawale kano [OK])",
+    );
+    const pdf = await renderReceipt({
+      name: "Aṣaoluwa Ọláwálé ƙano",
+      booking: "RDH-UNI-001",
+      packageName: "5★ VIP Ramadan Umrah 🕋",
+      amount: "2500000",
+      reference: "PSK-UNI-001",
+      date: new Date("2027-02-19T16:45:00Z"),
+      travelWindow: "10 Mar 2027 – 24 Mar 2027 (14 days)",
+      roomType: "2-Person Room (Upgraded)",
+      packageIncludes: "5★ Hotel • Speed Train (₦200,000) • Visa ✓",
+    });
+    const text = pdf.toString("latin1");
+    expect(text.startsWith("%PDF-")).toBe(true);
+    const pageMatches = text.match(/\/Type\s*\/Page\b/g) ?? [];
+    expect(pageMatches.length).toBe(1);
+    expect(text).toContain("Asaoluwa Olawale kano");
+    expect(text).toContain("5-Star VIP Ramadan Umrah");
+    expect(text).toContain("NGN 200,000");
+  });
+
   it("includes travel dates, room type, and package includes in HTML receipt emails", () => {
     const html = buildReceiptEmail({
       pilgrimName: "Amina Musa",
@@ -150,6 +177,23 @@ describe("Package summary & compact receipts", () => {
     expect(html).toContain("4-Person Room (Standard)");
     expect(html).toContain("Package Includes");
     expect(html).toContain("Return Flight • Umrah Visa • Hotel");
+
+    const walletHtml = buildReceiptEmail({
+      pilgrimName: "Amina Musa",
+      email: "amina@example.com",
+      amount: 500000,
+      method: "wallet",
+    });
+    expect(walletHtml).toContain("Agent Wallet");
+
+    const escapedHtml = buildReceiptEmail({
+      pilgrimName: "Amina Musa",
+      email: "amina@example.com",
+      amount: 500000,
+      method: "<script>alert(1)</script>",
+    });
+    expect(escapedHtml).not.toContain("<script>");
+    expect(escapedHtml).toContain("&lt;script&gt;");
   });
 });
 
@@ -157,6 +201,8 @@ describe("Bulk broadcast recipient normalization & placeholders", () => {
   it("normalizes Nigerian and international phone numbers to E.164 WhatsApp digits", () => {
     expect(toWhatsAppRecipientDigits("08031234567")).toBe("2348031234567");
     expect(toWhatsAppRecipientDigits("+234 803 123 4567")).toBe("2348031234567");
+    expect(toWhatsAppRecipientDigits("+234 0803 123 4567")).toBe("2348031234567");
+    expect(toWhatsAppRecipientDigits("002348031234567")).toBe("2348031234567");
     expect(toWhatsAppRecipientDigits("whatsapp:+2348031234567")).toBe("2348031234567");
     expect(toWhatsAppRecipientDigits("8031234567")).toBe("2348031234567");
     expect(toWhatsAppRecipientDigits("+447700900123")).toBe("447700900123");

@@ -266,8 +266,26 @@ export function buildReceiptEmail(data: ReceiptData): string {
   const safe = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const fmt = new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const amountStr = fmt.format(data.amount);
-  const dateStr = (data.date ?? new Date()).toLocaleDateString("en-NG", { day: "2-digit", month: "long", year: "numeric" });
-  const methodLabel = data.method === "paystack" ? "Online (Paystack)" : data.method === "bank_transfer" ? "Bank Transfer" : data.method;
+  const dateStr = (data.date ?? new Date()).toLocaleDateString("en-NG", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    timeZone: "Africa/Lagos",
+  });
+  const methodLabels: Record<string, string> = {
+    paystack: "Online (Paystack)",
+    online: "Online (Paystack)",
+    bank_transfer: "Bank Transfer",
+    wallet: "Agent Wallet",
+    approved_wallet: "Agent Wallet",
+    cash: "Cash Payment",
+    ussd: "USSD Transfer",
+    card: "Card Payment",
+    payment: "Payment",
+  };
+  const methodLabel =
+    methodLabels[data.method?.toLowerCase?.() ?? ""] ||
+    (data.method ? data.method.replace(/_/g, " ") : "Payment");
 
   const rows = [
     ["Pilgrim Name", safe(data.pilgrimName)],
@@ -277,7 +295,7 @@ export function buildReceiptEmail(data: ReceiptData): string {
     data.roomType ? ["Room Type", safe(data.roomType)] : null,
     data.packageIncludes ? ["Package Includes", safe(data.packageIncludes)] : null,
     ["Amount Paid", `<span style="color:#2D3199;font-weight:800;">${amountStr}</span>`],
-    ["Payment Method", methodLabel],
+    ["Payment Method", safe(methodLabel)],
     data.reference ? ["Transaction Reference", safe(data.reference)] : null,
     ["Payment Date", dateStr],
     ["Status", `<span style="background:#DCFCE7;color:#16A34A;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;">VERIFIED</span>`],
@@ -315,11 +333,19 @@ export function buildReceiptEmail(data: ReceiptData): string {
 }
 
 export async function sendPaymentReceipt(data: ReceiptData): Promise<boolean> {
+  const details = [
+    data.bookingRef ? `Booking Ref: ${data.bookingRef}` : null,
+    data.packageName ? `Package: ${data.packageName}` : null,
+    data.travelWindow ? `Travel Dates: ${data.travelWindow}` : null,
+    data.roomType ? `Room Type: ${data.roomType}` : null,
+    data.packageIncludes ? `Package Includes: ${data.packageIncludes}` : null,
+    data.reference ? `Reference: ${data.reference}` : null,
+  ].filter(Boolean);
   return sendEmail({
     to: data.email,
     subject: `Payment Confirmed — ${data.bookingRef ?? "Your Booking"} | Raudah Travels & Tours`,
     html: buildReceiptEmail(data),
-    text: `As-salamu alaykum ${data.pilgrimName}, your payment of ₦${data.amount.toLocaleString()} has been confirmed. Booking ref: ${data.bookingRef ?? "N/A"}. Thank you for choosing Raudah Travels & Tours.`,
+    text: `As-salamu alaykum ${data.pilgrimName}, your payment of ₦${data.amount.toLocaleString()} has been confirmed.${details.length ? `\n${details.join("\n")}` : ""}\nThank you for choosing Raudah Travels & Tours.`,
   });
 }
 

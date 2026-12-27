@@ -16,6 +16,8 @@ export const reviewFieldsSchema = z.object({
   passportIssueDate: optionalDate, passportExpiry: optionalDate, dateOfBirth: optionalDate,
   nationality: text.optional(), gender: z.enum(["M", "F", "male", "female", ""]).optional(),
   packageId: z.string().trim().max(100).optional(),
+  packageDateId: z.string().trim().max(100).optional(),
+  departureCity: text.optional(),
   agentId: z.string().trim().max(100).optional(),
   country: text.optional(), city: text.optional(), address: z.string().trim().max(1000).optional(),
   specialRequests: z.string().trim().max(2000).optional(),

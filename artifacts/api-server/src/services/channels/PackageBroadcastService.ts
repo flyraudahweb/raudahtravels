@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import {
   aiChannelLinksTable,
@@ -16,8 +16,7 @@ import {
   normalizeWhatsAppDigits,
   resolveWhatsAppProvider,
 } from "../registration/config";
-import { maskPhone, normalizePhone } from "../registration/normalizers";
-import { enqueueOutboundJob } from "../payments/channelNotifications";
+import { maskPhone } from "../registration/normalizers";
 import {
   buildSummaryFromRecords,
   formatShortTravelDate,
@@ -25,6 +24,16 @@ import {
 import type { AiChannel } from "./ChannelAdapter";
 
 export const MAX_BROADCAST_RECIPIENTS = 500;
+
+export class BroadcastError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number = 400,
+  ) {
+    super(message);
+    this.name = "BroadcastError";
+  }
+}
 
 export type BroadcastCategoryFilter = "all" | "budget" | "standard" | "premium";
 export type BroadcastStatusFilter = "active" | "confirmed" | "pending";
@@ -66,6 +75,7 @@ export interface BroadcastPreviewResult {
   channelsAvailable: {
     whatsapp: boolean;
     telegram: boolean;
+    workerEnabled: boolean;
   };
   sampleRecipients: Array<{
     channel: AiChannel;
@@ -100,13 +110,28 @@ function rowsOf<T>(result: unknown): T[] {
   return (result as { rows?: T[] })?.rows ?? (Array.isArray(result) ? (result as T[]) : []);
 }
 
+async function hasJobsTable(): Promise<boolean> {
+  const res = await db.execute(
+    sql`SELECT to_regclass('public.ai_registration_jobs') IS NOT NULL AS ok`,
+  );
+  return Boolean(rowsOf<{ ok: boolean }>(res)[0]?.ok);
+}
+
 /**
  * Normalizes a Nigerian or international phone string to E.164 digits (without leading `+`)
  * suitable for both Meta Cloud API and Twilio WhatsApp (`whatsapp:+<digits>`).
  */
 export function toWhatsAppRecipientDigits(raw: string | null | undefined): string | null {
-  const digits = normalizeWhatsAppDigits(raw ?? "");
+  let digits = normalizeWhatsAppDigits(raw ?? "");
   if (!digits) return null;
+  // Strip international dialing prefix "00" e.g. 002348031234567 -> 2348031234567
+  if (digits.startsWith("00") && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  // Fix common Nigerian mistake "+234 0803 123 4567" -> 2348031234567
+  if (/^2340[789]\d{9}$/.test(digits)) {
+    return `234${digits.slice(4)}`;
+  }
   // Local Nigerian 11-digit number e.g. 08031234567 -> 2348031234567
   if (digits.length === 11 && digits.startsWith("0")) {
     return `234${digits.slice(1)}`;
@@ -147,7 +172,7 @@ export function renderBroadcastMessage(
     departure: dep,
     return: ret,
     days,
-    room: recipient.roomType || "Standard Room",
+    room: recipient.roomType || "Not included",
   };
   return template.replace(/\{(name|package|reference|departure|return|days|room)\}/gi, (_, key: string) => {
     return replacements[key.toLowerCase()] ?? "";
@@ -213,12 +238,13 @@ export async function resolvePackageBroadcastRecipients(
   totalBookingsMatched: number;
   unreachableCount: number;
   capped: boolean;
-  channelsAvailable: { whatsapp: boolean; telegram: boolean };
+  channelsAvailable: { whatsapp: boolean; telegram: boolean; workerEnabled: boolean };
 }> {
   const config = await getRegistrationConfig().catch(() => null);
   const channelsAvailable = {
     whatsapp: Boolean(config && resolveWhatsAppProvider(config) !== null),
     telegram: Boolean(config && config.telegramBotToken),
+    workerEnabled: Boolean(config?.enabled),
   };
 
   const statusList: Array<"pending" | "confirmed"> =
@@ -345,15 +371,27 @@ export async function resolvePackageBroadcastRecipients(
     }
   }
 
-  // Lookup existing WhatsApp sessions by normalized digits so broadcasts attach to live threads
+  // Lookup existing WhatsApp & Telegram sessions by exact channel_user_id so broadcasts
+  // attach to live threads without ever colliding across country codes.
   const allWaDigits = new Set<string>();
+  const allLinkedTgIds = new Set<string>();
   for (const r of rows) {
     const d1 = toWhatsAppRecipientDigits(r.phone);
     const d2 = toWhatsAppRecipientDigits(r.profilePhone);
     if (d1) allWaDigits.add(d1);
     if (d2) allWaDigits.add(d2);
+    if (r.userId) {
+      for (const l of linksByProfile.get(r.userId) ?? []) {
+        if (l.channel === "whatsapp") {
+          const ld = toWhatsAppRecipientDigits(l.channelUserId) ?? normalizeWhatsAppDigits(l.channelUserId);
+          if (ld) allWaDigits.add(ld);
+        } else if (l.channel === "telegram" && l.channelUserId) {
+          allLinkedTgIds.add(l.channelUserId);
+        }
+      }
+    }
   }
-  const latestWaSessionByNorm = new Map<string, { id: string; channelUserId: string }>();
+  const latestWaSessionByDigits = new Map<string, { id: string; channelUserId: string }>();
   if (allWaDigits.size > 0) {
     const waSessions = await db
       .select({
@@ -369,9 +407,30 @@ export async function resolvePackageBroadcastRecipients(
       )
       .orderBy(desc(aiRegistrationSessionsTable.createdAt));
     for (const s of waSessions) {
-      const norm = normalizePhone(s.channelUserId);
-      if (norm && !latestWaSessionByNorm.has(norm)) {
-        latestWaSessionByNorm.set(norm, { id: s.id, channelUserId: s.channelUserId });
+      const exactDigits = normalizeWhatsAppDigits(s.channelUserId);
+      if (exactDigits && !latestWaSessionByDigits.has(exactDigits)) {
+        latestWaSessionByDigits.set(exactDigits, { id: s.id, channelUserId: s.channelUserId });
+      }
+    }
+  }
+  const latestTgSessionById = new Map<string, string>();
+  if (allLinkedTgIds.size > 0) {
+    const tgSessions = await db
+      .select({
+        id: aiRegistrationSessionsTable.id,
+        channelUserId: aiRegistrationSessionsTable.channelUserId,
+      })
+      .from(aiRegistrationSessionsTable)
+      .where(
+        and(
+          eq(aiRegistrationSessionsTable.channel, "telegram"),
+          inArray(aiRegistrationSessionsTable.channelUserId, [...allLinkedTgIds]),
+        ),
+      )
+      .orderBy(desc(aiRegistrationSessionsTable.createdAt));
+    for (const s of tgSessions) {
+      if (s.channelUserId && !latestTgSessionById.has(s.channelUserId)) {
+        latestTgSessionById.set(s.channelUserId, s.id);
       }
     }
   }
@@ -419,7 +478,15 @@ export async function resolvePackageBroadcastRecipients(
       const profileLinks = linksByProfile.get(row.userId) ?? [];
       for (const l of profileLinks) {
         if (!targets.some((t) => t.channel === l.channel && t.channelUserId === l.channelUserId)) {
-          targets.push({ channel: l.channel, channelUserId: l.channelUserId, sessionId: null });
+          const attachedSessionId =
+            l.channel === "whatsapp"
+              ? (latestWaSessionByDigits.get(normalizeWhatsAppDigits(l.channelUserId))?.id ?? null)
+              : (latestTgSessionById.get(l.channelUserId) ?? null);
+          targets.push({
+            channel: l.channel,
+            channelUserId: l.channelUserId,
+            sessionId: attachedSessionId,
+          });
         }
       }
     }
@@ -436,7 +503,7 @@ export async function resolvePackageBroadcastRecipients(
         toWhatsAppRecipientDigits(row.phone) ??
         (isPilgrimOwnedProfile ? toWhatsAppRecipientDigits(row.profilePhone) : null);
       if (waDigits) {
-        const matchedSession = latestWaSessionByNorm.get(normalizePhone(waDigits));
+        const matchedSession = latestWaSessionByDigits.get(waDigits);
         targets.push({
           channel: "whatsapp",
           channelUserId: matchedSession?.channelUserId ?? waDigits,
@@ -480,9 +547,18 @@ export async function resolvePackageBroadcastRecipients(
     }
   }
 
+  // Prioritize deliverable (configured-channel) recipients before applying the 500 cap
+  // so unconfigured channels never crowd out reachable Telegram/WhatsApp pilgrims.
   const allRecipients = [...deduped.values()];
-  const capped = allRecipients.length > MAX_BROADCAST_RECIPIENTS;
-  const recipients = capped ? allRecipients.slice(0, MAX_BROADCAST_RECIPIENTS) : allRecipients;
+  const configuredRecipients = allRecipients.filter((r) =>
+    r.channel === "whatsapp" ? channelsAvailable.whatsapp : channelsAvailable.telegram,
+  );
+  const unconfiguredRecipients = allRecipients.filter((r) =>
+    r.channel === "whatsapp" ? !channelsAvailable.whatsapp : !channelsAvailable.telegram,
+  );
+  const orderedRecipients = [...configuredRecipients, ...unconfiguredRecipients];
+  const capped = orderedRecipients.length > MAX_BROADCAST_RECIPIENTS;
+  const recipients = capped ? orderedRecipients.slice(0, MAX_BROADCAST_RECIPIENTS) : orderedRecipients;
 
   return {
     recipients,
@@ -541,6 +617,7 @@ export async function sendPackageBroadcast(params: {
   message: string;
   staffId: string;
   staffName: string;
+  idempotencyKey?: string;
 }): Promise<{
   broadcastId: string;
   queuedCount: number;
@@ -551,7 +628,7 @@ export async function sendPackageBroadcast(params: {
 }> {
   const trimmed = params.message.trim();
   if (trimmed.length < 5 || trimmed.length > 1500) {
-    throw new Error("Broadcast message must be between 5 and 1500 characters.");
+    throw new BroadcastError("Broadcast message must be between 5 and 1500 characters.", 400);
   }
 
   const {
@@ -561,23 +638,35 @@ export async function sendPackageBroadcast(params: {
     channelsAvailable,
   } = await resolvePackageBroadcastRecipients(params.filter);
 
+  if (!channelsAvailable.workerEnabled) {
+    throw new BroadcastError(
+      "WhatsApp & Telegram channel automation is currently paused in Admin Settings. Enable it before sending broadcasts.",
+      503,
+    );
+  }
+
   const deliverable = recipients.filter((r) =>
     r.channel === "whatsapp" ? channelsAvailable.whatsapp : channelsAvailable.telegram,
   );
   const skippedUnconfigured = recipients.length - deliverable.length;
 
   if (deliverable.length === 0) {
-    throw new Error(
+    throw new BroadcastError(
       recipients.length > 0
         ? "Matched recipients exist, but the selected WhatsApp/Telegram channel is not currently configured."
         : "No reachable pilgrims match the selected package and filters.",
+      400,
     );
   }
 
-  const broadcastId = randomUUID().slice(0, 12);
-  let queuedCount = 0;
-  let whatsappCount = 0;
-  let telegramCount = 0;
+  // Deterministic broadcastId when a client supplies an idempotencyKey (prevents accidental double-blasts on retry)
+  const cleanIdempotency = params.idempotencyKey?.trim();
+  const broadcastId = cleanIdempotency
+    ? createHash("sha256")
+        .update(`${params.staffId}:${cleanIdempotency}`)
+        .digest("hex")
+        .slice(0, 12)
+    : randomUUID().slice(0, 12);
 
   let packageLabel = "All Packages";
   if (params.filter.packageId && params.filter.packageId !== "all") {
@@ -595,27 +684,65 @@ export async function sendPackageBroadcast(params: {
     packageLabel = tierNames[params.filter.packageCategory] || params.filter.packageCategory;
   }
 
+  let queuedCount = 0;
+  let whatsappCount = 0;
+  let telegramCount = 0;
+
   await registrationTransaction(async () => {
-    for (const recipient of deliverable) {
-      const rendered = renderBroadcastMessage(trimmed, recipient);
-      const dedupeKey = `broadcast:${broadcastId}:${recipient.channel}:${recipient.channelUserId}`;
-      const ok = await enqueueOutboundJob(
-        recipient.channel,
-        recipient.channelUserId,
-        { text: rendered, suppressButtonMenu: true },
-        dedupeKey,
-        recipient.sessionId,
-        db,
+    if (!(await hasJobsTable())) {
+      throw new BroadcastError("Outbound messaging queue is unavailable right now.", 503);
+    }
+
+    if (cleanIdempotency) {
+      await db.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`broadcast:${broadcastId}`}, 0))`,
       );
-      if (ok) {
+      const existingAudit = await db
+        .select({ metadata: aiRegistrationAuditTable.metadata })
+        .from(aiRegistrationAuditTable)
+        .where(
+          and(
+            eq(aiRegistrationAuditTable.event, "package_broadcast_sent"),
+            sql`${aiRegistrationAuditTable.metadata} ->> 'broadcastId' = ${broadcastId}`,
+          ),
+        )
+        .limit(1);
+      if (existingAudit.length > 0) {
+        const meta = (existingAudit[0].metadata ?? {}) as Record<string, unknown>;
+        queuedCount = Number(meta.queuedCount || 0);
+        whatsappCount = Number(meta.whatsappCount || 0);
+        telegramCount = Number(meta.telegramCount || 0);
+        return;
+      }
+    }
+
+    // Batch multi-row INSERT in chunks of 100 (at most 5 queries instead of 1,000!)
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < deliverable.length; i += CHUNK_SIZE) {
+      const slice = deliverable.slice(i, i + CHUNK_SIZE);
+      const values = slice.map((recipient) => {
+        const rendered = renderBroadcastMessage(trimmed, recipient);
+        const dedupeKey = `broadcast:${broadcastId}:${recipient.channel}:${recipient.channelUserId}`;
+        const payloadJson = JSON.stringify({ text: rendered, suppressButtonMenu: true });
+        return sql`(${dedupeKey}, 'outbound', ${recipient.channel}, ${recipient.channelUserId}, ${payloadJson}::jsonb, ${recipient.sessionId ?? null})`;
+      });
+      const inserted = rowsOf<{ channel: AiChannel }>(
+        await db.execute(sql`
+          INSERT INTO ai_registration_jobs (dedupe_key, direction, channel, channel_user_id, payload, session_id)
+          VALUES ${sql.join(values, sql`, `)}
+          ON CONFLICT (dedupe_key) DO NOTHING
+          RETURNING channel
+        `),
+      );
+      for (const row of inserted) {
         queuedCount++;
-        if (recipient.channel === "whatsapp") whatsappCount++;
+        if (row.channel === "whatsapp") whatsappCount++;
         else telegramCount++;
       }
     }
 
     if (queuedCount === 0) {
-      throw new Error("Outbound messaging queue is unavailable right now.");
+      throw new BroadcastError("Outbound messaging queue did not accept any new broadcast jobs.", 503);
     }
 
     await db.insert(aiRegistrationAuditTable).values({
@@ -677,31 +804,61 @@ export async function listPackageBroadcastHistory(limit = 20) {
     .orderBy(desc(aiRegistrationAuditTable.createdAt))
     .limit(safeLimit);
 
-  const results = [];
-  for (const row of audits) {
+  const broadcastIds = audits
+    .map((row) => {
+      const meta = row.metadata && typeof row.metadata === "object"
+        ? (row.metadata as Record<string, unknown>)
+        : {};
+      return typeof meta.broadcastId === "string" ? meta.broadcastId : null;
+    })
+    .filter((id): id is string => Boolean(id));
+
+  const deliveryByBroadcast = new Map<
+    string,
+    { completed: number; pending: number; failed: number }
+  >();
+
+  if (broadcastIds.length > 0 && (await hasJobsTable())) {
+    const stats = rowsOf<{ broadcast_id: string; status: string; count: string }>(
+      await db.execute(sql`
+        SELECT split_part(dedupe_key, ':', 2) AS broadcast_id, status, count(*)::text AS count
+        FROM ai_registration_jobs
+        WHERE dedupe_key >= 'broadcast:'
+          AND dedupe_key < 'broadcast;'
+          AND split_part(dedupe_key, ':', 2) IN (${sql.join(
+            broadcastIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+        GROUP BY 1, 2
+      `),
+    );
+    for (const s of stats) {
+      const entry = deliveryByBroadcast.get(s.broadcast_id) ?? {
+        completed: 0,
+        pending: 0,
+        failed: 0,
+      };
+      const n = Number(s.count || 0);
+      if (s.status === "completed") entry.completed = n;
+      else if (s.status === "pending") entry.pending = n;
+      else if (s.status === "failed") entry.failed = n;
+      deliveryByBroadcast.set(s.broadcast_id, entry);
+    }
+  }
+
+  return audits.map((row) => {
     const meta = (row.metadata && typeof row.metadata === "object"
       ? (row.metadata as Record<string, any>)
       : {}) as Record<string, any>;
     const broadcastId = typeof meta.broadcastId === "string" ? meta.broadcastId : null;
-    let delivery = { completed: 0, pending: 0, failed: 0 };
-    if (broadcastId) {
-      const jobStats = rowsOf<{ status: string; count: string }>(
-        await db.execute(sql`
-          SELECT status, count(*)::text AS count
-          FROM ai_registration_jobs
-          WHERE dedupe_key LIKE ${`broadcast:${broadcastId}:%`}
-          GROUP BY status
-        `),
-      );
-      for (const s of jobStats) {
-        const n = Number(s.count || 0);
-        if (s.status === "completed") delivery.completed = n;
-        else if (s.status === "pending") delivery.pending = n;
-        else if (s.status === "failed") delivery.failed = n;
-      }
-    }
+    const delivery =
+      (broadcastId ? deliveryByBroadcast.get(broadcastId) : undefined) ?? {
+        completed: 0,
+        pending: 0,
+        failed: 0,
+      };
 
-    results.push({
+    return {
       id: row.id,
       broadcastId,
       staffName: typeof meta.staffName === "string" ? meta.staffName : row.actor || "Staff",
@@ -714,8 +871,6 @@ export async function listPackageBroadcastHistory(limit = 20) {
       skippedCount: Number(meta.skippedCount || 0),
       delivery,
       createdAt: row.createdAt,
-    });
-  }
-
-  return results;
+    };
+  });
 }

@@ -2463,7 +2463,8 @@ router.post("/admin/upload", _upload.fields([{ name: "visa", maxCount: 1 }, { na
 router.get("/admin/visa-stats", async (_req, res) => {
   const rows = await db.select({ status: visaApplicationsTable.status, count: sql<number>`count(*)::int` })
     .from(visaApplicationsTable).innerJoin(bookingsTable, eq(visaApplicationsTable.bookingId, bookingsTable.id))
-    .where(eq(bookingsTable.isArchived, false)).groupBy(visaApplicationsTable.status);
+    .where(and(eq(bookingsTable.isArchived, false), ne(bookingsTable.status, "cancelled")))
+    .groupBy(visaApplicationsTable.status);
   const out: Record<string, number> = { awaiting_payment: 0, pending: 0, submitted: 0, approved: 0, rejected: 0 };
   rows.forEach(r => { out[r.status] = r.count; });
   return res.json(out);
@@ -2488,6 +2489,9 @@ router.get("/admin/visa", async (req, res) => {
   
   const isArchivedFilter = req.query.isArchived === "true";
   conds.push(eq(bookingsTable.isArchived, isArchivedFilter));
+  if (!bookingId) {
+    conds.push(ne(bookingsTable.status, "cancelled"));
+  }
 
   const where = conds.length ? and(...conds) : undefined;
 
@@ -3588,9 +3592,9 @@ router.get("/admin/agents/:id/transactions", async (req, res) => {
       .where(eq(walletTransactionsTable.agentId, agentId)),
   ]);
 
-  // Also get commission totals
+  // Also get commission totals (excluding cancelled commissions)
   const commissions = await db.select({
-    totalAmount: sql<number>`COALESCE(SUM(amount::numeric), 0)`,
+    totalAmount: sql<number>`COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN amount::numeric ELSE 0 END), 0)`,
     paidAmount: sql<number>`COALESCE(SUM(CASE WHEN status = 'paid' THEN amount::numeric ELSE 0 END), 0)`,
     pendingAmount: sql<number>`COALESCE(SUM(CASE WHEN status = 'pending' THEN amount::numeric ELSE 0 END), 0)`,
   }).from(commissionsTable).where(eq(commissionsTable.agentId, agentId));

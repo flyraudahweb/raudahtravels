@@ -38,9 +38,9 @@ import {
 } from "../services/registration/config";
 import { createNotification } from "../utils/notify.js";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc, inArray, isNotNull, isNull } from "drizzle-orm";
+import { eq, and, ne, sql, desc, inArray, isNotNull, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
-import { sendPaymentReceipt } from "../utils/email";
+import { sendEmail, sendPaymentReceipt } from "../utils/email";
 import { logger } from "../lib/logger";
 import {
   expiredUnpaidPaystackSession,
@@ -122,7 +122,7 @@ router.get("/payments/receipts/FlyRaudah.pdf", async (req, res) => {
     .leftJoin(packageDatesTable, eq(packageDatesTable.id, bookingsTable.packageDateId))
     .where(and(eq(paymentsTable.id, id), eq(paymentsTable.method, "paystack"),
       eq(paymentsTable.status, "verified"), eq(paymentsTable.isArchived, false),
-      eq(bookingsTable.isArchived, false)));
+      eq(bookingsTable.isArchived, false), ne(bookingsTable.status, "cancelled")));
   if (!row) return res.sendStatus(404);
   const summary = buildSummaryFromRecords({
     packageId: row.packageId,
@@ -191,6 +191,7 @@ async function sendBookingReceipt(
   amount: number,
   reference?: string,
   method?: string,
+  date?: Date,
 ) {
   try {
     const booking = await db.query.bookingsTable.findFirst({
@@ -229,6 +230,7 @@ async function sendBookingReceipt(
       amount,
       method: method ?? "payment",
       reference,
+      date,
     });
   } catch (err) {
     logger.warn({ err, bookingId }, "Receipt email failed (non-blocking)");
@@ -251,7 +253,7 @@ router.get("/payments/stats", async (req, res) => {
     amount: sql<string>`sum(${p.amount}::numeric)`,
   }).from(p).innerJoin(bookingsTable, eq(p.bookingId, bookingsTable.id))
     .where(and(eq(p.isArchived, false), eq(bookingsTable.isArchived, false),
-      sql`(${p.status} <> 'pending' OR (${p.checkoutRetiredAt} IS NULL AND (${p.checkoutExpiresAt} IS NULL OR ${p.checkoutExpiresAt} > now())))`))
+      sql`(${p.status} <> 'pending' OR (${bookingsTable.status} <> 'cancelled' AND ${p.checkoutRetiredAt} IS NULL AND (${p.checkoutExpiresAt} IS NULL OR ${p.checkoutExpiresAt} > now())))`))
     .groupBy(p.status);
   const totals = (status: string) => {
     const row = rows.find(r => r.status === status);
@@ -303,6 +305,7 @@ router.get("/payments", async (req, res) => {
       booking: {
         id: bookingsTable.id,
         reference: bookingsTable.reference,
+        fullName: bookingsTable.fullName,
         packageId: bookingsTable.packageId,
         roomPreference: bookingsTable.roomPreference,
         specialRequestAddons: bookingsTable.specialRequestAddons,
@@ -374,13 +377,19 @@ router.get("/payments", async (req, res) => {
           ? {
             id: r.booking.id,
             reference: r.booking.reference,
+            fullName: r.booking.fullName,
+            pilgrimName: r.booking.fullName || r.user?.fullName || null,
             totalPrice: Number(r.booking.totalPrice),
             amountPaid: Number(r.booking.amountPaid),
             roomSurcharge: Number(r.booking.roomSurcharge ?? 0),
             roomPreference: r.booking.roomPreference,
             roomType: summary?.roomType ?? null,
             user: r.user
-              ? { id: r.user.id, fullName: r.user.fullName, email: r.user.email }
+              ? {
+                  id: r.user.id,
+                  fullName: r.booking.fullName || r.user.fullName,
+                  email: r.user.email,
+                }
               : null,
             package: r.pkg?.name
               ? {
@@ -452,47 +461,57 @@ router.post("/payments", async (req, res) => {
     return res.status(400).json({ error: "Amount must be a positive number" });
   }
 
-  // Verify the booking exists and belongs to the authenticated user (or caller is admin/staff)
-  const booking = await db.query.bookingsTable.findFirst({
-    where: eq(bookingsTable.id, bookingId),
+  const normalizedProofUrl =
+    typeof proofUrl === "string" && proofUrl.trim().length > 0 ? proofUrl.trim() : null;
+  const isCallerAdmin = await hasStaffGrant(profile, "payments");
+
+  // Lock the booking row inside a transaction to prevent TOCTOU races with 24h auto-cancel
+  // and concurrent balance updates.
+  const result = await db.transaction(async (tx) => {
+    const [booking] = await tx
+      .select()
+      .from(bookingsTable)
+      .where(eq(bookingsTable.id, bookingId))
+      .for("update");
+    if (!booking) return { errorStatus: 404 as const, error: "Booking not found" };
+    if (!isCallerAdmin && booking.userId !== profile.id) {
+      return { errorStatus: 403 as const, error: "Forbidden" };
+    }
+    if (!canPayPackage(booking, { allowExpiredPendingHold: isCallerAdmin })) {
+      return { errorStatus: 409 as const, error: "This booking can no longer accept payment." };
+    }
+
+    const amountKobo = Math.round(parsedAmount * 100);
+    const balanceKobo = packageBalanceKobo(booking);
+    if (amountKobo > balanceKobo) {
+      const outstandingBalance = Math.max(0, balanceKobo) / 100;
+      return {
+        errorStatus: 400 as const,
+        error: `Amount ₦${parsedAmount.toLocaleString()} exceeds the outstanding balance of ₦${outstandingBalance.toLocaleString()}`,
+      };
+    }
+
+    const [created] = await tx
+      .insert(paymentsTable)
+      .values({
+        id: randomUUID(),
+        bookingId,
+        userId: booking.userId ?? profile.id,
+        amount: String(parsedAmount),
+        method,
+        status: "pending",
+        reference,
+        proofUrl: normalizedProofUrl,
+        notes,
+      })
+      .returning();
+    return { payment: created };
   });
-  if (!booking) return res.status(404).json({ error: "Booking not found" });
-  const isCallerAdmin = (await hasStaffGrant(profile, "payments"));
-  if (!isCallerAdmin && booking.userId !== profile.id)
-    return res.status(403).json({ error: "Forbidden" });
 
-  if (!canPayPackage(booking)) {
-    return res
-      .status(409)
-      .json({ error: "This booking can no longer accept payment." });
+  if ("errorStatus" in result && result.errorStatus !== undefined) {
+    return res.status(result.errorStatus).json({ error: result.error });
   }
-
-  // Amount must not exceed the outstanding balance (integer kobo comparison prevents float drift)
-  const amountKobo = Math.round(parsedAmount * 100);
-  const balanceKobo = packageBalanceKobo(booking);
-  if (amountKobo > balanceKobo) {
-    const outstandingBalance = Math.max(0, balanceKobo) / 100;
-    return res.status(400).json({
-      error: `Amount ₦${parsedAmount.toLocaleString()} exceeds the outstanding balance of ₦${outstandingBalance.toLocaleString()}`,
-    });
-  }
-
-  const [payment] = await db
-    .insert(paymentsTable)
-    .values({
-      id: randomUUID(),
-      bookingId,
-      userId: booking.userId ?? profile.id,
-      amount: String(parsedAmount),
-      method,
-      status: "pending",
-      reference,
-      proofUrl,
-      notes,
-    })
-    .returning();
-
-  return res.status(201).json(toPaymentResponse(payment));
+  return res.status(201).json(toPaymentResponse(result.payment!));
 });
 
 // ── Outstanding balances / debtors list ───────────────────────────────────────
@@ -646,7 +665,7 @@ router.put("/payments/:id/verify", async (req, res) => {
     });
     if (!current || current.status !== "pending" || current.isArchived) return undefined;
     if (status === "verified") {
-      if (!currentBooking || !canPayPackage(currentBooking) ||
+      if (!currentBooking || !canPayPackage(currentBooking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(currentBooking))
         return "This payment exceeds the available balance or the booking can no longer accept payment.";
       if (!await retireExpiredPackageCheckouts(tx, [candidate.bookingId]))
@@ -702,6 +721,7 @@ router.put("/payments/:id/verify", async (req, res) => {
         Number(payment!.amount),
         payment!.reference ?? undefined,
         payment!.method,
+        payment!.verifiedAt ?? undefined,
       ),
     );
   }
@@ -790,9 +810,30 @@ router.put("/payments/:id/reinstate", async (req, res) => {
   const { reason } = req.body ?? {};
 
   let payment: typeof paymentsTable.$inferSelect | undefined;
+  let blockedMessage: string | undefined;
 
   await db.transaction(async (tx) => {
-    // Only allow reinstating non-archived rejected manual payments
+    const candidate = await tx.query.paymentsTable.findFirst({
+      where: and(
+        eq(paymentsTable.id, req.params.id),
+        eq(paymentsTable.status, "rejected"),
+        eq(paymentsTable.isArchived, false),
+        inArray(paymentsTable.method, ["bank_transfer", "cash", "ussd"]),
+      ),
+    });
+    if (!candidate) return;
+    if (candidate.bookingId) {
+      const [booking] = await tx
+        .select()
+        .from(bookingsTable)
+        .where(eq(bookingsTable.id, candidate.bookingId))
+        .for("update");
+      if (!booking || booking.isArchived || !["pending", "confirmed"].includes(booking.status)) {
+        blockedMessage = "Cannot reinstate a payment on a cancelled or archived booking.";
+        return;
+      }
+    }
+    // Only allow reinstating non-archived rejected manual payments on active bookings
     const [p] = await tx
       .update(paymentsTable)
       .set({
@@ -811,6 +852,8 @@ router.put("/payments/:id/reinstate", async (req, res) => {
     if (!p) return;
     payment = p;
   });
+
+  if (blockedMessage) return res.status(409).json({ error: blockedMessage });
 
   if (!payment)
     return res
@@ -1365,21 +1408,79 @@ function notifyOnlinePayment(
   reference: string,
 ) {
   if (!result.changed || !result.booking) return;
-  void sendBookingReceipt(
-    result.booking.id,
-    Number(result.payment.amount),
-    reference,
-    "paystack",
-  );
-  if (result.payment.userId)
+  const booking = result.booking;
+  const payment = result.payment;
+  const needsReconciliation =
+    booking.status === "cancelled" ||
+    booking.isArchived ||
+    payment.isArchived ||
+    Number(booking.amountPaid) > Number(booking.totalPrice);
+
+  if (needsReconciliation) {
+    const refLabel = booking.reference || booking.id.slice(0, 8).toUpperCase();
+    const amtLabel = `₦${Number(payment.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+    void (async () => {
+      try {
+        const profile = booking.userId
+          ? await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, booking.userId) })
+          : null;
+        const rawEmail = booking.email?.trim() || profile?.email?.trim() || "";
+        if (rawEmail && !/^walkin-.*@raudah\.internal$/i.test(rawEmail)) {
+          await sendEmail({
+            to: rawEmail,
+            subject: `Payment Received — Reconciliation Required (${refLabel}) | Raudah Travels & Tours`,
+            text: `As-salamu alaykum ${booking.fullName || profile?.fullName || "Pilgrim"}, we received your Paystack payment of ${amtLabel} (ref: ${reference}) for booking ${refLabel}, which is currently ${booking.status}. Our finance team has been alerted and will reinstate your booking or arrange a refund shortly.`,
+            html: `<p>As-salamu alaykum ${booking.fullName || profile?.fullName || "Pilgrim"},</p><p>We received your Paystack payment of <strong>${amtLabel}</strong> (Ref: <strong>${reference}</strong>) for booking <strong>${refLabel}</strong>, which is currently marked <strong>${booking.status}</strong>.</p><p>Our finance team has been alerted automatically and will either reinstate your booking (subject to availability) or process a full refund promptly.</p>`,
+          });
+        }
+        if (booking.userId && !(profile?.clerkUserId || "").startsWith("walkin-")) {
+          await createNotification(
+            booking.userId,
+            "Payment Received — Support Reviewing",
+            `We received ${amtLabel} for ${refLabel}, but the booking is ${booking.status}. Our team is reviewing to reinstate or refund.`,
+            "payment",
+          );
+        }
+        const admins = await db
+          .select({ id: profilesTable.id })
+          .from(profilesTable)
+          .where(
+            and(
+              inArray(profilesTable.role, ["admin", "super_admin"]),
+              eq(profilesTable.accountStatus, "active"),
+            ),
+          )
+          .limit(20);
+        for (const admin of admins) {
+          await createNotification(
+            admin.id,
+            "Urgent: Paystack Reconciliation Required",
+            `Received ${amtLabel} (${reference}) on ${booking.status} booking ${refLabel}. Review to reinstate or refund.`,
+            "payment",
+          );
+        }
+      } catch (err) {
+        logger.warn({ err, bookingId: booking.id }, "Reconciliation notification failed");
+      }
+    })();
+  } else {
+    void sendBookingReceipt(
+      booking.id,
+      Number(payment.amount),
+      reference,
+      "paystack",
+      payment.verifiedAt ?? undefined,
+    );
+  }
+  if (payment.userId)
     void db
       .insert(userActivityTable)
       .values({
         id: randomUUID(),
-        userId: result.payment.userId,
+        userId: payment.userId,
         eventType: "payment_success",
-        bookingId: result.booking.id,
-        metadata: { amount: Number(result.payment.amount), reference },
+        bookingId: booking.id,
+        metadata: { amount: Number(payment.amount), reference },
       })
       .catch(() => {});
 }
@@ -1908,7 +2009,7 @@ router.post("/payments/admin-record", async (req, res) => {
         }
         if (
           !lockedBooking ||
-          !canPayPackage(lockedBooking) ||
+          !canPayPackage(lockedBooking, { allowExpiredPendingHold: isAdmin }) ||
           Math.round(parsedAmount * 100) > packageBalanceKobo(lockedBooking)
         ) {
           throw new OnlinePaymentError(
@@ -2102,6 +2203,7 @@ router.post("/payments/admin-record", async (req, res) => {
         parsedAmount,
         payment!.reference ?? undefined,
         method,
+        payment!.verifiedAt ?? undefined,
       ),
     );
   }
@@ -2124,7 +2226,7 @@ router.post("/payments/admin-record", async (req, res) => {
     await db.insert(userActivityTable).values({
       id: randomUUID(),
       userId: actorProfile.id,
-      eventType: markVerified ? "payment_verified" : "payment_recorded",
+      eventType: shouldVerify ? "payment_verified" : "payment_recorded",
       bookingId,
       metadata: {
         actorName: actorProfile.fullName,
@@ -2321,7 +2423,7 @@ router.put("/payments/:id/restore", async (req, res) => {
     if (!current) return;
     if (current.isArchived && current.status === "verified") {
       const booking = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, current.bookingId) });
-      if (!booking || !canPayPackage(booking) ||
+      if (!booking || !canPayPackage(booking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(booking) ||
           !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
         paymentBlocked = true;

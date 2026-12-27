@@ -8,7 +8,7 @@ import {
 } from "@workspace/db";
 import { randomUUID } from "crypto";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc, inArray } from "drizzle-orm";
+import { eq, and, ne, sql, desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { activeBookingProfile as getProfileByClerkId, hasStaffGrant } from "../lib/bookingAccess";
@@ -207,7 +207,7 @@ router.get("/dashboard/agent-overview", async (req, res) => {
 
   return res.json({
     walletBalance: Number(walletRecord?.balance || 0),
-    totalCommissionsEarned: agentCommissions.reduce((s, c) => s + Number(c.amount), 0),
+    totalCommissionsEarned: agentCommissions.filter((c) => c.status !== "cancelled").reduce((s, c) => s + Number(c.amount), 0),
     pendingCommissions: agentCommissions.filter((c) => c.status === "pending").reduce((s, c) => s + Number(c.amount), 0),
     totalClients: myBookings.length,
     activeBookings: myBookings.filter((b) => b.status === "confirmed").length,
@@ -286,7 +286,8 @@ router.get("/my-visa", async (req, res) => {
     .innerJoin(bookingsTable, and(
       eq(visaApplicationsTable.bookingId, bookingsTable.id),
       eq(bookingsTable.userId, profile.id),
-      eq(bookingsTable.isArchived, false)
+      eq(bookingsTable.isArchived, false),
+      ne(bookingsTable.status, "cancelled"),
     ))
     .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
     .orderBy(desc(visaApplicationsTable.createdAt));

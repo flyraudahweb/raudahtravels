@@ -442,6 +442,15 @@ export async function approveWalletBooking(params: {
       })
       .returning({ id: approvals.id, expiresAt: approvals.expiresAt });
 
+    // Extend any 24h capacity hold to cover the active approval window without
+    // mutating `bookings.updated_at` (which `approvalSnapshot()` hashes!).
+    if (b.capacityHoldExpiresAt && b.capacityHoldExpiresAt.getTime() < saved.expiresAt.getTime()) {
+      await tx
+        .update(bookingsTable)
+        .set({ capacityHoldExpiresAt: saved.expiresAt })
+        .where(eq(bookingsTable.id, b.id));
+    }
+
     const pkg = b.packageId
       ? await tx.query.packagesTable.findFirst({
           where: eq(packagesTable.id, b.packageId),
