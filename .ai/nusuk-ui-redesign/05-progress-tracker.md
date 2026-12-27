@@ -83,6 +83,12 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 
 ## 4. Session Handoff Log
 
+### 2026-12-27 — Cross-dashboard follow-up · d6ee631
+
+- Fixed 768px Analytics report overflow, aligned Visa Management, widened staff registration, added desktop grids to commission settings, agency and customer profiles and visa documents. Payment forms and print templates unchanged.
+- Workspace typecheck, frontend build, 178 tests across 22 protected suites and 63 focused Chrome scenarios passed. Rechecked Analytics, both profiles and pilgrim visas for overflow at 320, 390, 768, 1024, 1280 and 1892px. Commission settings layout was code reviewed only. Fixtures and synthetic data, no live writes or deployment.
+
+
 ### 2026-12-27 — Desktop page widths · 5dd6ad4
 
 - Shared screen-only width cap of 112rem from 64rem up across public layouts, admin/staff, agent and pilgrim pages. Overview, Analytics with a populated chart, agent and pilgrim dashboards measured 32px side margins at 1892px. Added a desktop browser assertion. No booking logic, API, data or print edits.
