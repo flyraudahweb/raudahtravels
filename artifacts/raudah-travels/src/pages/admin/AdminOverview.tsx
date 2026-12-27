@@ -119,7 +119,7 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
         </div>
       ) : <>
         <section aria-labelledby="admin-review" className={`flex flex-wrap items-center gap-2 rounded-2xl border p-3 sm:px-4 ${needsReview ? "border-[#FAD7C3] bg-[#FFF8F3]" : "border-[#DCE3F0] bg-[#EEF0FF]"}`}>
-          <h2 id="admin-review" className="mr-auto w-full text-sm font-bold text-[#1C1F66] sm:w-auto">
+          <h2 id="admin-review" className="mr-auto w-full text-sm font-bold text-[#1C1F66] lg:w-auto">
             {needsReview ? "Needs action now" : "Payments & support"}
           </h2>
           {actions.map(({ href, value, label, icon: Icon }) => {
