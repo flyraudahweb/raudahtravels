@@ -89,7 +89,7 @@ export default function PackageDetail() {
 
       <main className="flex-1">
         <header className="border-b border-[#DCE3F0] bg-[#F8F9FF] pb-6 pt-20 md:pt-24">
-          <div className="mx-auto max-w-7xl px-4 md:px-8">
+          <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
             <Link href="/packages" className="mb-2 inline-flex min-h-11 items-center gap-2 text-sm font-bold text-[#2D3199]">
               <ArrowLeft size={17} aria-hidden="true" /> All Packages
             </Link>
@@ -111,7 +111,7 @@ export default function PackageDetail() {
             </div>
           </div>
         </header>
-        <div className="mx-auto max-w-7xl px-4 pt-6 md:px-8">
+        <div className="mx-auto max-w-7xl px-4 pt-6 md:px-8 raudah-page-width">
           <img
             src={getPackageImage(pkg.id, pkg.imageUrl)}
             alt={pkg.name}
@@ -146,7 +146,7 @@ export default function PackageDetail() {
           </nav>
         </div>
 
-        <div className="mx-auto max-w-7xl px-4 py-10 pb-28 md:px-8 lg:pb-14">
+        <div className="mx-auto max-w-7xl px-4 py-10 pb-28 md:px-8 lg:pb-14 raudah-page-width">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 lg:gap-12">
             <div className="min-w-0 space-y-10 wrap-anywhere lg:col-span-2 [&>section]:scroll-mt-[calc(6rem+var(--raudah-safe-top))]">
               {/* Description */}

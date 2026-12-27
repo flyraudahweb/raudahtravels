@@ -105,7 +105,7 @@ export default function AgentPortal({ profile }: { profile: UserProfile }) {
           </Link>
           <button type="button" className="grid size-11 place-items-center" aria-label="Sign Out" onClick={() => signOut({ redirectUrl: basePath || "/" })}><LogOut size={19}/></button>
         </div>}>
-        <div className="mx-auto max-w-7xl">
+        <div className="mx-auto max-w-7xl raudah-page-width">
           <Switch>
             <Route path="/agent" component={AgentOverview} />
             <Route path="/agent/clients">

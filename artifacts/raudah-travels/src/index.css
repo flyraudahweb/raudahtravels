@@ -4,6 +4,13 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Shared screen layout. Keep print widths, reading columns and dialogs independent. */
+@media screen and (min-width: 64rem) {
+  .raudah-page-width {
+    max-width: 112rem;
+  }
+}
+
 @theme inline {
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));

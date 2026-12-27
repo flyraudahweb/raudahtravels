@@ -277,7 +277,7 @@ export default function AdminVisaManagement() {
   }
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-6 max-w-7xl mx-auto space-y-5 raudah-page-width">
 
       {packagesError && <p role="alert">Could not load package filters. <button className="underline" onClick={() => reloadPackages()}>Retry</button></p>}
       {statsError && <p role="alert">Could not load visa totals. <button className="underline" onClick={() => reloadStats()}>Retry</button></p>}

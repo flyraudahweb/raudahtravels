@@ -105,7 +105,7 @@ export default function UserDashboard({ profile }: { profile: UserProfile }) {
               onClick={() => signOut({ redirectUrl: basePath || "/" })}><LogOut size={18}/></button>
           </div>
         }>
-        <div className="mx-auto max-w-7xl">
+        <div className="mx-auto max-w-7xl raudah-page-width">
           <Switch>
             <Route path="/dashboard" component={UserDashboardIndex} />
             <Route path="/dashboard/my-trips" component={DashboardMyTrips} />

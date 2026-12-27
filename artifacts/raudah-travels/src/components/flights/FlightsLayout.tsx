@@ -57,7 +57,7 @@ export default function FlightsLayout({ children }: FlightsLayoutProps) {
 
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-50 glass border-b border-white/20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 raudah-page-width">
           <div className="flex items-center justify-between h-16">
             {/* Logo / Brand */}
             <Link href="/flights" className="flex items-center gap-2.5 group">
@@ -140,7 +140,7 @@ export default function FlightsLayout({ children }: FlightsLayoutProps) {
       </header>
 
       {/* Content Area */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 raudah-page-width">
         <AnimatePresence mode="wait">
           <motion.div
             key={typeof window !== "undefined" ? window.location.pathname : ""}

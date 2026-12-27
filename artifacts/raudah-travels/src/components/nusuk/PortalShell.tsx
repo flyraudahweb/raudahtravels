@@ -145,7 +145,7 @@ export function PortalShell({
 
       <div className={collapsed ? "lg:ml-[72px] print:!ml-0" : "lg:ml-[248px] print:!ml-0"}>
         <header className="sticky top-0 z-30 border-b border-[#DCE3F0] bg-white/95 pt-[var(--raudah-safe-top)] backdrop-blur-xl print:hidden">
-          <div className="flex min-h-14 items-center justify-between gap-3 px-4 lg:px-8">
+          <div className="mx-auto flex min-h-14 items-center justify-between gap-3 px-4 lg:max-w-[116rem] lg:px-8">
             <div className="truncate font-bold text-[#1C1F66]">{title}</div>
             {topbar}
             {actions}

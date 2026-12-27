@@ -147,6 +147,16 @@ def run_case(browser, build, out, size, case, baseline_only):
         page.screenshot(path=out/file, animations="disabled")
         shots.append(file)
         check(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"Overflow in {name}")
+        if width >= 1440 and case in ("ops", "agency", "pilgrim", "home"):
+            # The page frame should use its parent, including when a sidebar is present.
+            check(page.evaluate("""() => {
+              const frame = document.querySelector('main > .raudah-page-width, #home-hero-heading')
+                ?.closest('.raudah-page-width');
+              if (!frame) return false;
+              const parent = frame.parentElement, style = getComputedStyle(parent);
+              const available = parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+              return frame.clientWidth >= Math.min(available, 1792) - 2;
+            }"""), f"Unused desktop space in {name}")
 
     def visit(path, selector):
         page.goto(ORIGIN + path, wait_until="domcontentloaded")

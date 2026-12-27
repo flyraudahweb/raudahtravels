@@ -1710,7 +1710,7 @@ export default function AdminEhajj({ onExit }: { onExit: () => void }) {
             </nav>
           </aside>
         )}
-        <main className="mx-auto w-full min-w-0 max-w-7xl space-y-6 px-3 py-5 sm:px-7 lg:py-8">
+        <main className="mx-auto w-full min-w-0 max-w-7xl space-y-6 px-3 py-5 sm:px-7 lg:py-8 raudah-page-width">
           {!user || access.isPending ? (
             <p role="status" className={panel}>
               Checking EHajj access…

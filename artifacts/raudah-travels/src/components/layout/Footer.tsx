@@ -86,7 +86,7 @@ export function Footer() {
         style={{ background: "linear-gradient(90deg, transparent 0%, #FF3B00 30%, #FF6B00 70%, transparent 100%)" }} />
 
       {/* Main content (aligned to booking card / navbar max-w-7xl container) */}
-      <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8 pt-12 pb-8">
+      <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8 pt-12 pb-8 raudah-page-width">
 
         {/* Top row — 5 balanced columns */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.05fr_1.45fr_0.75fr_0.75fr_1.05fr] gap-8 pb-10 border-b border-white/8 items-start">

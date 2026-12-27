@@ -50,7 +50,7 @@ export function TravelShell({ children }: { children: ReactNode }) {
       <div className="print:hidden">
         <Navbar />
       </div>
-      <main className="mx-auto max-w-7xl px-4 pb-[calc(7rem+var(--raudah-safe-bottom))] pt-20 md:px-8 md:pt-24 lg:pb-16 print:m-0 print:max-w-none print:p-0">
+      <main className="mx-auto max-w-7xl px-4 pb-[calc(7rem+var(--raudah-safe-bottom))] pt-20 md:px-8 md:pt-24 lg:pb-16 print:m-0 print:max-w-none print:p-0 raudah-page-width">
         {children}
       </main>
       <div className="print:hidden">

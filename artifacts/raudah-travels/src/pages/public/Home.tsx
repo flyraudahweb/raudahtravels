@@ -61,7 +61,7 @@ const journey = [
 
 function JourneyStrip() {
   return (
-    <section aria-label="Pilgrimage steps" className="mx-auto mt-8 max-w-7xl px-4 md:mt-10 md:px-8">
+    <section aria-label="Pilgrimage steps" className="mx-auto mt-8 max-w-7xl px-4 md:mt-10 md:px-8 raudah-page-width">
       <div className="rounded-3xl border border-[#DCE3F0] bg-[#F8F9FF] px-2 py-5 sm:p-6 lg:flex lg:items-center">
         <h2 className="mb-4 text-center text-lg font-bold tracking-tight text-[#1C1F66] lg:mb-0 lg:w-52 lg:border-r lg:border-[#DCE3F0] lg:px-4 lg:text-left lg:text-xl">
           Your pilgrimage in five steps
@@ -197,7 +197,7 @@ export default function Home() {
               </div>
             )}
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 hidden bg-[radial-gradient(ellipse_65%_185%_at_100%_130%,rgba(255,255,255,0.06)_58%,transparent_58.2%_65%,rgba(255,255,255,0.09)_65.1%,transparent_65.3%)] lg:block" />
-            <div className="mx-auto w-full max-w-7xl px-4 text-left md:px-8">
+            <div className="mx-auto w-full max-w-7xl px-4 text-left md:px-8 raudah-page-width">
               <h1
                 id="home-hero-heading"
                 className="max-w-[27ch] text-balance text-3xl font-bold leading-tight tracking-tight text-white md:text-5xl"
@@ -209,7 +209,7 @@ export default function Home() {
               </p>
             </div>
           </section>
-          <div className="relative z-20 mx-auto -mt-20 w-full max-w-7xl px-4 md:-mt-24 md:px-8">
+          <div className="relative z-20 mx-auto -mt-20 w-full max-w-7xl px-4 md:-mt-24 md:px-8 raudah-page-width">
             <OtaSearchWidget
               packagesSectionId="featured-packages"
               variant="landing"
@@ -223,7 +223,7 @@ export default function Home() {
           aria-label="Featured Hajj and Umrah packages"
           className="scroll-mt-28 bg-white py-12 outline-none md:py-16"
         >
-          <div className="mx-auto max-w-7xl px-4 md:px-8">
+          <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
             <div className="mb-7 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
               <div className="max-w-2xl">
                 <h2 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">
@@ -312,7 +312,7 @@ export default function Home() {
             )}
           </div>
         </section>
-        <div className="mx-auto w-full max-w-7xl px-4 pb-10 md:px-8">
+        <div className="mx-auto w-full max-w-7xl px-4 pb-10 md:px-8 raudah-page-width">
           <FeaturedHotelDestinations />
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm">
             <div>
@@ -347,7 +347,7 @@ export default function Home() {
           id="flight-routes"
           className="py-6 md:py-8 bg-[#F8FAFC] border-y border-slate-200/80"
         >
-          <div className="mx-auto max-w-7xl px-4 md:px-8">
+          <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
             <div className="text-center max-w-xl mx-auto">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1C1F66]/10 text-[#1C1F66] text-[11px] font-bold uppercase tracking-wider mb-2">
                 <Plane className="w-3 h-3 text-[#FF4E00]" /> A world of
@@ -376,7 +376,7 @@ export default function Home() {
           className="relative py-20 md:py-24 overflow-hidden"
           style={{ background: "#1C1F66" }}
         >
-          <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8">
+          <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8 raudah-page-width">
             {/* Header */}
             <div className="text-center mb-16 max-w-2xl mx-auto">
               <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-white/15 bg-white/8 text-white/70 text-xs font-bold uppercase tracking-widest mb-5">

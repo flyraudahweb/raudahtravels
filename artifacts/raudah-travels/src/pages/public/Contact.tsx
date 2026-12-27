@@ -170,8 +170,8 @@ export default function Contact() {
 
       {/* ── CONTACT METHODS ── */}
       <section className="py-20 bg-white">
-        <div className="mx-auto max-w-7xl px-4 md:px-8">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 max-w-5xl mx-auto">
+        <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 max-w-5xl mx-auto raudah-page-width">
             {METHODS.map((m) => (
               <a key={m.label} href={m.href}
                 target={m.href.startsWith("http") ? "_blank" : undefined}
@@ -193,8 +193,8 @@ export default function Contact() {
 
       {/* ── FORM + HOURS ── */}
       <section className="py-8 pb-24 bg-[#F8FAFC]">
-        <div className="mx-auto max-w-7xl px-4 md:px-8">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 max-w-5xl mx-auto">
+        <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 max-w-5xl mx-auto raudah-page-width">
 
             {/* Form */}
             <div className="lg:col-span-2 bg-white rounded-3xl border border-[#DCE3F0] p-8">

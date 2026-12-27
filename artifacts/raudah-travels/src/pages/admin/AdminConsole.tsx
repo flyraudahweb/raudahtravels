@@ -509,7 +509,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         {/* ── Content ── */}
         <main className={`flex-1 ${(currentPage === "/admin/ota-api" || currentPage === "/admin/settings") ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 print:!ml-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
           {pageLabel && <header className="hidden border-b border-[#DCE3F0] bg-white md:block print:!hidden">
-            <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-8 text-sm">
+            <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-8 text-sm raudah-page-width">
               <div className="flex items-center gap-2 font-semibold text-slate-600">
                 {section?.label}<ChevronRight size={16} aria-hidden /><strong className="text-[#1C1F66]">{pageLabel}</strong>
               </div>
@@ -521,7 +521,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               </div>
             </div>
           </header>}
-          <div className="max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-7">
+          <div className="max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-7 raudah-page-width">
             {unassigned ? (
               <p className="rounded-xl bg-white p-5 text-sm text-slate-700">
                 {currentPage === "/admin" ? "Choose an assigned page from the menu." : "Ask an administrator for access to this page."}

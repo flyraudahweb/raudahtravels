@@ -90,7 +90,7 @@ export default function AdminOverview({ allowedLinks, queues }: {
     <div className="space-y-5" data-testid="page-admin-overview">
 
       <header className="relative isolate overflow-hidden rounded-3xl bg-gradient-to-r from-[#1C1F66] to-[#2D3199] p-5 text-white sm:p-7">
-        <img src="/admin-horizon.svg" alt="" className="pointer-events-none absolute bottom-0 right-0 -z-10 h-[72%] w-[78%] object-cover object-right [mask-image:linear-gradient(to_right,transparent,#000_62%)] sm:h-full sm:w-[62%] sm:[mask-image:linear-gradient(to_right,transparent,#000_32%)]" />
+        <img src="/admin-horizon.svg" alt="" className="pointer-events-none absolute bottom-0 right-0 -z-10 h-[72%] w-[78%] object-cover object-right [mask-image:linear-gradient(to_right,transparent,#000_62%)] sm:h-full sm:w-[62%] sm:max-w-[41.25rem] sm:[mask-image:linear-gradient(to_right,transparent,#000_32%)]" />
         <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-b from-[#1C1F66] from-25% to-transparent to-50% sm:hidden" />
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest">
           <CalendarDays size={16} className="text-[#FFAC82]" aria-hidden />
