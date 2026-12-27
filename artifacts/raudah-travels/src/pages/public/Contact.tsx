@@ -3,9 +3,10 @@ import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { Link, useSearch } from "wouter";
 import { Button } from "@/components/ui/button";
-import { Phone, Mail, MapPin, MessageCircle, Clock, Send, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Phone, Mail, MapPin, MessageCircle, Clock, Send, ArrowRight, CheckCircle2, AlertCircle } from "lucide-react";
 import { SiFacebook, SiInstagram, SiX, SiYoutube } from "react-icons/si";
 import { useQuery } from "@tanstack/react-query";
+import { useToast } from "@/hooks/use-toast";
 
 const HERO_IMG = "https://images.pexels.com/photos/34246939/pexels-photo-34246939.jpeg";
 
@@ -47,23 +48,52 @@ export default function Contact() {
       message,
     };
   });
+  const { toast } = useToast();
   const [sent, setSent] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const setF = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
+  const setF = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+    setSubmitError(null);
     setForm(f => ({ ...f, [key]: e.target.value }));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    fetch("/api/contact", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: form.name, email: form.email || null, phone: form.phone || null, subject: form.subject, message: form.message }),
-    }).catch(() => {});
-    const text = encodeURIComponent(
-      `Assalamu Alaikum! My name is ${form.name}.\nSubject: ${form.subject}\n\nMessage: ${form.message}\n\nPhone: ${form.phone || "—"}\nEmail: ${form.email || "—"}`
-    );
-    window.open(`https://wa.me/${whatsapp}?text=${text}`, "_blank");
-    setSent(true);
+    if (submitting) return;
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: form.name,
+          email: form.email || null,
+          phone: form.phone || null,
+          subject: form.subject,
+          message: form.message,
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData?.error || errData?.message || "Could not send your message. Please try again.";
+        setSubmitError(msg);
+        toast({ title: "Message not sent", description: msg, variant: "destructive" });
+        return;
+      }
+      const text = encodeURIComponent(
+        `Assalamu Alaikum! My name is ${form.name}.\nSubject: ${form.subject}\n\nMessage: ${form.message}\n\nPhone: ${form.phone || "—"}\nEmail: ${form.email || "—"}`
+      );
+      window.open(`https://wa.me/${whatsapp}?text=${text}`, "_blank");
+      setSent(true);
+    } catch {
+      const msg = "Network error — could not send your message. Please check your connection and try again.";
+      setSubmitError(msg);
+      toast({ title: "Message not sent", description: msg, variant: "destructive" });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const METHODS = [
@@ -183,7 +213,7 @@ export default function Contact() {
                     <p className="text-lg font-black text-[#0F172A] mb-1">Message Sent!</p>
                     <p className="text-[#64748B] text-sm">We've opened WhatsApp with your message. Jazakallahu Khayran.</p>
                   </div>
-                  <Button onClick={() => setSent(false)} variant="outline" className="rounded-xl border-[#DCE3F0]">
+                  <Button onClick={() => { setSent(false); setSubmitError(null); }} variant="outline" className="rounded-xl border-[#DCE3F0]">
                     Send Another
                   </Button>
                 </div>
@@ -221,9 +251,15 @@ export default function Contact() {
                       placeholder="Assalamu Alaikum! I would like to enquire about…"
                       className="w-full px-4 py-2.5 rounded-xl border border-[#DCE3F0] text-base md:text-sm text-[#0F172A] focus:outline-none focus:border-[#2D3199] focus:ring-2 focus:ring-[#2D3199]/10 transition-all resize-none" />
                   </div>
-                  <Button type="submit"
-                    className="min-h-11 w-full bg-[#C42D00] hover:bg-[#D63200] text-white font-bold py-6 rounded-xl gap-2 shadow-[0_4px_20px_rgba(255,59,0,0.35)] hover:-translate-y-0.5 transition-all">
-                    <Send className="w-4 h-4" /> Send via WhatsApp
+                  {submitError && (
+                    <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 font-medium">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
+                  <Button type="submit" disabled={submitting}
+                    className="min-h-11 w-full bg-[#C42D00] hover:bg-[#D63200] text-white font-bold py-6 rounded-xl gap-2 shadow-[0_4px_20px_rgba(255,59,0,0.35)] hover:-translate-y-0.5 transition-all disabled:opacity-60">
+                    <Send className="w-4 h-4" /> {submitting ? "Sending…" : "Send via WhatsApp"}
                   </Button>
                   <p className="text-xs text-[#94A3B8] text-center">
                     Your message will open in WhatsApp for a fast, personal response.

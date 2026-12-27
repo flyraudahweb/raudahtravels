@@ -525,6 +525,9 @@ function bulkCarryoverFlightPatch(data: Record<string, unknown>): Record<string,
 function resolveQuickChoice(session: AiRegistrationSession, rawText: string): string {
   const trimmed = rawText.trim();
   if (!trimmed) return trimmed;
+  // Expired sessions only ever show the "1. Resume / 2. Start again" prompt; never remap
+  // numbers through stale pre-expiry quickChoices (prevents an infinite expired-prompt loop).
+  if (session.status === "expired") return trimmed;
   const data = (session.collectedData as Record<string, unknown>) || {};
   // Never remap numbers when user is entering a custom group size (2–20), typing a department note,
   // toggling numbered special request upgrades, or picking a flight schedule
@@ -583,6 +586,7 @@ async function persistQuickChoices(
   choices: QuickChoice[] | undefined,
   clearFeedback = false,
   displayedQuote?: string,
+  sessionPatch?: Record<string, unknown>,
 ): Promise<AiRegistrationSession> {
   if (!["collecting", "pending_review", "approved", "rejected", "cancelled", "expired"].includes(session.status)) {
     return session;
@@ -595,6 +599,23 @@ async function persistQuickChoices(
 
   const nextData = { ...data };
   let changed = false;
+
+  // Transient state computed while building the reply (e.g. pinned flightDateMenu, auto-opened
+  // flight picker, or sole-flight auto-select) is persisted in this SAME write so a stale
+  // in-memory session can never overwrite it.
+  if (sessionPatch) {
+    for (const [key, value] of Object.entries(sessionPatch)) {
+      if (value === undefined) {
+        if (key in nextData) {
+          delete nextData[key];
+          changed = true;
+        }
+      } else if (JSON.stringify(nextData[key]) !== JSON.stringify(value)) {
+        nextData[key] = value;
+        changed = true;
+      }
+    }
+  }
 
   // /status and resumed sessions may show Final Check while a picker was open.
   // The next number must follow the displayed menu, never toggle a paid upgrade or flight.
@@ -1062,6 +1083,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         channelMessageId: `${msg.channel}:${msg.channelMessageId}`,
         body: msg.type === "text" || msg.type === "button" ? msg.text : undefined,
       });
+      if (recorded.created) {
+        session = await persistQuickChoices(session, [
+          { key: "1", action: "resume" },
+          { key: "2", action: "restart" },
+        ]);
+      }
       return {
         session,
         deduped: !recorded.created,
@@ -1187,7 +1214,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   if (resumed) {
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -1357,6 +1384,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await patchTransientSessionData(session, {
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
+        awaitingSpecialRequest: undefined,
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
       });
       const removed = await unlinkChannel(msg.channel, msg.channelUserId);
       actor = { isLinked: false, actorRole: "user", canDirectBook: false, canChargeApprovedWallet: false };
@@ -1423,6 +1456,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await patchTransientSessionData(session, {
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
+        awaitingSpecialRequest: undefined,
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
       });
       const items = await getRecentActorSubmissions(actor, msg.channel, msg.channelUserId, 5);
       const buttons = menuButtonsForRole(msg.channel, actor, false);
@@ -1465,6 +1504,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       session = await patchTransientSessionData(session, {
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
+        awaitingSpecialRequest: undefined,
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
       });
       const buttons =
         session.status === "pending_review"
@@ -1541,7 +1586,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         ...deepFlightPatch,
       });
       const built = await buildReplyWithChoices(session, actor);
-      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
       const soleDateLine = soleDate ? `\n✈️ Flight Schedule: ${formatFlightScheduleLine(soleDate)}` : "";
       return {
         session,
@@ -1747,6 +1792,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       activeBookingId: undefined,
       activeBookingAction: undefined,
       awaitingDeptInput: undefined,
+      awaitingSpecialRequest: undefined,
+      awaitingBulkCount: undefined,
+      awaitingAgentSelect: undefined,
     });
     const d = (session.collectedData as Record<string, any>) || {};
     const selectedPkg = d.packageId
@@ -1779,7 +1827,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       `• Passport No.: ${d.passportNumber ? maskedPassport(d.passportNumber) : "Pending OCR / review"}`,
     ];
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return {
       session,
       deduped: false,
@@ -1809,7 +1857,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       };
     }
     const built = await buildReplyWithChoices(session, actor);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -1967,7 +2015,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           : `✅ Special request note saved: "${rawNote}"`,
       });
       const built = await buildReplyWithChoices(updated, actor);
-      const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+      const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
       return { session: saved, deduped: false, reply: built.reply };
     }
   }
@@ -2007,7 +2055,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         : built.quickChoices;
       const cancelHint =
         !alreadyHasCancel && !canAppendCancelButton ? "\n\n(Send /cancel anytime to start fresh.)" : "";
-      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote);
+      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
       return {
         session,
         deduped: false,
@@ -2267,7 +2315,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       }
     }
     const built = await buildReplyWithChoices(stepped, actor);
-    stepped = await persistQuickChoices(stepped, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    stepped = await persistQuickChoices(stepped, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: stepped, deduped: false, reply: built.reply };
   }
 
@@ -2288,7 +2336,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     }
     if (isWelcomeTrigger) {
       const built = await buildReplyWithChoices(session, actor, true);
-      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+      session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
       return { session, deduped: false, reply: built.reply };
     }
   }
@@ -2315,7 +2363,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         ? quickChoicesFromButtons(buttons)
         : built.quickChoices;
       const cancelHint = !alreadyHasCancel && !canAppendCancelButton ? "\n\n(Send /cancel anytime to start fresh.)" : "";
-      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote);
+      session = await persistQuickChoices(session, choices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
       return {
         session,
         deduped: false,
@@ -2338,7 +2386,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
     }
     const built = await buildReplyWithChoices(session, actor, true);
-    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session, deduped: false, reply: built.reply };
   }
 
@@ -2563,7 +2611,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const hasStarted = Boolean(data.fullName || data.phone || current.passportImageR2Key || data.bulkId);
       if (hasStarted) {
         const built = await buildReplyWithChoices(current, actor);
-        current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote);
+        current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
         return {
           session: current,
           deduped: false,
@@ -2598,7 +2646,14 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         { id: "/help", label: "Show commands" },
         { id: "/status", label: "Check progress" },
       ];
-      current = await persistQuickChoices(current, quickChoicesFromButtons(buttons));
+      current = await persistQuickChoices(current, quickChoicesFromButtons(buttons), false, undefined, {
+        awaitingSpecialRequest: undefined,
+        awaitingBulkCount: undefined,
+        awaitingAgentSelect: undefined,
+        awaitingFlightDate: undefined,
+        flightDatePage: undefined,
+        flightDateMenu: undefined,
+      });
       return {
         session: current,
         deduped: false,
@@ -2625,6 +2680,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
             packageDateSkipped: undefined,
             awaitingFlightDate: dates.length > 0 ? true : undefined,
             flightDatePage: dates.length > 0 ? 0 : undefined,
+            flightDateMenu: dates.length > 0 ? dates.slice(0, FLIGHT_DATE_PAGE_SIZE).map((d) => d.id) : undefined,
             confirmed: false,
             quickChoices: undefined,
             lastFeedback:
@@ -2633,7 +2689,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
                 : "⚠️ That flight schedule is no longer available. Please review the updated summary before confirming.",
           });
           const built = await buildReplyWithChoices(cleared, actor);
-          const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+          const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
           return { session: saved, deduped: false, reply: built.reply };
         }
       }
@@ -2648,7 +2704,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
             lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
           });
           const built = await buildReplyWithChoices(refreshed, actor);
-          const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote);
+          const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
           return { session: saved, deduped: false, reply: built.reply };
         }
       }
@@ -2713,7 +2769,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   }
 
   const built = await buildReplyWithChoices(current, actor);
-  current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote);
+  current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
   return { session: current, deduped: false, reply: built.reply };
 }
 
@@ -2746,7 +2802,7 @@ async function applySelectedAgent(
 
   if (midDraft) {
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return {
       session: saved,
       deduped: false,
@@ -2809,7 +2865,7 @@ async function handleSwitchToDirect(
 
   if (midDraft) {
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return {
       session: saved,
       deduped: false,
@@ -3001,6 +3057,9 @@ async function renderAgentNoMatch(
   const updated = await mergeCollectedData(session.id, {
     awaitingAgentSelect: true,
     awaitingSpecialRequest: undefined,
+    awaitingFlightDate: undefined,
+    flightDatePage: undefined,
+    flightDateMenu: undefined,
     agentPage: 0,
     agentSearchQuery: undefined,
     awaitingBulkCount: undefined,
@@ -4339,7 +4398,7 @@ async function handleSpecialRequestInput(
       lastFeedback: undefined,
     });
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4695,7 +4754,7 @@ async function renderFlightDatePicker(
       lastFeedback: "This package uses fixed travel dates — no separate flight schedules to choose from.",
     });
     const built = await buildReplyWithChoices(cleared, actor);
-    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4761,7 +4820,7 @@ async function handleFlightDateInput(
       lastFeedback: undefined,
     });
     const built = await buildReplyWithChoices(resetPkg, actor);
-    const saved = await persistQuickChoices(resetPkg, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(resetPkg, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4777,7 +4836,7 @@ async function handleFlightDateInput(
       lastFeedback: undefined,
     });
     const built = await buildReplyWithChoices(cleared, actor);
-    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4801,12 +4860,15 @@ async function handleFlightDateInput(
       awaitingFlightDate: undefined,
       flightDatePage: undefined,
       flightDateMenu: undefined,
+      awaitingAgentSelect: undefined,
+      agentSearchQuery: undefined,
+      agentPage: undefined,
       confirmed: false,
       quickChoices: undefined,
       lastFeedback: "✈️ Flight schedule will be assigned by our staff.",
     });
     const built = await buildReplyWithChoices(updated, actor);
-    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   }
 
@@ -4868,12 +4930,15 @@ async function handleFlightDateInput(
     awaitingFlightDate: undefined,
     flightDatePage: undefined,
     flightDateMenu: undefined,
+    awaitingAgentSelect: undefined,
+    agentSearchQuery: undefined,
+    agentPage: undefined,
     confirmed: false,
     quickChoices: undefined,
     lastFeedback: `✈️ Flight schedule selected: ${formatFlightScheduleLine(chosen)}`,
   });
   const built = await buildReplyWithChoices(updated, actor);
-  const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote);
+  const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
   return { session: saved, deduped: false, reply: built.reply };
 }
 
@@ -4948,7 +5013,16 @@ async function renderStaffBookingHubCard(
     activeBookingId: card.bookingId,
     activeBookingAction: undefined,
     awaitingDeptInput: undefined,
-    ...(shouldSetChoices ? { quickChoices: choices } : {}),
+    ...(shouldSetChoices
+      ? {
+          quickChoices: choices,
+          awaitingBulkCount: undefined,
+          awaitingSpecialRequest: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+        }
+      : {}),
     lastFeedback: undefined,
   });
 
@@ -5080,7 +5154,16 @@ async function handleStaffFindBookingsAction(
     action: `bk_open:${c.bookingId}`,
   }));
   const updated = await patchTransientSessionData(session, {
-    ...(shouldSetChoices ? { quickChoices: choices } : {}),
+    ...(shouldSetChoices
+      ? {
+          quickChoices: choices,
+          awaitingBulkCount: undefined,
+          awaitingSpecialRequest: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+        }
+      : {}),
     activeBookingAction: undefined,
     awaitingDeptInput: undefined,
     lastFeedback: undefined,
@@ -5725,6 +5808,13 @@ async function handleStaffInstantBook(
   if (data.packageDateSkipped === true) {
     return fallbackToReview("flight schedule is set to 'Let staff assign'");
   }
+  if (
+    !data.packageDateId &&
+    typeof data.packageId === "string" &&
+    (await getAvailableFlightDates(data.packageId)).dates.length > 0
+  ) {
+    return fallbackToReview("flight schedule requires staff assignment");
+  }
 
   const cleanedForParse = Object.fromEntries(
     Object.entries(data).filter(
@@ -6172,6 +6262,13 @@ async function handleAgentInstantBook(
   if (data.packageDateSkipped === true) {
     return fallbackToReview("flight schedule is set to 'Let staff assign'");
   }
+  if (
+    !data.packageDateId &&
+    typeof data.packageId === "string" &&
+    (await getAvailableFlightDates(data.packageId)).dates.length > 0
+  ) {
+    return fallbackToReview("flight schedule requires staff assignment");
+  }
 
   const cleanedForParse = Object.fromEntries(
     Object.entries(data).filter(
@@ -6513,7 +6610,7 @@ async function handleNormalUserSmartAutoApprove(
       };
     }
     const built = await buildReplyWithChoices(submitted, actor);
-    const saved = await persistQuickChoices(submitted, built.quickChoices, built.hadFeedback, built.displayedQuote);
+    const saved = await persistQuickChoices(submitted, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
     return { session: saved, deduped: false, reply: built.reply };
   };
 
@@ -6522,6 +6619,13 @@ async function handleNormalUserSmartAutoApprove(
     return fallbackToManualReview("package set to 'Let staff choose'");
   }
   if (data.packageDateSkipped === true) {
+    return fallbackToManualReview("flight schedule requires staff assignment");
+  }
+  if (
+    !data.packageDateId &&
+    typeof data.packageId === "string" &&
+    (await getAvailableFlightDates(data.packageId)).dates.length > 0
+  ) {
     return fallbackToManualReview("flight schedule requires staff assignment");
   }
 
@@ -6816,7 +6920,14 @@ async function buildReplyWithChoices(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
   showWelcomeGuide = false,
-): Promise<{ reply?: OutboundReply; quickChoices?: QuickChoice[]; availableSelections?: string[]; displayedQuote?: string; hadFeedback?: boolean }> {
+): Promise<{
+  reply?: OutboundReply;
+  quickChoices?: QuickChoice[];
+  availableSelections?: string[];
+  displayedQuote?: string;
+  hadFeedback?: boolean;
+  sessionPatch?: Record<string, unknown>;
+}> {
   if (session.status === "pending_review") {
     const data = (session.collectedData as Record<string, any>) || {};
     const isAgent = data.actorRole === "agent" || actor.actorRole === "agent";
@@ -6835,35 +6946,72 @@ async function buildReplyWithChoices(
     return { reply, quickChoices: quickChoicesFromButtons(buttons), hadFeedback: Boolean(data.lastFeedback) };
   }
 
-  const data = (session.collectedData as Record<string, any>) || {};
+  const data: Record<string, any> = { ...((session.collectedData as Record<string, any>) || {}) };
   const bulkTag = data.bulkId ? ` (Pilgrim ${data.bulkIndex} of ${data.bulkSize})` : "";
   const hadFeedback = typeof data.lastFeedback === "string" && Boolean(data.lastFeedback.trim());
-  const feedbackPrefix = hadFeedback ? `${data.lastFeedback.trim()}\n\n` : "";
+  let feedbackPrefix = hadFeedback ? `${data.lastFeedback.trim()}\n\n` : "";
+  let sessionPatch: Record<string, unknown> | undefined;
 
-  // Render active Flight Schedule Picker before step prompt whenever awaitingFlightDate is set
+  // Render active Flight Schedule Picker (or re-open it if a package with >=2 open schedules
+  // had awaitingFlightDate cleared by /menu, /special, /for_agent, or inline phone: correction)
   if (
     session.status === "collecting" &&
-    data.awaitingFlightDate &&
     typeof data.packageId === "string" &&
     data.packageId !== "staff_assign"
   ) {
-    const { pkg, dates } = await getAvailableFlightDates(data.packageId);
-    if (pkg && dates.length > 0) {
-      const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
-      const builtFlight = buildFlightDatePickerPayload({
-        session,
-        pkgName: pkg.name,
-        dates,
-        page: requestedPage,
-        selectedDateId: typeof data.packageDateId === "string" ? data.packageDateId : undefined,
-        bulkTag,
-        feedbackPrefix,
-        hadFeedback,
-      });
-      if (JSON.stringify(data.flightDateMenu) !== JSON.stringify(builtFlight.flightDateMenu)) {
-        await patchTransientSessionData(session, { flightDateMenu: builtFlight.flightDateMenu }).catch(() => {});
+    const needsFlightCheck =
+      Boolean(data.awaitingFlightDate) ||
+      (!data.packageDateId &&
+        !data.packageDateSkipped &&
+        !data.awaitingSpecialRequest &&
+        !data.awaitingAgentSelect &&
+        !data.awaitingBulkCount &&
+        (session.currentStep === "awaiting_passport_image" || session.currentStep === "awaiting_confirmation"));
+
+    if (needsFlightCheck) {
+      const { pkg, dates } = await getAvailableFlightDates(data.packageId);
+      if (pkg && dates.length === 1 && !data.awaitingFlightDate) {
+        const sole = dates[0];
+        const depCity = extractDepartureCity(sole.outboundRoute);
+        data.packageDateId = sole.id;
+        if (depCity) data.departureCity = depCity;
+        sessionPatch = {
+          packageDateId: sole.id,
+          departureCity: depCity,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+        };
+        feedbackPrefix = `${feedbackPrefix}✈️ Flight schedule selected: ${formatFlightScheduleLine(sole)}\n\n`;
+      } else if (pkg && dates.length > 0 && (data.awaitingFlightDate || dates.length >= 2)) {
+        const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
+        const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
+        const safePage = Math.max(0, Math.min(totalPages - 1, requestedPage));
+        const builtFlight = buildFlightDatePickerPayload({
+          session,
+          pkgName: pkg.name,
+          dates,
+          page: safePage,
+          selectedDateId: typeof data.packageDateId === "string" ? data.packageDateId : undefined,
+          bulkTag,
+          feedbackPrefix,
+          hadFeedback,
+        });
+        return {
+          ...builtFlight,
+          sessionPatch: {
+            awaitingFlightDate: true,
+            flightDatePage: safePage,
+            flightDateMenu: builtFlight.flightDateMenu,
+          },
+        };
+      } else if (data.awaitingFlightDate) {
+        sessionPatch = {
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+        };
       }
-      return builtFlight;
     }
   }
 
@@ -7026,6 +7174,7 @@ async function buildReplyWithChoices(
           text: `${warnPrefix}Step 4 of 4${bulkTag} — Please send a clear photo of the passport's data page (good lighting, all 4 corners visible, no glare).`,
         },
         hadFeedback,
+        ...(sessionPatch ? { sessionPatch } : {}),
       };
     }
 
@@ -7193,6 +7342,7 @@ async function buildReplyWithChoices(
         reply: { text: summaryLines.join("\n"), buttons },
         quickChoices: quickChoicesFromButtons(buttons),
         hadFeedback,
+        ...(sessionPatch ? { sessionPatch } : {}),
       };
     }
 

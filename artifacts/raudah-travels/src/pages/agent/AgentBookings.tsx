@@ -228,9 +228,9 @@ export default function AgentBookings() {
   const walletBalance = walletData?.balance ?? 0;
 
   const openRecordPayment = (b: AgentClient) => {
-    const balance = b.totalPrice - b.amountPaid;
+    const balance = Math.round(Math.max(0, b.totalPrice - b.amountPaid) * 100) / 100;
     setRecordPayBooking(b);
-    setRecordPayAmount(balance > 0 ? balance.toString() : "");
+    setRecordPayAmount(balance > 0 ? balance.toFixed(2) : "");
     setRecordPayMethod("bank_transfer");
     setRecordPayRef("");
     setRecordPayNotes("");
@@ -555,7 +555,7 @@ export default function AgentBookings() {
             </DialogTitle>
           </DialogHeader>
           {recordPayBooking && (() => {
-            const balance = recordPayBooking.totalPrice - recordPayBooking.amountPaid;
+            const balance = Math.round(Math.max(0, recordPayBooking.totalPrice - recordPayBooking.amountPaid) * 100) / 100;
             return (
             <div className="space-y-4 mt-2">
               <div className="bg-[#F0F2FF] rounded-xl p-3">
@@ -620,6 +620,8 @@ export default function AgentBookings() {
                 <Label className="text-xs font-bold text-[#64748B]">Amount (₦)</Label>
                 <Input
                   type="number"
+                  min="0.01"
+                  step="0.01"
                   placeholder="Enter amount"
                   value={recordPayAmount}
                   onChange={(e) => setRecordPayAmount(e.target.value)}
@@ -716,7 +718,7 @@ export default function AgentBookings() {
                         <div className="text-right">
                           <p className="text-xs text-[#94A3B8]">Total: <span className="font-bold text-[#1C1F66]">₦{hBooking.totalPrice.toLocaleString()}</span></p>
                           <p className="text-xs text-[#94A3B8]">Paid: <span className="font-bold text-emerald-600">₦{hBooking.amountPaid.toLocaleString()}</span></p>
-                          <p className="text-xs text-[#94A3B8]">Balance: <span className="font-bold text-[#FF3B00]">₦{(hBooking.totalPrice - hBooking.amountPaid).toLocaleString()}</span></p>
+                          <p className="text-xs text-[#94A3B8]">Balance: <span className="font-bold text-[#FF3B00]">₦{(Math.round(Math.max(0, hBooking.totalPrice - hBooking.amountPaid) * 100) / 100).toLocaleString()}</span></p>
                         </div>
                       </div>
                       {(() => {

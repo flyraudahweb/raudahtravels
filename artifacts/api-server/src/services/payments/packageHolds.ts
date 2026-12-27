@@ -449,7 +449,7 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
                 }
               : {}),
           },
-          `unpaid_reminder:${booking.id}:${recipient.channel}:${recipient.channelUserId}`,
+          `unpaid_reminder:${booking.id}:${booking.capacityHoldExpiresAt.getTime()}:${recipient.channel}:${recipient.channelUserId}`,
           recipient.sessionId,
           tx,
         );
@@ -543,22 +543,49 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
  * reservation hold expires, notifying the pilgrim on WhatsApp/Telegram, in-app, and email.
  */
 export async function expirePackageHolds() {
+  const hasWalletApprovalsTable = await hasTable("wallet_approvals", db);
   const expired = and(
     eq(bookings.status, "pending"),
     eq(bookings.isArchived, false),
     isNull(bookings.parentBookingId),
     eq(bookings.amountPaid, "0"),
+    isNotNull(bookings.capacityHoldExpiresAt),
     sql`${bookings.capacityHoldExpiresAt} <= now()`,
     sql`NOT EXISTS (
       SELECT 1 FROM payments p
       LEFT JOIN bookings child ON child.id = p.booking_id
-      WHERE (p.booking_id = ${bookings.id} OR child.parent_booking_id = ${bookings.id})
+      WHERE (
+          p.booking_id = ${bookings.id}
+          OR (child.parent_booking_id = ${bookings.id} AND child.is_archived = false AND child.status <> 'cancelled')
+        )
         AND p.is_archived = false
-        AND p.status = 'pending'
-        AND p.method <> 'paystack'
-        AND p.proof_url IS NOT NULL
-        AND btrim(p.proof_url) <> ''
+        AND (
+          p.status = 'verified'
+          OR (p.status = 'pending' AND p.method <> 'paystack' AND p.proof_url IS NOT NULL AND btrim(p.proof_url) <> '')
+        )
     )`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM bookings child
+      WHERE child.parent_booking_id = ${bookings.id}
+        AND child.is_archived = false
+        AND child.status <> 'cancelled'
+        AND (child.status <> 'pending' OR child.amount_paid::numeric > 0)
+    )`,
+    ...(hasWalletApprovalsTable
+      ? [
+          sql`NOT EXISTS (
+            SELECT 1 FROM wallet_approvals wa
+            LEFT JOIN bookings child ON child.id = wa.booking_id
+            WHERE (
+                wa.booking_id = ${bookings.id}
+                OR (child.parent_booking_id = ${bookings.id} AND child.is_archived = false AND child.status <> 'cancelled')
+              )
+              AND wa.revoked_at IS NULL
+              AND wa.spent_at IS NULL
+              AND wa.expires_at > now()
+          )`,
+        ]
+      : []),
   );
   const candidates = await db.select({ id: bookings.id }).from(bookings)
     .where(expired).orderBy(asc(bookings.updatedAt)).limit(5);
@@ -722,7 +749,7 @@ export async function expirePackageHolds() {
           recipient.channel,
           recipient.channelUserId,
           { text: lines.join("\n"), suppressButtonMenu: true },
-          `booking_expired:${booking.id}:${recipient.channel}:${recipient.channelUserId}`,
+          `booking_expired:${booking.id}:${booking.capacityHoldExpiresAt?.getTime() ?? 0}:${recipient.channel}:${recipient.channelUserId}`,
           recipient.sessionId,
           tx,
         );

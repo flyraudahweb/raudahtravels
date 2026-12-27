@@ -1045,7 +1045,9 @@ export async function lookupTravelportHotelBooking(
     reservation?.Receipt?.some?.(
       (r: any) =>
         String(r?.["@type"] || "").toLowerCase().includes("cancel") ||
-        String(r?.Confirmation?.status || "").toLowerCase() === "cancelled",
+        ["cancelled", "canceled"].includes(
+          String(r?.Confirmation?.status || "").toLowerCase(),
+        ),
     ),
   );
   const priceDetail = reservation?.Offer?.[0]?.Price;

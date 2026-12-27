@@ -64,7 +64,13 @@ export async function detectDuplicate(
     const bookingMatches = await db
       .select({ id: bookingsTable.id, fullName: bookingsTable.fullName, passportNumber: bookingsTable.passportNumber })
       .from(bookingsTable)
-      .where(sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${passport}`);
+      .where(
+        and(
+          eq(bookingsTable.isArchived, false),
+          ne(bookingsTable.status, "cancelled"),
+          sql`UPPER(REGEXP_REPLACE(${bookingsTable.passportNumber}, '[^A-Za-z0-9]', '', 'g')) = ${passport}`,
+        ),
+      );
     for (const m of bookingMatches) {
       confirmed.push({ source: "booking", id: m.id, reason: "exact_passport_match", fullName: m.fullName });
     }
@@ -88,11 +94,30 @@ export async function detectDuplicate(
 
   /* ── Tier: duplicate_confirmed — identical passport image hash ── */
   if (candidate.passportImageHash) {
-    const rows = await db.select({ id: aiRegistrationSubmissionsTable.id })
+    const rows = await db
+      .select({
+        id: aiRegistrationSubmissionsTable.id,
+        bookingId: aiRegistrationSubmissionsTable.bookingId,
+        bookingStatus: bookingsTable.status,
+        bookingIsArchived: bookingsTable.isArchived,
+      })
       .from(aiRegistrationSubmissionsTable)
-      .where(and(eq(aiRegistrationSubmissionsTable.passportImageHash, candidate.passportImageHash),
-        candidate.excludeSessionId ? sql`${aiRegistrationSubmissionsTable.sessionId} <> ${candidate.excludeSessionId}` : undefined));
-    for (const row of rows) confirmed.push({ source: "submission", id: row.id, reason: "identical_passport_image" });
+      .leftJoin(bookingsTable, eq(aiRegistrationSubmissionsTable.bookingId, bookingsTable.id))
+      .where(
+        and(
+          eq(aiRegistrationSubmissionsTable.passportImageHash, candidate.passportImageHash),
+          ne(aiRegistrationSubmissionsTable.status, "rejected"),
+          candidate.excludeSessionId
+            ? sql`${aiRegistrationSubmissionsTable.sessionId} <> ${candidate.excludeSessionId}`
+            : undefined,
+        ),
+      );
+    for (const row of rows) {
+      if (row.bookingId && (row.bookingStatus === "cancelled" || row.bookingIsArchived === true)) {
+        continue;
+      }
+      confirmed.push({ source: "submission", id: row.id, reason: "identical_passport_image" });
+    }
   }
 
   if (email) {
@@ -101,6 +126,7 @@ export async function detectDuplicate(
       .from(bookingsTable)
       .where(
         and(
+          eq(bookingsTable.isArchived, false),
           sql`LOWER(TRIM(${bookingsTable.email})) = ${email}`,
           or(eq(bookingsTable.status, "pending"), eq(bookingsTable.status, "confirmed")),
         ),
@@ -119,7 +145,13 @@ export async function detectDuplicate(
     const dobMatches = await db
       .select({ id: bookingsTable.id, fullName: bookingsTable.fullName, dateOfBirth: bookingsTable.dateOfBirth })
       .from(bookingsTable)
-      .where(eq(bookingsTable.dateOfBirth, dob));
+      .where(
+        and(
+          eq(bookingsTable.isArchived, false),
+          ne(bookingsTable.status, "cancelled"),
+          eq(bookingsTable.dateOfBirth, dob),
+        ),
+      );
     for (const m of dobMatches) {
       const score = similarity(name, normalizeName(m.fullName));
       if (score >= NAME_SIMILARITY_THRESHOLD) {
@@ -133,7 +165,13 @@ export async function detectDuplicate(
     const phoneMatches = await db
       .select({ id: bookingsTable.id, fullName: bookingsTable.fullName, passportNumber: bookingsTable.passportNumber, phone: bookingsTable.phone, batchId: bookingsTable.batchId })
       .from(bookingsTable)
-      .where(sql`RIGHT(REGEXP_REPLACE(${bookingsTable.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`);
+      .where(
+        and(
+          eq(bookingsTable.isArchived, false),
+          ne(bookingsTable.status, "cancelled"),
+          sql`RIGHT(REGEXP_REPLACE(${bookingsTable.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`,
+        ),
+      );
     for (const m of phoneMatches) {
       if (candidate.excludeBatchId && m.batchId === candidate.excludeBatchId) continue;
       const existingPassport = normalizePassport(m.passportNumber);

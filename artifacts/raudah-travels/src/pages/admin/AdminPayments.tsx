@@ -1,5 +1,5 @@
 import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useListPayments, getListPaymentsQueryKey, useVerifyPayment } from "@workspace/api-client-react";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -223,8 +223,9 @@ function OutstandingBalancesTab() {
   };
 
   const openRecordDialog = (b: OutstandingBooking) => {
+    const roundedBal = Math.round(Math.max(0, Number(b.balance || 0)) * 100) / 100;
     setRecordBooking(b);
-    setRpAmount(String(b.balance));
+    setRpAmount(roundedBal > 0 ? roundedBal.toFixed(2) : "");
     setRpMethod("cash");
     setRpReference("");
     setRpNotes("");
@@ -449,9 +450,10 @@ function OutstandingBalancesTab() {
                   type="number"
                   value={rpAmount}
                   onChange={e => setRpAmount(e.target.value)}
-                  min={1}
+                  min="0.01"
+                  step="0.01"
                   className="mt-1.5 w-full px-3 py-2.5 text-sm rounded-xl border border-[#DCE3F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#2D3199]/20 focus:border-[#2D3199]"
-                  placeholder="0"
+                  placeholder="0.00"
                 />
               </div>
 
@@ -625,11 +627,19 @@ export default function AdminPayments() {
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [viewingProof, setViewingProof] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [page, setPage] = useState(1);
   const [filterArchived, setFilterArchived] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Reinstate rejected payment state
   const [reinstateId, setReinstateId] = useState<string | null>(null);
@@ -646,6 +656,7 @@ export default function AdminPayments() {
   };
   if (statusFilter !== "all") params.status = statusFilter;
   if (filterArchived) params.archived = "true";
+  if (debouncedSearch) params.search = debouncedSearch;
 
   // ── True aggregate stats (independent of pagination) ──
   const { data: statsData, isError: statsError, refetch: reloadStats } = useQuery<{
@@ -667,18 +678,7 @@ export default function AdminPayments() {
   const [isGatewayVerifying, setIsGatewayVerifying] = useState(false);
   const allPayments = data?.payments || [];
   const reviewingPayment = allPayments.find(payment => payment.id === verifyingId);
-
-  const payments = search.trim()
-    ? allPayments.filter(p => {
-        const q = search.toLowerCase();
-        return (
-          p.reference?.toLowerCase().includes(q) ||
-          p.booking?.user?.fullName?.toLowerCase().includes(q) ||
-          p.method.toLowerCase().includes(q) ||
-          String(p.amount).includes(q)
-        );
-      })
-    : allPayments;
+  const payments = allPayments;
 
   const totalPayments = data?.total ?? allPayments.length;
   const totalPages = Math.max(1, Math.ceil(totalPayments / PAGE_SIZE));
@@ -699,6 +699,7 @@ export default function AdminPayments() {
         toast({ title: "Payment verified with Paystack" });
         await qc.invalidateQueries({ queryKey: ["/api/payments"] });
         await qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+        await qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
         setVerifyingId(null); setNotes("");
       } catch (error) {
         toast({ title: "Payment remains unverified", description: error instanceof Error ? error.message : "Try again later", variant: "destructive" });
@@ -710,9 +711,17 @@ export default function AdminPayments() {
         toast({ title: action === "verified" ? "Payment verified ✓" : "Payment rejected" });
         qc.invalidateQueries({ queryKey: ["/api/payments"] });
         qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+        qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
         setVerifyingId(null); setNotes("");
       },
-      onError: () => toast({ title: "Action failed", variant: "destructive" }),
+      onError: (err: any) => {
+        const serverMsg =
+          err?.data?.error ||
+          err?.data?.message ||
+          (err instanceof Error ? err.message : undefined) ||
+          "Action failed";
+        toast({ title: "Action failed", description: serverMsg, variant: "destructive" });
+      },
     });
   };
 
@@ -733,6 +742,7 @@ export default function AdminPayments() {
       toast({ title: "Payment reinstated", description: "The payment is now pending review again." });
       qc.invalidateQueries({ queryKey: ["/api/payments"] });
       qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+      qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
       setReinstateId(null);
       setReinstateReason("");
     } catch (e: any) {
@@ -968,7 +978,10 @@ export default function AdminPayments() {
                           </button>
                         )}
 
-                        {payment.status === "rejected" && (
+                        {payment.status === "rejected" &&
+                          !filterArchived &&
+                          !(payment as any).isArchived &&
+                          (payment.method === "bank_transfer" || payment.method === "cash") && (
                           <button onClick={() => { setReinstateId(payment.id); setReinstateReason(""); }}
                             className="flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl transition-colors"
                             data-testid={`button-reinstate-${payment.id}`}>

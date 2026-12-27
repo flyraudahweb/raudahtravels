@@ -56,7 +56,7 @@ import {
   packageSalesModeAllowed, packageVerificationKey, paystackKeyFingerprint, retireExpiredPackageCheckouts,
 } from "../services/payments/packagePaystack";
 import { claimPaystackSettlement } from "../services/payments/paystackSettlement";
-import { confirmPaidGroup } from "../services/payments/packageConfirmation";
+import { confirmPaidGroup, packageDependants } from "../services/payments/packageConfirmation";
 import { otaAppOrigin } from "../services/ota/appOrigin";
 
 const router = Router();
@@ -155,6 +155,12 @@ router.get("/payments/receipts/FlyRaudah.pdf", async (req, res) => {
 });
 
 const getProfileByClerkId = activeBookingProfile;
+
+const VALID_PAYMENT_STATUSES = ["pending", "verified", "rejected", "refunded"] as const;
+
+function bookingBalanceNgn(booking: { totalPrice: string; amountPaid: string }): number {
+  return Number((Math.max(0, packageBalanceKobo(booking)) / 100).toFixed(2));
+}
 
 function parsePagination(
   rawLimit: string | undefined,
@@ -279,22 +285,45 @@ router.get("/payments", async (req, res) => {
     bookingId,
     status,
     archived,
+    search,
     limit,
     offset,
   } = req.query as Record<string, string>;
   const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 50);
   const isAdmin = (await hasStaffGrant(profile, "payments"));
 
+  if (status !== undefined && status !== "") {
+    if (!(VALID_PAYMENT_STATUSES as readonly string[]).includes(status)) {
+      return res.status(400).json({ error: `Invalid status. Allowed: ${VALID_PAYMENT_STATUSES.join(", ")}` });
+    }
+  }
+
   const conditions: any[] = [];
   if (!isAdmin) conditions.push(eq(paymentsTable.userId, profile.id));
   if (bookingId) conditions.push(eq(paymentsTable.bookingId, bookingId));
-  if (status) conditions.push(eq(paymentsTable.status, status as any));
+  if (status) conditions.push(eq(paymentsTable.status, status as (typeof VALID_PAYMENT_STATUSES)[number]));
   if (archived === "true") {
     conditions.push(eq(paymentsTable.isArchived, true));
   } else {
-    conditions.push(eq(paymentsTable.isArchived, false));
-    if (isAdmin) conditions.push(eq(bookingsTable.isArchived, false),
-      sql`(${paymentsTable.status} <> 'pending' OR (${paymentsTable.checkoutRetiredAt} IS NULL AND (${paymentsTable.checkoutExpiresAt} IS NULL OR ${paymentsTable.checkoutExpiresAt} > now())))`);
+    conditions.push(
+      eq(paymentsTable.isArchived, false),
+      eq(bookingsTable.isArchived, false),
+      sql`(${paymentsTable.status} <> 'pending' OR (${paymentsTable.checkoutRetiredAt} IS NULL AND (${paymentsTable.checkoutExpiresAt} IS NULL OR ${paymentsTable.checkoutExpiresAt} > now())))`,
+    );
+  }
+  const trimmedSearch = typeof search === "string" ? search.trim() : "";
+  if (trimmedSearch) {
+    const q = `%${trimmedSearch}%`;
+    conditions.push(
+      sql`(
+        COALESCE(${paymentsTable.reference}, '') ILIKE ${q}
+        OR ${paymentsTable.method}::text ILIKE ${q}
+        OR COALESCE(${bookingsTable.fullName}, '') ILIKE ${q}
+        OR COALESCE(${bookingsTable.reference}, '') ILIKE ${q}
+        OR COALESCE(${profilesTable.fullName}, '') ILIKE ${q}
+        OR ${paymentsTable.amount}::text ILIKE ${q}
+      )`,
+    );
   }
 
   const where = conditions.length ? and(...conditions) : undefined;
@@ -309,6 +338,7 @@ router.get("/payments", async (req, res) => {
         packageId: bookingsTable.packageId,
         roomPreference: bookingsTable.roomPreference,
         specialRequestAddons: bookingsTable.specialRequestAddons,
+        customData: bookingsTable.customData,
         totalPrice: bookingsTable.totalPrice,
         amountPaid: bookingsTable.amountPaid,
         roomSurcharge: bookingsTable.roomSurcharge,
@@ -347,10 +377,19 @@ router.get("/payments", async (req, res) => {
     .select({ count: sql<number>`count(*)` })
     .from(paymentsTable)
     .leftJoin(bookingsTable, eq(paymentsTable.bookingId, bookingsTable.id))
+    .leftJoin(profilesTable, eq(paymentsTable.userId, profilesTable.id))
     .where(where);
 
   const payments = rows.map((r) => {
     const hasBooking = Boolean(r.booking?.id);
+    const bookingCd =
+      r.booking?.customData &&
+      typeof r.booking.customData === "object" &&
+      !Array.isArray(r.booking.customData)
+        ? (r.booking.customData as Record<string, unknown>)
+        : null;
+    const rawChildrenExtra = Number(bookingCd?.childrenExtra ?? 0);
+    const childrenExtra = Number.isFinite(rawChildrenExtra) ? rawChildrenExtra : 0;
     const summary =
       hasBooking && r.booking && r.pkg?.name
         ? buildSummaryFromRecords({
@@ -382,6 +421,7 @@ router.get("/payments", async (req, res) => {
             totalPrice: Number(r.booking.totalPrice),
             amountPaid: Number(r.booking.amountPaid),
             roomSurcharge: Number(r.booking.roomSurcharge ?? 0),
+            childrenExtra,
             roomPreference: r.booking.roomPreference,
             roomType: summary?.roomType ?? null,
             user: r.user
@@ -592,7 +632,7 @@ router.get("/payments/outstanding", async (req, res) => {
     ...r.booking,
     totalPrice: Number(r.booking.totalPrice),
     amountPaid: Number(r.booking.amountPaid),
-    balance: Number(r.booking.totalPrice) - Number(r.booking.amountPaid),
+    balance: bookingBalanceNgn(r.booking),
     packageName: r.packageName,
     packageType: r.packageType,
     agentName: r.agentName,
@@ -735,8 +775,7 @@ router.put("/payments/:id/verify", async (req, res) => {
         Number(confirmedBooking.amountPaid) >=
           Number(confirmedBooking.totalPrice);
       const balance = confirmedBooking
-        ? Number(confirmedBooking.totalPrice) -
-          Number(confirmedBooking.amountPaid)
+        ? bookingBalanceNgn(confirmedBooking)
         : 0;
       setImmediate(() =>
         createNotification(
@@ -1376,7 +1415,15 @@ async function settleOnlinePayment(
         eventType: "payment_reconciliation_required",
         metadata: {
           superseded: Boolean(current.checkoutRetiredAt),
-          excess: Math.max(0, Number(booking.amountPaid) - Number(booking.totalPrice)),
+          excess: Number(
+            (
+              Math.max(
+                0,
+                Math.round(Number(booking.amountPaid) * 100) -
+                  Math.round(Number(booking.totalPrice) * 100),
+              ) / 100
+            ).toFixed(2),
+          ),
           reference: payment.reference,
           bookingStatus: booking.status,
           amountPaid: booking.amountPaid,
@@ -1578,7 +1625,7 @@ router.post("/payments/paystack/webhook", async (req, res) => {
 // ── Public Paystack return page for Telegram / WhatsApp channel checkouts ────
 router.get("/payments/paystack/channel-return", async (req, res) => {
   const ref = String(req.query.reference || req.query.trxref || "").trim();
-  type ChannelReturnOutcome = "confirmed" | "reconciliation" | "failed" | "pending";
+  type ChannelReturnOutcome = "confirmed" | "reconciliation" | "refunded" | "failed" | "pending";
   let outcome: ChannelReturnOutcome = "pending";
   let bookingRef = "";
   let paidDisplay = "";
@@ -1587,28 +1634,49 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
     bookingStatus: string | null,
     bookingArchived: boolean,
     paymentArchived: boolean,
-  ) => bookingStatus === "cancelled" || bookingArchived || paymentArchived;
+    overpaid: boolean,
+  ) => bookingStatus === "cancelled" || bookingArchived || paymentArchived || overpaid;
   if (isPaystackReference(ref)) {
     try {
       const payment = await registeredOnlinePayment(ref);
       if (payment) {
         let bookingStatus: string | null = null;
         let bookingArchived = false;
+        let overpaid = false;
         if (payment.bookingId) {
           const existingBooking = await db.query.bookingsTable.findFirst({
             where: eq(bookingsTable.id, payment.bookingId),
-            columns: { reference: true, aiSessionId: true, status: true, isArchived: true },
+            columns: {
+              reference: true,
+              aiSessionId: true,
+              status: true,
+              isArchived: true,
+              totalPrice: true,
+              amountPaid: true,
+            },
           });
           bookingRef = existingBooking?.reference || "";
           aiSessionId = existingBooking?.aiSessionId || null;
           bookingStatus = existingBooking?.status ?? null;
           bookingArchived = Boolean(existingBooking?.isArchived);
+          overpaid = Boolean(
+            existingBooking &&
+              Number(existingBooking.amountPaid) > Number(existingBooking.totalPrice),
+          );
         }
         if (payment.status === "verified") {
           paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
-          outcome = needsReconciliation(bookingStatus, bookingArchived, Boolean(payment.isArchived))
+          outcome = needsReconciliation(
+            bookingStatus,
+            bookingArchived,
+            Boolean(payment.isArchived),
+            overpaid,
+          )
             ? "reconciliation"
             : "confirmed";
+        } else if (payment.status === "refunded") {
+          paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
+          outcome = "refunded";
         } else {
           const { secretKey } = await getPaystackKeys();
           const verificationKey = packageVerificationKey(payment, secretKey);
@@ -1627,12 +1695,16 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
             aiSessionId = result.booking?.aiSessionId || aiSessionId;
             bookingStatus = result.booking?.status ?? bookingStatus;
             bookingArchived = result.booking ? Boolean(result.booking.isArchived) : bookingArchived;
+            overpaid = result.booking
+              ? Number(result.booking.amountPaid) > Number(result.booking.totalPrice)
+              : overpaid;
             paidDisplay = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
             if (result.payment.status === "verified") {
               outcome = needsReconciliation(
                 bookingStatus,
                 bookingArchived,
                 Boolean(result.payment.isArchived),
+                overpaid,
               )
                 ? "reconciliation"
                 : "confirmed";
@@ -1725,6 +1797,18 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
       statusClass: "val-warn",
       amountLabel: "Amount Recorded",
       amountClass: "val-warn",
+    },
+    refunded: {
+      title: "Payment Refunded",
+      subtitle: `Your payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been refunded. Please return to your chat if you need assistance with a new booking or payment.`,
+      icon: "↩",
+      iconBg: "#F1F5F9",
+      iconColor: "#475569",
+      iconBorder: "#CBD5E1",
+      statusLabel: "Refunded",
+      statusClass: "val-warn",
+      amountLabel: "Amount Refunded",
+      amountClass: "",
     },
     failed: {
       title: "Payment Not Completed",
@@ -1911,7 +1995,7 @@ router.post("/payments/admin-record", async (req, res) => {
   if (
     !Number.isFinite(parsedAmount) ||
     parsedAmount <= 0 ||
-    !/^\d+(\.\d{1,2})?$/.test(String(amount))
+    !/^\d+(\.\d{1,2})?$/.test(String(amount).trim())
   ) {
     return res.status(400).json({ error: "Amount must be a positive number" });
   }
@@ -1937,7 +2021,7 @@ router.post("/payments/admin-record", async (req, res) => {
       updatedBooking = charged.booking;
       booking = charged.booking;
       replayed = charged.replayed;
-      outstandingBalance = Number(booking.totalPrice) - Number(booking.amountPaid);
+      outstandingBalance = bookingBalanceNgn(booking);
     } catch (error) {
       if (error instanceof WalletApprovalError) {
         return res.status(error.status).json({ error: error.message });
@@ -1977,7 +2061,7 @@ router.post("/payments/admin-record", async (req, res) => {
           .update(JSON.stringify([actorAgent!.id, bookingId, checkoutId.toLowerCase()]))
           .digest("hex")
       : undefined;
-    outstandingBalance = Number(booking.totalPrice) - Number(booking.amountPaid);
+    outstandingBalance = bookingBalanceNgn(booking);
 
     try {
       await db.transaction(async (tx) => {
@@ -2051,7 +2135,7 @@ router.post("/payments/admin-record", async (req, res) => {
             (Array.isArray(lockResult) ? lockResult[0] : null);
           if (!walletRow) throw new OnlinePaymentError("Wallet not found");
           const currentBalance = Number((walletRow as any).balance);
-          if (currentBalance < parsedAmount)
+          if (Math.round(currentBalance * 100) < Math.round(parsedAmount * 100))
             throw new OnlinePaymentError("Insufficient wallet balance");
 
           // Debit wallet
@@ -2172,8 +2256,8 @@ router.post("/payments/admin-record", async (req, res) => {
       updatedBooking &&
       Number(updatedBooking.amountPaid) >= Number(updatedBooking.totalPrice);
     const balance = updatedBooking
-      ? Number(updatedBooking.totalPrice) - Number(updatedBooking.amountPaid)
-      : outstandingBalance - parsedAmount;
+      ? bookingBalanceNgn(updatedBooking)
+      : Number((Math.max(0, Math.round((outstandingBalance - parsedAmount) * 100)) / 100).toFixed(2));
     if (shouldVerify) {
       setImmediate(() =>
         createNotification(
@@ -2268,9 +2352,7 @@ router.post("/payments/admin-record", async (req, res) => {
           status: updatedBooking.status,
           totalPrice: Number(updatedBooking.totalPrice),
           amountPaid: Number(updatedBooking.amountPaid),
-          balance:
-            Number(updatedBooking.totalPrice) -
-            Number(updatedBooking.amountPaid),
+          balance: bookingBalanceNgn(updatedBooking),
         }
       : null,
   });
@@ -2335,7 +2417,7 @@ router.get("/payments/booking/:bookingId", async (req, res) => {
       fullName: booking.fullName,
       totalPrice: Number(booking.totalPrice),
       amountPaid: Number(booking.amountPaid),
-      balance: Number(booking.totalPrice) - Number(booking.amountPaid),
+      balance: bookingBalanceNgn(booking),
       status: booking.status,
     },
   });
@@ -2358,7 +2440,11 @@ router.put("/payments/:id/archive", async (req, res) => {
   await db.transaction(async (tx) => {
     const record = await tx.query.paymentsTable.findFirst({ where: eq(paymentsTable.id, req.params.id) });
     if (!record) return;
-    await tx.execute(sql`SELECT id FROM bookings WHERE id = ${record.bookingId} FOR UPDATE`);
+    const [lockedBooking] = await tx
+      .select()
+      .from(bookingsTable)
+      .where(eq(bookingsTable.id, record.bookingId))
+      .for("update");
     const current = await tx.query.paymentsTable.findFirst({ where: eq(paymentsTable.id, record.id) });
     if (!current) return;
     if (current.method === "wallet" && current.status === "verified") {
@@ -2384,15 +2470,81 @@ router.put("/payments/:id/archive", async (req, res) => {
     updatedPayment = payment;
 
     // BUG FIX: Recalculate amountPaid from SUM of non-archived verified payments (idempotent).
-    if (payment.status === "verified" && payment.bookingId) {
+    if (payment.status === "verified" && payment.bookingId && lockedBooking) {
+      const [sumRow] = await tx
+        .select({
+          paid: sql<string>`COALESCE(SUM(${paymentsTable.amount}::numeric), 0)`,
+        })
+        .from(paymentsTable)
+        .where(
+          and(
+            eq(paymentsTable.bookingId, payment.bookingId),
+            eq(paymentsTable.status, "verified"),
+            eq(paymentsTable.isArchived, false),
+          ),
+        );
+      const remainingPaidKobo = Math.round(Number(sumRow?.paid ?? 0) * 100);
+      const totalPriceKobo = Math.round(Number(lockedBooking.totalPrice) * 100);
+      const keepExistingStatus =
+        lockedBooking.status === "cancelled" ||
+        lockedBooking.status === "completed" ||
+        lockedBooking.isArchived;
+      const nextStatus: typeof lockedBooking.status = keepExistingStatus
+        ? lockedBooking.status
+        : remainingPaidKobo >= totalPriceKobo
+          ? "confirmed"
+          : "pending";
+      const now = new Date();
+      const shouldRefreshHold =
+        nextStatus === "pending" &&
+        !lockedBooking.isArchived &&
+        lockedBooking.capacityHoldExpiresAt !== null &&
+        lockedBooking.capacityHoldExpiresAt.getTime() <= now.getTime();
+      const refreshedCustomData = (() => {
+        if (!shouldRefreshHold) return undefined;
+        const base =
+          lockedBooking.customData &&
+          typeof lockedBooking.customData === "object" &&
+          !Array.isArray(lockedBooking.customData)
+            ? { ...(lockedBooking.customData as Record<string, unknown>) }
+            : null;
+        if (!base) return undefined;
+        delete base.unpaidReminderSentAt;
+        delete base.autoCancelledAt;
+        delete base.cancelReason;
+        return base;
+      })();
+
       await tx
         .update(bookingsTable)
         .set({
-          amountPaid: sql`COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${payment.bookingId} AND status = 'verified' AND is_archived = false), 0)`,
-          status: sql`CASE WHEN ${bookingsTable.status} IN ('cancelled', 'completed') OR ${bookingsTable.isArchived} THEN ${bookingsTable.status} WHEN COALESCE((SELECT SUM(amount::numeric) FROM payments WHERE booking_id = ${payment.bookingId} AND status = 'verified' AND is_archived = false), 0) >= ${bookingsTable.totalPrice}::numeric THEN 'confirmed'::booking_status ELSE 'pending'::booking_status END`,
-          updatedAt: new Date(),
+          amountPaid: sumRow?.paid ?? "0",
+          status: nextStatus,
+          ...(shouldRefreshHold
+            ? { capacityHoldExpiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }
+            : {}),
+          ...(refreshedCustomData !== undefined ? { customData: refreshedCustomData } : {}),
+          updatedAt: now,
         })
         .where(eq(bookingsTable.id, payment.bookingId));
+
+      if (
+        !lockedBooking.parentBookingId &&
+        nextStatus === "pending" &&
+        remainingPaidKobo < totalPriceKobo
+      ) {
+        await tx
+          .update(bookingsTable)
+          .set({ status: "pending", updatedAt: now })
+          .where(
+            and(
+              packageDependants(lockedBooking),
+              eq(bookingsTable.isArchived, false),
+              eq(bookingsTable.status, "confirmed"),
+              sql`(${bookingsTable.amountPaid}::numeric <= 0 OR ${bookingsTable.amountPaid}::numeric < ${bookingsTable.totalPrice}::numeric)`,
+            ),
+          );
+      }
     }
   });
 

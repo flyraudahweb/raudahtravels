@@ -40,7 +40,13 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 export function printReceipt(data: ReceiptData) {
-  const safe = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const safe = (text: string) =>
+    text
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
   const money = (value: number) => value.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const origin = window.location.origin;
   const logoUrl = `${origin}/logo.png`;
@@ -107,7 +113,7 @@ export function printReceipt(data: ReceiptData) {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Payment Receipt — ${receiptNo}</title>
+  <title>Payment Receipt — ${safe(receiptNo)}</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #F8FAFC; color: #0F172A; }
@@ -187,7 +193,7 @@ export function printReceipt(data: ReceiptData) {
       </div>
       <div class="receipt-label">
         <p>${data.status === "verified" ? "Payment receipt" : "Payment record"}</p>
-        <div class="receipt-no">${receiptNo}</div>
+        <div class="receipt-no">${safe(receiptNo)}</div>
       </div>
     </div>
     <div class="amount-row">
@@ -210,7 +216,7 @@ export function printReceipt(data: ReceiptData) {
       <div class="section-title">Payment Details</div>
       <div class="row">
         <span class="row-label">Payment Method</span>
-        <span class="row-value accent">${methodLabel}</span>
+        <span class="row-value accent">${safe(methodLabel)}</span>
       </div>
       <div class="row">
         <span class="row-label">Date</span>
@@ -228,7 +234,7 @@ export function printReceipt(data: ReceiptData) {
       ${data.bookingId ? `
       <div class="row">
         <span class="row-label">Booking ID</span>
-        <span class="row-value mono">${data.bookingId.slice(0, 12).toUpperCase()}</span>
+        <span class="row-value mono">${safe(data.bookingId.slice(0, 12).toUpperCase())}</span>
       </div>` : ""}
     </div>
 
@@ -291,7 +297,7 @@ export function printReceipt(data: ReceiptData) {
 
     <!-- Status Stamp -->
     <div class="stamp">
-      <span class="stamp-icon">${data.status === "verified" ? "✅" : data.status === "rejected" ? "❌" : "⏳"}</span>
+      <span class="stamp-icon">${data.status === "verified" ? "✅" : data.status === "rejected" ? "❌" : data.status === "refunded" ? "↩️" : "⏳"}</span>
       <span class="stamp-text">${statusInfo.label}</span>
     </div>
 
@@ -312,7 +318,7 @@ export function printReceipt(data: ReceiptData) {
       ${data.amountPaidSoFar !== undefined && data.totalPrice !== undefined ? `
       <div class="row">
         <span class="row-label">Total Amount Paid So Far</span>
-        <span class="row-value text-emerald-600">₦${data.amountPaidSoFar.toLocaleString()}</span>
+        <span class="row-value" style="color:#059669;">₦${data.amountPaidSoFar.toLocaleString()}</span>
       </div>
       <div class="row">
         <span class="row-label" style="font-weight: 800;">Remaining Balance</span>

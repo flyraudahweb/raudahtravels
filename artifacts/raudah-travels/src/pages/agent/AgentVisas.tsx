@@ -33,7 +33,11 @@ export default function AgentVisas() {
   const [page, setPage] = React.useState(1);
   const pageSize = 20;
 
-  const { data, isLoading, isError, refetch } = useQuery<{ visas: AgentVisaRecord[]; total?: number }>({
+  const { data, isLoading, isError, refetch } = useQuery<{
+    visas: AgentVisaRecord[];
+    total?: number;
+    statusCounts?: Record<string, number>;
+  }>({
     queryKey: ["agent-visas", page],
     queryFn: async () => {
       const offset = (page - 1) * pageSize;
@@ -48,8 +52,13 @@ export default function AgentVisas() {
   const total = hasServerTotal ? data!.total! : rawVisas.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const visas = hasServerTotal ? rawVisas : rawVisas.slice((page - 1) * pageSize, page * pageSize);
+  const serverStatusCounts = data?.statusCounts;
   const counts = STAT_CARDS.reduce((acc, s) => {
-    acc[s.key] = rawVisas.filter(v => v.status === s.key).length;
+    if (serverStatusCounts && typeof serverStatusCounts[s.key] === "number") {
+      acc[s.key] = serverStatusCounts[s.key];
+    } else {
+      acc[s.key] = rawVisas.filter(v => v.status === s.key).length;
+    }
     return acc;
   }, {} as Record<string, number>);
 

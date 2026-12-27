@@ -100,6 +100,26 @@ const CARD_W_P = 450, CARD_H_P = 640;
 const PDF_BATCH = 12;
 const PAGE_LIMIT = 100;
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function safePrintPhotoUrl(url: string): string {
+  if (!url) return "";
+  if (
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(url) ||
+    /^(\/|https?:\/\/)/i.test(url)
+  ) {
+    return escapeHtml(url);
+  }
+  return "";
+}
+
 // ─── Nigerian Flag ───────────────────────────────────────────────────────────
 
 function NigerianFlag({ w = 60, h = 40 }: { w?: number; h?: number }) {
@@ -432,18 +452,25 @@ export default function AdminIdTags() {
     if (!w) return;
     const cardsHtml = selectedList.map(p => {
       const parts = (p.fullName || "").trim().split(/\s+/);
-      const first = (parts.length > 1 ? parts.slice(0, -1).join(" ") : parts[0] || "—").toUpperCase();
-      const last  = (parts.length > 1 ? parts[parts.length - 1] : "—").toUpperCase();
-      const ini   = [parts[0]?.[0], parts[parts.length - 1]?.[0]].filter(Boolean).join("").toUpperCase() || "??";
-      const pkg   = (p.package?.name || "—").toUpperCase();
+      const first = escapeHtml((parts.length > 1 ? parts.slice(0, -1).join(" ") : parts[0] || "—").toUpperCase());
+      const last  = escapeHtml((parts.length > 1 ? parts[parts.length - 1] : "—").toUpperCase());
+      const ini   = escapeHtml([parts[0]?.[0], parts[parts.length - 1]?.[0]].filter(Boolean).join("").toUpperCase() || "??");
+      const pkg   = escapeHtml((p.package?.name || "—").toUpperCase());
+      const passport = escapeHtml((p.passportNumber || "—").toUpperCase());
+      const mahram = escapeHtml((p.mahramName || "—").toUpperCase());
       const t = getTheme(p.package?.category, p.package?.name);
-      const reg   = p.idNumber ? String(p.idNumber) : (p.reference || "—");
-      const dep   = p.departureCity ? `<div><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">DEPARTURE / DÉPART</div><div style="color:${t.stripText};font-size:14px;font-weight:800;letter-spacing:0.06em;margin-top:3px;">${p.departureCity.toUpperCase()}</div></div>` : "";
-      const depP  = p.departureCity ? `<div style="margin-top:10px;"><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">DEPARTURE / DÉPART</div><div style="color:${t.stripText};font-size:12px;font-weight:800;letter-spacing:0.06em;margin-top:3px;">${p.departureCity.toUpperCase()}</div></div>` : "";
+      const regRaw = p.idNumber ? String(p.idNumber) : (p.reference || "—");
+      const reg    = escapeHtml(regRaw);
+      const qrVerifyUrl = `https://${SITE}/verify/${encodeURIComponent(regRaw)}`;
+      const qrSrc118 = escapeHtml(`https://api.qrserver.com/v1/create-qr-code/?size=118x118&data=${encodeURIComponent(qrVerifyUrl)}`);
+      const qrSrc96  = escapeHtml(`https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${encodeURIComponent(qrVerifyUrl)}`);
+      const safeDepCity = p.departureCity ? escapeHtml(p.departureCity.toUpperCase()) : "";
+      const dep   = safeDepCity ? `<div><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">DEPARTURE / DÉPART</div><div style="color:${t.stripText};font-size:14px;font-weight:800;letter-spacing:0.06em;margin-top:3px;">${safeDepCity}</div></div>` : "";
+      const depP  = safeDepCity ? `<div style="margin-top:10px;"><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">DEPARTURE / DÉPART</div><div style="color:${t.stripText};font-size:12px;font-weight:800;letter-spacing:0.06em;margin-top:3px;">${safeDepCity}</div></div>` : "";
       const portrait = cardType === "portrait" || cardType === "both";
       const landscape = cardType === "landscape" || cardType === "both";
       
-      const photoUrl = portraitUrl(p);
+      const photoUrl = safePrintPhotoUrl(portraitUrl(p));
       const lPhotoHtml = photoUrl
         ? `<img data-portrait src="${photoUrl}" style="visibility:hidden;width:142px;height:168px;object-fit:cover;border:${t.photoBorder};border-radius:4px;" />`
         : `<div style="width:142px;height:168px;border:${t.photoBorder};border-radius:4px;background:${t.photoPlaceholderBg};display:flex;flex-direction:column;align-items:center;justify-content:center;"><div style="color:${t.photoPlaceholderText};font-size:46px;font-weight:900;line-height:1;">${ini}</div><div style="color:${t.photoPlaceholderText};opacity:0.5;font-size:9px;letter-spacing:0.15em;margin-top:8px;text-transform:uppercase;">NO PHOTO</div></div>`;
@@ -466,7 +493,7 @@ export default function AdminIdTags() {
     <div style="flex:1;padding:18px 22px;display:flex;flex-direction:column;justify-content:center;">
       <div style="margin-bottom:10px;"><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">FIRST NAME / NOM</div><div style="color:#0F172A;font-size:20px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${first}</div><div style="height:1px;background:#CBD5E1;margin-top:7px;"></div></div>
       <div style="margin-bottom:10px;"><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">LAST NAME / PRENOM</div><div style="color:#0F172A;font-size:20px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${last}</div><div style="height:1px;background:#CBD5E1;margin-top:7px;"></div></div>
-      <div><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">PASSPORT / PASSEPORT</div><div style="color:#0F172A;font-size:17px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${(p.passportNumber || "—").toUpperCase()}</div><div style="height:1px;background:#CBD5E1;margin-top:7px;"></div></div>
+      <div><div style="color:#64748B;font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">PASSPORT / PASSEPORT</div><div style="color:#0F172A;font-size:17px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${passport}</div><div style="height:1px;background:#CBD5E1;margin-top:7px;"></div></div>
       ${dep}
     </div>
     <div style="width:188px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px 16px;border-left:1.5px solid #C7CCF0;">
@@ -474,7 +501,7 @@ export default function AdminIdTags() {
         <div style="color:#64748B;font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:0.14em;">REG NO.</div>
         <div style="color:#FF3B00;font-size:24px;font-weight:900;line-height:1.1;letter-spacing:0.06em;">${reg}</div>
       </div>
-      <div style="border:2px solid #0F172A;border-radius:6px;padding:5px;background:#fff;"><img src="https://api.qrserver.com/v1/create-qr-code/?size=118x118&data=https://${SITE}/verify/${reg}" width="118" height="118" /></div>
+      <div style="border:2px solid #0F172A;border-radius:6px;padding:5px;background:#fff;"><img src="${qrSrc118}" width="118" height="118" /></div>
     </div>
   </div>
   <div style="height:44px;background:${t.footerBg};display:flex;align-items:center;padding:0 20px;border-top:${t.border};">
@@ -505,18 +532,18 @@ export default function AdminIdTags() {
         <div style="color:#64748B;font-size:7px;font-weight:700;text-transform:uppercase;letter-spacing:0.12em;">REG NO.</div>
         <div style="color:#FF3B00;font-size:18px;font-weight:900;letter-spacing:0.04em;">${reg}</div>
       </div>
-      <div style="border:2px solid #0F172A;border-radius:5px;padding:4px;background:#fff;"><img src="https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=https://${SITE}/verify/${reg}" width="96" height="96" /></div>
+      <div style="border:2px solid #0F172A;border-radius:5px;padding:4px;background:#fff;"><img src="${qrSrc96}" width="96" height="96" /></div>
     </div>
     <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-start;padding-top:4px;">
       <div style="margin-bottom:10px;"><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">FIRST NAME / NOM</div><div style="color:#0F172A;font-size:16px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${first}</div><div style="height:1px;background:#CBD5E1;margin-top:6px;"></div></div>
       <div style="margin-bottom:10px;"><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">LAST NAME / PRENOM</div><div style="color:#0F172A;font-size:16px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${last}</div><div style="height:1px;background:#CBD5E1;margin-top:6px;"></div></div>
-      <div><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">PASSPORT / PASSEPORT</div><div style="color:#0F172A;font-size:14px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${(p.passportNumber || "—").toUpperCase()}</div><div style="height:1px;background:#CBD5E1;margin-top:6px;"></div></div>
+      <div><div style="color:#64748B;font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">PASSPORT / PASSEPORT</div><div style="color:#0F172A;font-size:14px;font-weight:900;margin-top:3px;letter-spacing:0.06em;line-height:1.2;">${passport}</div><div style="height:1px;background:#CBD5E1;margin-top:6px;"></div></div>
       ${depP}
     </div>
   </div>
   <div style="background:${t.headerBg};padding:8px 14px;flex-shrink:0;">
     <div style="color:${t.headerSubText};font-size:8px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;">PARTNER / PARTENAIRE</div>
-    <div style="color:${t.headerText};font-size:14px;font-weight:900;letter-spacing:0.06em;margin-top:2px;">${(p.mahramName || "—").toUpperCase()}</div>
+    <div style="color:${t.headerText};font-size:14px;font-weight:900;letter-spacing:0.06em;margin-top:2px;">${mahram}</div>
   </div>
   <div style="background:${t.footerBg};padding:8px 14px;border-top:${t.border};flex-shrink:0;">
     <div style="color:${t.footerSubText};font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:0.14em;">PACKAGE</div>
@@ -532,7 +559,7 @@ export default function AdminIdTags() {
     @media print{@page{margin:5mm;}body{-webkit-print-color-adjust:exact;print-color-adjust:exact;padding:0;}.no-print{display:none!important;}}</style>
     </head><body>
     <div class="no-print" style="padding:10px;background:#2D3199;color:white;display:flex;align-items:center;gap:12px;margin-bottom:10px;border-radius:6px;">
-      <strong>Raudah ID Cards — ${selectedList.length} pilgrim${selectedList.length !== 1 ? "s" : ""} (${cardType})</strong>
+      <strong>Raudah ID Cards — ${selectedList.length} pilgrim${selectedList.length !== 1 ? "s" : ""} (${escapeHtml(cardType)})</strong>
       <button onclick="window.print()" style="background:#FF3B00;color:white;border:none;padding:7px 16px;border-radius:5px;font-weight:700;cursor:pointer;">Print / Save PDF</button>
     </div>
     ${cardsHtml}</body></html>`);
@@ -814,7 +841,7 @@ export default function AdminIdTags() {
                   <div key={p.id}
                     className={`flex items-center gap-4 px-5 py-3.5 hover:bg-[#F8FAFF] cursor-pointer transition-colors ${isSelected ? "bg-[#EEF0FF]" : ""}`}
                     onClick={() => toggleOne(p)}>
-                    <Checkbox checked={isSelected} onCheckedChange={() => toggleOne(p)}
+                    <Checkbox checked={isSelected} onClick={(e) => e.stopPropagation()} onCheckedChange={() => toggleOne(p)}
                       className="data-[state=checked]:bg-[#2D3199] data-[state=checked]:border-[#2D3199]" />
                     <div className="h-9 w-9 rounded-full flex-shrink-0 flex items-center justify-center font-black text-sm text-white"
                       style={{ background: "linear-gradient(135deg,#2D3199,#1C1F66)" }}>

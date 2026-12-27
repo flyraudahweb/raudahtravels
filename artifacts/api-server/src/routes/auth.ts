@@ -1,11 +1,50 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { profilesTable } from "@workspace/db";
-import { getAuth } from "@clerk/express";
+import { clerkClient, getAuth } from "@clerk/express";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 const router = Router();
+
+function validateAvatarUrl(
+  raw: unknown,
+): { ok: true; value: string | null | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Invalid avatar URL." };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > 2048) {
+    return { ok: false, error: "Avatar URL is too long." };
+  }
+  if (/^\/(?!\/)/.test(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return { ok: true, value: trimmed };
+    }
+  } catch {
+    // Fall through to rejection below.
+  }
+  return {
+    ok: false,
+    error: "Avatar URL must use https://, http://, or a relative / path.",
+  };
+}
+
+function isValidEmailFormat(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.trim().length <= 254 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
+  );
+}
 
 router.get("/auth/profile", async (req, res) => {
   const { userId } = getAuth(req);
@@ -42,10 +81,23 @@ router.put("/auth/profile", async (req, res) => {
   if (fullName !== undefined && (!trimmedName || trimmedName.length > 120)) {
     return res.status(400).json({ error: "Enter a full name between 1 and 120 characters." });
   }
+  const avatarCheck = validateAvatarUrl(avatarUrl);
+  if (!avatarCheck.ok) {
+    return res.status(400).json({ error: avatarCheck.error });
+  }
 
   const [updated] = await db
     .update(profilesTable)
-    .set({ fullName: fullName === undefined ? undefined : trimmedName, phone, avatarUrl, ninNumber, passportNumber, dateOfBirth, address, updatedAt: new Date() })
+    .set({
+      fullName: fullName === undefined ? undefined : trimmedName,
+      phone,
+      avatarUrl: avatarCheck.value,
+      ninNumber,
+      passportNumber,
+      dateOfBirth,
+      address,
+      updatedAt: new Date(),
+    })
     .where(eq(profilesTable.clerkUserId, userId))
     .returning();
 
@@ -73,18 +125,70 @@ router.post("/auth/profile/sync", async (req, res) => {
   const { clerkUserId, email, fullName, avatarUrl } = req.body ?? {};
   if (clerkUserId !== userId) return res.status(403).json({ error: "You can only sync your own profile." });
   const initialName = typeof fullName === "string" ? fullName.trim() : "";
-  if (!email || !initialName) {
+  if (!initialName || initialName.length > 120) {
     return res.status(400).json({ error: "Missing required fields" });
+  }
+  const avatarCheck = validateAvatarUrl(avatarUrl);
+  if (!avatarCheck.ok) {
+    return res.status(400).json({ error: avatarCheck.error });
+  }
+
+  // Prefer the authoritative Clerk-verified email server-side when Clerk is configured.
+  // Never allow client-supplied email to overwrite an existing profile's email.
+  let verifiedClerkEmail: string | null = null;
+  if (process.env.CLERK_SECRET_KEY) {
+    try {
+      const clerkUser = await clerkClient.users.getUser(userId);
+      const primary = clerkUser?.primaryEmailAddress;
+      if (primary?.emailAddress && primary.verification?.status === "verified") {
+        verifiedClerkEmail = primary.emailAddress.trim();
+      } else {
+        const verifiedOther = clerkUser?.emailAddresses?.find(
+          (addr) => addr.emailAddress && addr.verification?.status === "verified",
+        );
+        if (verifiedOther?.emailAddress) {
+          verifiedClerkEmail = verifiedOther.emailAddress.trim();
+        }
+      }
+    } catch {
+      verifiedClerkEmail = null;
+    }
+  }
+
+  const existingProfile = await db.query.profilesTable.findFirst({
+    where: eq(profilesTable.clerkUserId, userId),
+    columns: { id: true, email: true },
+  });
+
+  let insertEmail = verifiedClerkEmail;
+  if (!insertEmail) {
+    if (!existingProfile && process.env.CLERK_SECRET_KEY) {
+      return res.status(400).json({ error: "Verify your email address before syncing your profile." });
+    }
+    if (!isValidEmailFormat(email)) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+    insertEmail = email.trim();
   }
 
   const [profile] = await db
     .insert(profilesTable)
-    .values({ id: randomUUID(), clerkUserId: userId, email, fullName: initialName, avatarUrl, role: "user" })
+    .values({
+      id: randomUUID(),
+      clerkUserId: userId,
+      email: insertEmail,
+      fullName: initialName,
+      avatarUrl: avatarCheck.value ?? null,
+      role: "user",
+    })
     .onConflictDoUpdate({
       target: profilesTable.clerkUserId,
       set: {
-        email,
-        avatarUrl,
+        // Only update an existing profile's email when verified directly from Clerk.
+        ...(verifiedClerkEmail
+          ? { email: verifiedClerkEmail }
+          : { email: sql`coalesce(nullif(btrim(${profilesTable.email}), ''), excluded.email)` }),
+        ...(avatarCheck.value !== undefined ? { avatarUrl: avatarCheck.value } : {}),
         // Only fill in legacy blank names. Profile edits take precedence over sign-in data.
         fullName: sql`coalesce(nullif(btrim(${profilesTable.fullName}), ''), excluded.full_name)`,
         updatedAt: new Date(),

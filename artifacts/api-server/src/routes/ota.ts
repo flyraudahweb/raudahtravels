@@ -929,6 +929,9 @@ router.get(
       res.json({ quote, pricing });
       return;
     }
+    if (!c.hotelsEnabled) {
+      throw new OtaError("Hotel bookings are currently unavailable", 503);
+    }
     const quote = await duffelRequest(
       c,
       `/stays/quotes/${id(req.params.id, "quo")}`,
@@ -1501,6 +1504,7 @@ router.post(
       throw new OtaError("Open this booking in My Trips to check its payment status before refreshing the fare.", 409);
     const { cabinClass } = z.object({ cabinClass: nuiteeFlightCabin.optional() }).parse(req.body);
     const config = await getOtaConfig();
+    assertPublicTravelOpen(config, "flight");
     if (!nuiteeFlightCheckoutReady(config) || config.nuiteeFlightMode !== row.mode)
       throw new OtaError("Online payment is unavailable for this flight. Try again later.", 503);
     const { offer, pricing } = await refreshNuiteeFlightFare(config, row.offer, cabinClass);
@@ -1512,6 +1516,7 @@ router.post(
   endpoint(async (req, res) => {
     const row = await owned(req),
       c = await getOtaConfig();
+    assertPublicTravelOpen(c, row.kind === "hotel" ? "hotel" : "flight");
     const domestic = row.supplier === "bilalsadasub";
     const nuitee = row.supplier === "nuitee";
     const nFlight = nuitee && row.kind === "flight";

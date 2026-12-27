@@ -55,6 +55,7 @@ router.get("/dashboard/summary", async (req, res) => {
 
   const myPayments = await db.query.paymentsTable.findMany({
     where: and(eq(paymentsTable.userId, profile.id), eq(paymentsTable.isArchived, false)),
+    orderBy: [desc(paymentsTable.createdAt)],
     limit: 5,
   });
 
@@ -233,6 +234,8 @@ router.get("/dashboard/activity", async (req, res) => {
   }
 
   const { limit = "20" } = req.query as Record<string, string>;
+  const parsedLimit = Number.parseInt(limit ?? "20", 10);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 100) : 20;
   const recentBookings = await db.query.bookingsTable.findMany({ where: eq(bookingsTable.isArchived, false), limit: 5, orderBy: desc(bookingsTable.createdAt) });
   const recentPayments = await db.query.paymentsTable.findMany({ where: and(eq(paymentsTable.isArchived, false), eq(paymentsTable.status, "verified")), limit: 5, orderBy: desc(paymentsTable.createdAt) });
 
@@ -253,7 +256,7 @@ router.get("/dashboard/activity", async (req, res) => {
       userName: null,
       createdAt: p.createdAt,
     })),
-  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, parseInt(limit));
+  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, safeLimit);
 
   return res.json({ activities });
 });
