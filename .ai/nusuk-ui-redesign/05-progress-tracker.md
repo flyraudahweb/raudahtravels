@@ -10,7 +10,7 @@
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
 - **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
-- **Current Stage:** Phase 5 UI implemented locally for review. Follow-up scope below. Phase 6 not started.
+- **Current Stage:** Phase 5 UI implemented locally for review. Follow-up scope below. Phase 6 complete locally on ui/phase-6-channel-desk.
 - **Active Lock / Claimed By:** NONE
 - **Last Updated:** `2026-12-27`
 
@@ -29,7 +29,7 @@ Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` 
 | **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, calm white KPI Bento + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `QA_VERIFYING` | `a0eb2f6` | Typecheck, build, UI 22/22 (178 tests) | Preview 129/129, isolated admin 18/18 | See handoff for follow-up scope |
-| **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `NOT_STARTED` | — | Pending | Pending (mobile keyboard + `?tab=conversations&session=`) | Preserve `whatsappStartMessage` sync & department handoff logs |
+| **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `DONE_LOCAL` | `cf59003` | Typecheck, build, 22/22 UI suites (178 tests) | 138/138 Chrome checks | Simulated keyboard, local messages only |
 
 ---
 
@@ -82,6 +82,13 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-27 — Phase 6 complete locally
+
+- **Scope** Codex 01a1879d-fbbb-75c1-b98f-30c900f470a9. Branch `ui/phase-6-channel-desk` at `cf590033f7d86b56ea472e37fce550cb0082bfd6` on Phase 5 `00ab095`. No push, merge, deployment, API or database change. Revert the UI commit to roll back just Phase 6.
+- **Changes** Responsive WhatsApp and Telegram inbox, compact desk navigation, improved review dialog and department history, viewport-aware reply areas, isolated in-memory Team Chat drafts by account and thread, settings rail and mobile shortcuts. The settings sections stay mounted and preserve the greeting IDs and invalidation. No message delivery outside the browser fixtures.
+- **Checks** Workspace and OTA client typecheck, production frontend build, protected UI 22/22 suites and 178/178 tests passed. [Chrome report](../../tmp/public-ui/reports/20261227T015025Z-cf590033f7d8/index.html) 138/138 at 1440×900, 390×844 and 375×667. Nine new checks cover conversation deep links, recipient changes, simulated keyboard resize, pause switch visibility, delayed reply payloads and unsaved settings navigation. Focused rerun via `python qa/public-ui/check.py --channels-only`. AdminConsole 34,837 bytes. Existing Vite sourcemap and large chunk warnings remain.
+- **Release checks** Physical keyboards and real messaging were not exercised. Full API suite required before main. A dry-run merge with `fix/swarm-audit-bugs` at `21ffda0` found a conflict in Phase 5 AdminBookPilgrim.tsx, not Phase 6. If integrating both, preserve the audit branch's packageDates check for all package types and the redesign's finite capacity guard. Retest the combined tree. Phase 5 follow-up items remain separate.
 
 ### 2026-12-27 — Phase 5 admin and staff UI, local review
 
