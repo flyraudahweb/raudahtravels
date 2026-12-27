@@ -85,7 +85,7 @@ async function getEmailConfig(): Promise<EmailConfig | null> {
 }
 
 async function sendViaSMTP(cfg: NonNullable<EmailConfig["smtp"]>, opts: {
-  to: string; subject: string; html: string; text?: string;
+  to: string; subject: string; html: string; text?: string; slip?: Buffer | null;
 }): Promise<boolean> {
   const transporter = nodemailer.createTransport({
     host: cfg.host,
@@ -99,12 +99,13 @@ async function sendViaSMTP(cfg: NonNullable<EmailConfig["smtp"]>, opts: {
     subject: opts.subject,
     html: opts.html,
     text: opts.text,
+    ...(opts.slip ? { attachments: [{ filename: "Raudah-Booking-Slip.pdf", content: opts.slip, contentType: "application/pdf" }] } : {}),
   });
   return true;
 }
 
 async function sendViaResend(apiKey: string, from: string, opts: {
-  to: string; subject: string; html: string; text?: string;
+  to: string; subject: string; html: string; text?: string; slip?: Buffer | null;
 }): Promise<boolean> {
   // Use Node.js https module directly — bypasses undici/fetch bytestring encoding issues entirely
   const https = await import("https");
@@ -115,6 +116,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
     subject: opts.subject,
     html: opts.html,
     ...(opts.text ? { text: opts.text } : {}),
+    ...(opts.slip ? { attachments: [{ filename: "Raudah-Booking-Slip.pdf", content: opts.slip.toString("base64") }] } : {}),
   });
 
   const data = Buffer.from(payload, "utf-8");
@@ -174,6 +176,7 @@ export async function sendEmail(opts: {
   html: string;
   text?: string;
   throwOnError?: boolean;
+  slip?: Buffer | null;
 }): Promise<boolean> {
   const cfg = await getEmailConfig();
   if (!cfg) {
@@ -332,7 +335,7 @@ export function buildReceiptEmail(data: ReceiptData): string {
   return emailWrapper(content);
 }
 
-export async function sendPaymentReceipt(data: ReceiptData): Promise<boolean> {
+export async function sendPaymentReceipt(data: ReceiptData & { slip?: Buffer | null }): Promise<boolean> {
   const details = [
     data.bookingRef ? `Booking Ref: ${data.bookingRef}` : null,
     data.packageName ? `Package: ${data.packageName}` : null,
@@ -345,6 +348,7 @@ export async function sendPaymentReceipt(data: ReceiptData): Promise<boolean> {
     to: data.email,
     subject: `Payment Confirmed — ${data.bookingRef ?? "Your Booking"} | Raudah Travels & Tours`,
     html: buildReceiptEmail(data),
+    slip: data.slip,
     text: `As-salamu alaykum ${data.pilgrimName}, your payment of ₦${data.amount.toLocaleString()} has been confirmed.${details.length ? `\n${details.join("\n")}` : ""}\nThank you for choosing Raudah Travels & Tours.`,
   });
 }

@@ -1,4 +1,7 @@
+import { bookingSlipUrl } from "../lib/booking-slip";
+
 export interface ReceiptData {
+  bookingSlip?: boolean;
   id: string;
   amount: number;
   method: string;
@@ -40,6 +43,12 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 export function printReceipt(data: ReceiptData) {
+  if (data.bookingSlip && data.status === "verified" && data.id) {
+    // Same-origin authenticated PDF viewer. The original local print template
+    // remains available for staff and historical records outside this flow.
+    window.open(bookingSlipUrl(data.id), "_blank", "noopener");
+    return;
+  }
   const safe = (text: string) =>
     text
       .replaceAll("&", "&amp;")

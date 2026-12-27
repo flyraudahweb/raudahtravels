@@ -1,4 +1,5 @@
 import LoadError from "./LoadError";
+import { BookingSlipDownload } from "./BookingSlipDownload";
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRoute, useLocation, useSearch } from "wouter";
@@ -138,6 +139,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
       if (!settlement || settlement.balance.archived) return;
       printReceipt({
         ...settlement.payment,
+        bookingSlip: settlement.balance.status !== "cancelled",
         pilgrimName: saved?.fullName || user?.fullName || undefined,
         packageName: (booking as any)?.package?.name,
         departureDate: departure,
@@ -212,6 +214,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
 
           {/* Actions */}
           <div className="px-8 pb-8 pt-5 flex flex-col gap-3">
+            <BookingSlipDownload settlement={settlement} />
             {!settlement && <Button disabled={processing || !donePaymentRef} onClick={recheck}>{processing ? "Checking…" : "Check payment status"}</Button>}
             {settlement && !settlement.balance.archived && <button onClick={handlePrintDone}
               className="w-full flex items-center justify-center gap-2 py-3 bg-[#2D3199] hover:bg-[#1C1F66] text-white font-bold rounded-xl text-sm transition-colors">

@@ -1449,6 +1449,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     // Create a WhatsApp session + booking + ALREADY verified payment
     const waSessionId = randomUUID();
     const waBookingId = randomUUID();
+    const waPaymentId = randomUUID();
     const waPayRef = `RDH-WA-${randomUUID().slice(0, 8)}`;
     await dbModule.pool.query(
       `INSERT INTO ai_registration_sessions(id, channel, channel_user_id, status, expires_at)
@@ -1463,8 +1464,15 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await dbModule.pool.query(
       `INSERT INTO payments(id, booking_id, user_id, amount, method, status, reference)
        VALUES ($1, $2, $3, 150000, 'paystack', 'verified', $4)`,
-      [randomUUID(), waBookingId, adminProfileId, waPayRef],
+      [waPaymentId, waBookingId, adminProfileId, waPayRef],
     );
+
+    const dashboardPath = "/payments/receipts/" + waPaymentId + "/slip.pdf";
+    const ownSlip = await api(dashboardPath, "GET", undefined, "clerk-admin");
+    expect(ownSlip.status).toBe(200);
+    expect(ownSlip.headers.get("content-type")).toContain("application/pdf");
+    expect(Buffer.from(await ownSlip.arrayBuffer()).toString("latin1").includes("RDH-WABOOK01")).toBe(true);
+    expect((await api(dashboardPath, "GET", undefined, "clerk-agent")).status).toBe(404);
 
     const waHtmlRes = await fetch(`${baseUrl}/payments/paystack/channel-return?reference=${encodeURIComponent(waPayRef)}`);
     expect(waHtmlRes.status).toBe(200);
@@ -2529,14 +2537,32 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(queuedPaystackReceiptText).toContain("Umrah Tier 1");
       expect(queuedPaystackReceiptText).toContain(approvePaystackBody.booking.reference);
       expect(queuedPaystackReceiptText).toContain("Paystack");
-      const { receiptMediaUrl } = await import("../src/services/payments/receiptPdf");
+      const { receiptMediaUrl, receiptVerificationUrl } = await import("../src/services/payments/receiptPdf");
       const receiptId = paystackReceiptJobs[0].payload.paystackReceiptId;
       expect(receiptId).toBeTruthy();
       const media = new URL(receiptMediaUrl(receiptId));
       const pdf = await fetch(media.href);
       expect(pdf.status).toBe(200);
       expect(pdf.headers.get("content-type")).toContain("application/pdf");
-      expect(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString()).toBe("%PDF-");
+      const content = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
+      expect(content.startsWith("%PDF-")).toBe(true);
+      expect(content.includes("Booking slip")).toBe(true);
+      expect(content.includes("A92000002")).toBe(false);
+      const printed = new URL(receiptVerificationUrl(receiptId)!);
+      expect(content.includes(printed.href)).toBe(true);
+      const check = new URL(printed.pathname + printed.search, media.origin);
+      const verified = await fetch(check);
+      expect(verified.status).toBe(200);
+      expect(verified.headers.get("cache-control")).toContain("no-store");
+      const html = await verified.text();
+      expect(html).toContain(approvePaystackBody.booking.reference);
+      expect(html).not.toMatch(/Amina|Yusuf|A92000002|08060002222/i);
+      const tampered = new URL(check);
+      tampered.searchParams.set("id", "another-payment");
+      expect((await fetch(tampered)).status).toBe(404);
+      const dashboard = new URL("/api/payments/receipts/" + receiptId + "/slip.pdf", media.origin);
+      expect((await fetch(dashboard)).status).toBe(401);
+      expect((await fetch(dashboard, { headers: { "x-test-user": "clerk-admin" } })).status).toBe(404);
       expect(pdf.headers.get("cache-control")).toContain("no-store");
       const signature = media.searchParams.get("sig")!;
       media.searchParams.set("sig", (signature[0] === "a" ? "b" : "a") + signature.slice(1));
@@ -2548,8 +2574,10 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect((await fetch(expired)).status).toBe(404);
       await dbModule.pool.query("UPDATE payments SET is_archived=true WHERE id=$1", [receiptId]);
       expect((await fetch(media.href)).status).toBe(404);
+      expect((await fetch(check)).status).toBe(404);
       await dbModule.pool.query("UPDATE payments SET is_archived=false, status='refunded' WHERE id=$1", [receiptId]);
       expect((await fetch(media.href)).status).toBe(404);
+      expect((await fetch(check)).status).toBe(404);
       await dbModule.pool.query("UPDATE payments SET status='verified' WHERE id=$1", [receiptId]);
       await dbModule.pool.query("UPDATE bookings SET is_archived=true WHERE id=$1", [approvePaystackBody.booking.id]);
       expect((await fetch(media.href)).status).toBe(404);

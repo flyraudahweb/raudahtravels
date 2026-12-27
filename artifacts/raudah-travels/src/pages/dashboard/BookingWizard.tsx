@@ -2,6 +2,7 @@ import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
+import { BookingSlipDownload } from "./BookingSlipDownload";
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
 import { uploadFile, uploadScannedImage } from "@/lib/upload";
@@ -534,6 +535,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
               : "Check your payment status before paying again."}
         </p>
         <div className="flex flex-wrap gap-3 justify-center">
+          <BookingSlipDownload settlement={outcome?.settlement} />
           {!outcome?.settlement && savedBooking && outcome?.reference && (
             <Button onClick={() => setLocation("/dashboard/bookings/" + encodeURIComponent(savedBooking.id) + "/pay?reference=" + encodeURIComponent(outcome.reference))}>Check status</Button>
           )}

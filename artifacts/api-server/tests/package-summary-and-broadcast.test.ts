@@ -89,7 +89,7 @@ describe("Package summary & compact receipts", () => {
     ]);
   });
 
-  it("renders a compact single-page A5 PDF receipt with key package summary", async () => {
+  it("renders a compact single-page A4 PDF receipt with key package summary", async () => {
     const pdf = await renderReceipt({
       name: "Amina Musa",
       booking: "RDH-TEST0001",
@@ -107,12 +107,15 @@ describe("Package summary & compact receipts", () => {
     // Verify the compact receipt fits on 1 page cleanly
     const pageMatches = text.match(/\/Type\s*\/Page\b/g) ?? [];
     expect(pageMatches.length).toBe(1);
+    expect(text.includes("11:30:00 WAT")).toBe(true);
+    expect(text.includes("NGN 1,850,000.00")).toBe(true);
+    expect(text.includes("View your payments")).toBe(true);
     expect(text).toContain("Travel dates");
     expect(text).toContain("Room type");
     expect(text).toContain("Package includes");
   });
 
-  it("keeps the A5 PDF receipt strictly on 1 page even with long wrapped fields", async () => {
+  it("keeps the A4 PDF receipt strictly on 1 page even with long wrapped fields", async () => {
     const pdf = await renderReceipt({
       name: "Alhaji Abdullahi Muhammad-Sani Danjuma-Kano",
       booking: "RDH-2027LONGREF9988",
@@ -133,7 +136,7 @@ describe("Package summary & compact receipts", () => {
     expect(pageMatches.length).toBe(1);
   });
 
-  it("sanitizes non-WinAnsi characters (₦, Nigerian diacritics, stars, emoji) in A5 PDF receipts without mojibake", async () => {
+  it("sanitizes non-WinAnsi characters (₦, Nigerian diacritics, stars, emoji) in A4 PDF receipts without mojibake", async () => {
     expect(sanitizePdfText("5★ Makkah Hotel 🕋 — ₦350,000 (Ọláwálé ƙano ✓)")).toBe(
       "5-Star Makkah Hotel — NGN 350,000 (Olawale kano [OK])",
     );

@@ -216,6 +216,7 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             page.set_viewport_size(dict(width=1200 if mobile else 375, height=800))
             finish.click()
             expect(page.get_by_text("Booking Confirmed!", exact=True)).to_be_visible()
+            expect(page.get_by_role("link", name="Download booking slip")).to_have_attribute("href", "/api/payments/receipts/test-only/slip.pdf")
             assert calls.count(("POST", "/api/bookings")) == 1
             assert calls.count(("POST", INIT)) == calls.count(("POST", VERIFY)) == 1
         return
@@ -236,6 +237,7 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
     else:
         visit(PAY+"?reference=test-pay&trxref=test-pay", "main")
     expect(page.get_by_text("Payment Confirmed!", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="Download booking slip")).to_have_attribute("href", "/api/payments/receipts/test-only/slip.pdf")
     assert calls.count(("POST", INIT)) == int(case == "balance")
     assert calls.count(("POST", VERIFY)) == 1
     snap("receipt")

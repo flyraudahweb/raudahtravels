@@ -1,4 +1,6 @@
-import { authorizedReceipt, renderReceipt } from "../services/payments/receiptPdf";
+import { authorizedReceipt, authorizedSlipCheck } from "../services/payments/receiptPdf";
+import { bookingSlipPdf, checkSlip } from "../services/payments/bookingSlipData";
+import { receiptMoney, receiptTime } from "../services/payments/bookingSlip";
 import {
   buildSummaryFromRecords,
   resolveBookingPackageSummary,
@@ -93,65 +95,50 @@ router.use((req, res, next) => {
   next();
 });
 
-// Signed media fetch for WhatsApp. No payment data is embedded in the URL.
+// WhatsApp can retrieve the PDF only with its short-lived media signature.
 router.get("/payments/receipts/FlyRaudah.pdf", async (req, res) => {
   const id = authorizedReceipt(req.query);
   if (!id) return res.sendStatus(404);
-  const [row] = await db.select({
-    name: bookingsTable.fullName,
-    booking: bookingsTable.reference,
-    packageId: bookingsTable.packageId,
-    roomPreference: bookingsTable.roomPreference,
-    specialRequestAddons: bookingsTable.specialRequestAddons,
-    packageName: packagesTable.name,
-    packageType: packagesTable.type,
-    packageCategory: packagesTable.category,
-    departureDate: packagesTable.departureDate,
-    returnDate: packagesTable.returnDate,
-    durationDays: packagesTable.durationDays,
-    inclusions: packagesTable.inclusions,
-    dateOutbound: packageDatesTable.outbound,
-    dateReturn: packageDatesTable.returnDate,
-    amount: paymentsTable.amount,
-    reference: paymentsTable.reference,
-    gateway: paymentsTable.paystackReference,
-    date: paymentsTable.verifiedAt,
-  }).from(paymentsTable)
-    .innerJoin(bookingsTable, eq(bookingsTable.id, paymentsTable.bookingId))
-    .innerJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
-    .leftJoin(packageDatesTable, eq(packageDatesTable.id, bookingsTable.packageDateId))
-    .where(and(eq(paymentsTable.id, id), eq(paymentsTable.method, "paystack"),
-      eq(paymentsTable.status, "verified"), eq(paymentsTable.isArchived, false),
-      eq(bookingsTable.isArchived, false), ne(bookingsTable.status, "cancelled")));
-  if (!row) return res.sendStatus(404);
-  const summary = buildSummaryFromRecords({
-    packageId: row.packageId,
-    pkg: {
-      name: row.packageName,
-      category: row.packageCategory,
-      type: row.packageType,
-      departureDate: row.departureDate,
-      returnDate: row.returnDate,
-      durationDays: row.durationDays,
-      inclusions: row.inclusions,
-    },
-    packageDate: row.dateOutbound || row.dateReturn
-      ? { outbound: row.dateOutbound, returnDate: row.dateReturn }
-      : null,
-    roomPreference: row.roomPreference,
-    specialRequestAddons: row.specialRequestAddons,
-  });
-  return res.attachment("FlyRaudah-Receipt.pdf").send(await renderReceipt({
-    name: row.name,
-    booking: row.booking,
-    packageName: row.packageName,
-    amount: row.amount,
-    reference: row.gateway || row.reference || id,
-    date: row.date,
-    travelWindow: summary.travelWindow,
-    roomType: summary.roomType,
-    packageIncludes: summary.compactInclusions,
-  }));
+  const pdf = await bookingSlipPdf(id, { channel: "whatsapp" });
+  if (!pdf) return res.sendStatus(404);
+  return res.attachment("FlyRaudah-Receipt.pdf").send(pdf);
+});
+
+// A signed-in customer can re-open a receipt after the media link expires.
+router.get("/payments/receipts/:id/slip.pdf", async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) return res.sendStatus(401);
+  const profile = await activeBookingProfile(userId);
+  if (!profile) return res.sendStatus(403);
+  const pdf = await bookingSlipPdf(req.params.id, { channel: "dashboard", ownerId: profile.id });
+  if (!pdf) return res.sendStatus(404);
+  return res.type("application/pdf")
+    .set("Content-Disposition", 'inline; filename="Raudah-Booking-Slip.pdf"').send(pdf);
+});
+
+// Only the signed payment status, amount and booking reference are public.
+// Never return the private document or a pilgrim's details from the QR route.
+router.get("/payments/receipts/check", async (req, res) => {
+  const id = authorizedSlipCheck(req.query);
+  const row = id ? await checkSlip(id) : null;
+  const ref = (row?.booking || "").replace(/[&<>"']/g, ch => "&#" + ch.charCodeAt(0) + ";");
+  const title = row ? "Payment verified" : "Unable to verify payment";
+  const body = row
+    ? `<p>Booking reference</p><strong>${ref || "Unavailable"}</strong>
+       <p>Amount received</p><strong>${receiptMoney(row.amount)}</strong>
+       <p>Verified on</p><strong>${receiptTime(row.date)}</strong>
+       <p>Match these details to your slip. Visa and ticket status are separate.</p>`
+    : "<p>Check your payment history or contact Raudah before relying on this slip.</p>";
+  return res.status(row ? 200 : 404)
+    .set({ "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'" })
+    .type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | FlyRaudah</title>
+      <style>body{background:#f6f8fe;font:16px/1.5 system-ui;color:#1c1f66;margin:20px}
+      main{max-width:420px;margin:6vh auto;background:white;border-radius:18px;padding:28px;border-top:5px solid #ff3b00;overflow-wrap:anywhere}
+      h1{font-size:25px}p{color:#53627a;margin:20px 0 3px}strong{font-size:19px}a{display:inline-block;color:#2d3199;margin-top:20px}</style>
+      </head><body><main><img src="/logo.png" width="125" alt="Raudah"><h1>${title}</h1>${body}
+      <a href="/dashboard/payments">Open my payments</a></main></body></html>`);
 });
 
 const getProfileByClerkId = activeBookingProfile;
@@ -193,6 +180,7 @@ function toPaymentResponse(p: typeof paymentsTable.$inferSelect) {
 }
 
 async function sendBookingReceipt(
+  paymentId: string,
   bookingId: string,
   amount: number,
   reference?: string,
@@ -225,7 +213,13 @@ async function sendBookingReceipt(
       (profileEmail && !isSyntheticEmail(profileEmail) ? profileEmail : null);
     if (!email) return;
     const summary = await resolveBookingPackageSummary(booking, db).catch(() => null);
+    // PDF failures must not suppress the email or change settlement.
+    const slip = await bookingSlipPdf(paymentId, { channel: "email", bookingId }).catch(() => {
+      logger.warn({ paymentId }, "Booking slip unavailable, sending the email summary");
+      return null;
+    });
     await sendPaymentReceipt({
+      slip,
       pilgrimName: booking.fullName ?? profile?.fullName ?? "Pilgrim",
       email,
       bookingRef: booking.reference || bookingId.slice(0, 8).toUpperCase(),
@@ -333,6 +327,7 @@ router.get("/payments", async (req, res) => {
       payment: paymentsTable,
       booking: {
         id: bookingsTable.id,
+        status: bookingsTable.status,
         reference: bookingsTable.reference,
         fullName: bookingsTable.fullName,
         packageId: bookingsTable.packageId,
@@ -402,6 +397,9 @@ router.get("/payments", async (req, res) => {
         : null;
     return {
       id: r.payment.id,
+      bookingSlipAvailable: r.payment.method === "paystack" && r.payment.status === "verified"
+        && !r.payment.isArchived && r.payment.userId === profile.id && !!r.pkg?.name
+        && !!r.booking?.id && r.booking.status !== "cancelled" && archived !== "true",
       bookingId: r.payment.bookingId,
       userId: r.payment.userId,
       amount: Number(r.payment.amount),
@@ -757,6 +755,7 @@ router.put("/payments/:id/verify", async (req, res) => {
   if (confirmedBooking) {
     setImmediate(() =>
       sendBookingReceipt(
+        payment!.id,
         confirmedBooking!.id,
         Number(payment!.amount),
         payment!.reference ?? undefined,
@@ -1512,6 +1511,7 @@ function notifyOnlinePayment(
     })();
   } else {
     void sendBookingReceipt(
+      payment.id,
       booking.id,
       Number(payment.amount),
       reference,
@@ -2283,6 +2283,7 @@ router.post("/payments/admin-record", async (req, res) => {
   if (!replayed && updatedBooking && payment) {
     setImmediate(() =>
       sendBookingReceipt(
+        payment!.id,
         updatedBooking!.id,
         parsedAmount,
         payment!.reference ?? undefined,
