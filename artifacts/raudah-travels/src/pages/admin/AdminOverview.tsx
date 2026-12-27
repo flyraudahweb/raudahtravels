@@ -1,10 +1,11 @@
+import { OverviewNotifications, type OperationsQueues } from "@/components/admin/OperationsShortcut";
 import { useGetAdminOverview, getGetAdminOverviewQueryKey, useListBookings, getListBookingsQueryKey, useListPayments, getListPaymentsQueryKey } from "@workspace/api-client-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, PieChart, Pie, Cell
 } from "recharts";
-import { Wallet, Users, Package, Clock, UserCheck, LifeBuoy, ArrowUpRight, CheckCircle2, BookOpen, UserPlus, ArrowRight, CalendarDays } from "lucide-react";
+import { Wallet, Users, Package, UserCheck, ArrowUpRight, CheckCircle2, BookOpen, UserPlus, ArrowRight, CalendarDays } from "lucide-react";
 import { Link } from "wouter";
 
 const tones = {
@@ -45,11 +46,15 @@ const statusStyle: Record<string, string> = {
 import TravelUpdates from "@/components/ota/TravelUpdates";
 import OtaOperationsSummary from "@/components/ota/OtaOperationsSummary";
 
-export default function AdminOverview({ allowedLinks }: { allowedLinks: ReadonlySet<string> }) {
+export default function AdminOverview({ allowedLinks, queues }: {
+  allowedLinks: ReadonlySet<string>;
+  queues: OperationsQueues;
+}) {
   const { data: overview, isLoading, isError, refetch } = useGetAdminOverview({ query: { queryKey: getGetAdminOverviewQueryKey(), staleTime: 0, refetchOnMount: true } });
-  const { data: bookingsData } = useListBookings({ limit: 5 } as Record<string, unknown>, { query: { queryKey: getListBookingsQueryKey({ limit: 5 } as Record<string, unknown>), enabled: allowedLinks.has("/admin/bookings"), staleTime: 0 } });
-  const { data: paymentsData } = useListPayments({ status: "pending" } as Record<string, unknown>, { query: { queryKey: getListPaymentsQueryKey({ status: "pending" } as Record<string, unknown>), enabled: allowedLinks.has("/admin/payments"), staleTime: 0 } });
+  const { data: bookingsData, isLoading: loadingBookings, isError: bookingsFailed, refetch: retryBookings } = useListBookings({ limit: 5 } as Record<string, unknown>, { query: { queryKey: getListBookingsQueryKey({ limit: 5 } as Record<string, unknown>), enabled: allowedLinks.has("/admin/bookings"), staleTime: 0 } });
+  const { data: paymentsData, isLoading: loadingPayments, isError: paymentsFailed, refetch: retryPayments } = useListPayments({ status: "pending", limit: 5 } as Record<string, unknown>, { query: { queryKey: getListPaymentsQueryKey({ status: "pending", limit: 5 } as Record<string, unknown>), enabled: allowedLinks.has("/admin/payments"), staleTime: 0, refetchInterval: 60000, refetchOnWindowFocus: true } });
 
+  const pendingCount = queues.find(item => item.href === "/admin/payments")?.count;
   const rawRevenue = overview?.totalRevenue || 0;
   const fmtRev = (n: number) =>
     n >= 1_000_000_000 ? `₦${(n / 1_000_000_000).toFixed(1)}B`
@@ -69,11 +74,6 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
     { label: "Active Packages", tone: "packages" as const, value: overview?.activePackages || 0, icon: Package, href: "/admin/packages", trend: "Live now" },
     { label: "Total Agents", tone: "agents" as const, value: overview?.totalAgents || 0, icon: UserCheck, href: "/admin/agents", trend: "Approved" },
   ];
-  const actions = [
-    { label: "Pending Payments", value: overview?.pendingPayments || 0, icon: Clock, href: "/admin/payments" },
-    { label: "Open Tickets", value: overview?.openSupportTickets || 0, icon: LifeBuoy, href: "/admin/support" },
-  ];
-  const needsReview = actions.some(item => allowedLinks.has(item.href) && item.value > 0);
   const ov = overview as any;
   const hajjVsUmrah = ov?.hajjVsUmrah;
   const bookingTypeData = hajjVsUmrah
@@ -113,26 +113,12 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
           </a>
         </div>
       </header>
+      <OverviewNotifications items={queues} />
       {isError ? <div role="alert" className="rounded-xl bg-white p-4">Overview unavailable. <button onClick={() => void refetch()} className="font-bold text-[#2D3199]">Try again</button></div> : isLoading ? (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {stats.map(s => <Skeleton key={s.label} className="h-40 rounded-2xl" />)}
         </div>
       ) : <>
-        <section aria-labelledby="admin-review" className={`flex flex-wrap items-center gap-2 rounded-2xl border p-3 sm:px-4 ${needsReview ? "border-[#FAD7C3] bg-[#FFF8F3]" : "border-[#DCE3F0] bg-[#EEF0FF]"}`}>
-          <h2 id="admin-review" className="mr-auto w-full text-sm font-bold text-[#1C1F66] lg:w-auto">
-            {needsReview ? "Needs action now" : "Payments & support"}
-          </h2>
-          {actions.map(({ href, value, label, icon: Icon }) => {
-            const style = "flex min-h-11 w-full items-center gap-2 rounded-xl bg-white px-3 text-sm font-semibold text-[#1C1F66] shadow-sm sm:w-auto";
-            const content = <>
-              <Icon size={17} aria-hidden className={value > 0 ? "text-[#C53B09]" : "text-[#52627A]"} />{label}
-              <span className={`ml-auto rounded-lg px-2 py-1 font-bold tabular-nums ${value > 0 ? "bg-[#FFE4D2] text-[#932D08]" : "bg-[#EEF0FF]"}`}>{value}</span>
-            </>;
-            return allowedLinks.has(href)
-              ? <Link key={href} href={href} className={style + " hover:shadow-md"}>{content}<ArrowUpRight size={16} aria-hidden /></Link>
-              : <div key={href} className={style}>{content}</div>;
-          })}
-        </section>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {stats.map(s => <StatCard key={s.label} {...s} href={allowedLinks.has(s.href) ? s.href : undefined} />)}
         </div>
@@ -140,7 +126,7 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
       <OtaOperationsSummary />
       <TravelUpdates operations />
 
-      {!isError && <>
+      {!isLoading && !isError && <>
       {/* Charts row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
 
@@ -217,30 +203,38 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
             </Link>
           </div>
           <div className="divide-y divide-[#F8F9FF]">
-            {!bookingsData?.bookings?.length ? (
+            {loadingBookings ? <Skeleton className="m-4 h-20" /> : bookingsFailed || !Array.isArray(bookingsData?.bookings) ? (
+              <div role="alert" className="p-5 text-sm text-[#52627A]">
+                Couldn’t load recent bookings.{" "}
+                <button type="button" className="min-h-11 font-bold text-[#2D3199]" onClick={() => void retryBookings()}>Try again</button>
+              </div>
+            ) : !bookingsData.bookings.length ? (
               <div className="flex flex-col items-center py-12 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-[#F0F2FF] flex items-center justify-center mb-3">
                   <Package className="w-5 h-5 text-[#2D3199]/40" />
                 </div>
                 <p className="text-[#52627A] text-sm">No bookings yet</p>
               </div>
-            ) : bookingsData.bookings.map(b => (
-              <div key={b.id} className="flex items-center justify-between px-5 py-3.5 hover:bg-[#F8F9FF] transition-colors">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-[#EEF0FF] flex items-center justify-center font-black text-[#2D3199] text-sm shrink-0">
-                    {(b.user?.fullName || "P").charAt(0)}
+            ) : bookingsData.bookings.map(b => {
+              const name = ("fullName" in b && typeof b.fullName === "string" && b.fullName) || b.user?.fullName || "Pilgrim";
+              return (
+                <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 hover:bg-[#F8F9FF] transition-colors">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-[#EEF0FF] flex items-center justify-center font-black text-[#2D3199] text-sm shrink-0">
+                      {name.charAt(0)}
+                    </div>
+                    <div>
+                      <p className="font-semibold text-[#0F172A] text-sm [overflow-wrap:anywhere]">{name}</p>
+                      <p className="text-[#52627A] text-xs truncate max-w-[140px]">{b.package?.name}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="font-semibold text-[#0F172A] text-sm">{b.user?.fullName || "Pilgrim"}</p>
-                    <p className="text-[#52627A] text-xs truncate max-w-[140px]">{b.package?.name}</p>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <p className="font-bold text-[#0F172A] text-sm">₦{b.totalPrice.toLocaleString()}</p>
+                    <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold capitalize border ${statusStyle[b.status] || statusStyle.pending}`}>{b.status}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <p className="font-bold text-[#0F172A] text-sm">₦{b.totalPrice.toLocaleString()}</p>
-                  <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold capitalize border ${statusStyle[b.status] || statusStyle.pending}`}>{b.status}</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>)}
 
@@ -248,12 +242,21 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
         <div className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.06)]">
           <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[#F1F5F9]">
             <p className="font-black text-[#0F172A] text-base">Pending Payments</p>
-            <Link href="/admin/payments" className="text-[#2D3199] text-xs font-bold hover:underline flex items-center gap-1">
+            <Link href="/admin/payments?status=pending" className="text-[#2D3199] text-xs font-bold hover:underline flex items-center gap-1">
               Review all <ArrowUpRight className="w-3 h-3" />
             </Link>
           </div>
           <div className="divide-y divide-[#F8F9FF]">
-            {!paymentsData?.payments?.length ? (
+            {loadingPayments ? <Skeleton className="m-4 h-20" /> : paymentsFailed || !Array.isArray(paymentsData?.payments) ? (
+              <div role="alert" className="p-5 text-sm text-[#52627A]">
+                Couldn’t load pending payments.{" "}
+                <button type="button" className="min-h-11 font-bold text-[#2D3199]" onClick={() => void retryPayments()}>Try again</button>
+              </div>
+            ) : !paymentsData.payments.length && pendingCount !== 0 ? (
+              <p className="p-5 text-sm text-[#52627A]">
+                No preview available. <Link className="font-bold text-[#2D3199]" href="/admin/payments?status=pending">Check pending payments</Link>
+              </p>
+            ) : !paymentsData.payments.length ? (
               <div className="flex flex-col items-center py-12 text-center">
                 <div className="w-12 h-12 rounded-2xl bg-emerald-50 flex items-center justify-center mb-3">
                   <CheckCircle2 className="w-5 h-5 text-emerald-400" />
@@ -266,9 +269,9 @@ export default function AdminOverview({ allowedLinks }: { allowedLinks: Readonly
                   <p className="font-bold text-[#0F172A] text-sm">₦{p.amount.toLocaleString()}</p>
                   <p className="text-[#52627A] text-xs capitalize">{p.method.replace("_", " ")} · {new Date(p.createdAt).toLocaleDateString()}</p>
                 </div>
-                <Link href="/admin/payments"
+                <Link href="/admin/payments?status=pending"
                   className="text-xs font-bold px-3 py-1.5 rounded-lg bg-[#EEF0FF] text-[#2D3199] hover:bg-[#2D3199] hover:text-white transition-colors">
-                  Verify
+                  Review
                 </Link>
               </div>
             ))}

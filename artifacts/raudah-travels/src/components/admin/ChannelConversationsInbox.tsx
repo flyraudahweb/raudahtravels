@@ -155,6 +155,7 @@ interface ConversationDetailResponse {
 
 export interface ChannelConversationsInboxProps {
   initialSessionId?: string | null;
+  initialFilter?: ConversationFilter;
   onSelectSession?: (sessionId: string | null) => void;
   onOpenSubmission?: (submissionId: string) => void;
 }
@@ -352,13 +353,14 @@ async function patchConversationAssistance(
 
 export default function ChannelConversationsInbox({
   initialSessionId = null,
+  initialFilter = "all",
   onSelectSession,
   onOpenSubmission,
 }: ChannelConversationsInboxProps) {
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const [filter, setFilter] = useState<ConversationFilter>("all");
+  const [filter, setFilter] = useState<ConversationFilter>(initialFilter);
   const [channel, setChannel] = useState<string>("all");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 300);

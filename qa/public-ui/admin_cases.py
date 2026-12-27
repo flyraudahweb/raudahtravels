@@ -9,6 +9,8 @@ CHANNEL_CASES = {
 CASES = {
     **CHANNEL_CASES,
     "ops": "Admin overview and shortcuts",
+    "queueLinks": "Overview opens the four filtered work queues",
+    "queueRetry": "Counts fail independently and can be retried",
     "summaryonly": "Overview-only role, no other department requests",
     "specialty": "Specialty navigation without a personal ticket count",
     "bookingpanel": "Booking details, status editor, list position",
@@ -25,7 +27,7 @@ CASES = {
 
 
 def response(case, path, package):
-    if case in CHANNEL_CASES:
+    if case in CHANNEL_CASES or (case == "queueLinks" and path != "/api/admin/ai-registrations/stats"):
         sessions = [dict(sessionId=channel, channel=channel, channelUserId=channel, displayName=name,
                          currentStep="select_package", status="active", humanTakeover=False, unreadCount=0,
                          lastMessageBody="Can you help me choose a package?", needsAssistance=False)
@@ -142,11 +144,14 @@ def exercise(case, page, visit, snap, calls, mobile):
         visit("/admin", '[data-testid="page-admin-overview"]')
         if page.viewport_size["width"] >= 1024:
             expect(page.locator('main header a[href="/admin/support"]')).to_have_accessible_name("Support")
+        expect(page.locator('#admin-review')).to_have_text("Work queues")
+        expect(page.locator('section[aria-labelledby="admin-review"] a')).to_have_text("Support")
         snap("specialty")
         assert "/api/support/tickets" not in calls
     elif case == "summaryonly":
         visit("/admin", '[data-testid="page-admin-overview"]')
-        expect(page.get_by_text("Payments & support", exact=True)).to_be_visible()
+        expect(page.get_by_text("Total Pilgrims", exact=True)).to_be_visible()
+        expect(page.locator("#admin-review")).to_have_count(0)
         for route in ["payments", "bookings", "book-pilgrim", "support", "agents", "pilgrims", "packages"]:
             expect(page.locator(f'a[href="/admin/{route}"]')).to_have_count(0)
         assert not set(calls).intersection({"/api/payments", "/api/bookings", "/api/payments/stats",
@@ -277,10 +282,48 @@ def exercise(case, page, visit, snap, calls, mobile):
                 field.fill("Unsaved greeting")
             snap(key + str(index))
         expect(field).to_have_value("Unsaved greeting")
+    elif case == "queueRetry":
+        # A malformed success must never produce a false zero or an all-clear message.
+        for endpoint in ("payments/stats", "payments?*", "bookings?*"):
+            page.route("http://localhost:4187/api/" + endpoint, lambda route: route.fulfill(json={}), times=1)
+        visit("/admin", '[data-testid="page-admin-overview"]')
+        queue = page.get_by_role("region", name="Needs action now")
+        expect(queue.get_by_text("Unavailable")).to_be_visible()
+        expect(queue.get_by_text("123")).to_be_visible()
+        expect(page.get_by_text("Couldn’t load pending payments.", exact=False)).to_be_visible()
+        expect(page.get_by_text("Couldn’t load recent bookings.", exact=False)).to_be_visible()
+        expect(page.get_by_text("All clear", exact=False)).to_have_count(0)
+        snap("unavailable")
+        queue.get_by_role("button", name="Retry counts").click()
+        expect(queue.get_by_text("3", exact=True)).to_be_visible()
+        expect(queue.get_by_text("Unavailable")).to_have_count(0)
+        for _ in range(2):
+            page.get_by_role("button", name="Try again").first.click()
+        expect(page.get_by_text("No bookings yet")).to_be_visible()
+        expect(page.get_by_text("Check pending payments", exact=True)).to_be_visible()
+        expect(page.get_by_text("All clear", exact=False)).to_have_count(0)
+    elif case == "queueLinks":
+        from urllib.parse import urlsplit, parse_qs
+        for label, path, params in [
+            ("Pending payments", "/api/payments", {"status": "pending", "limit": "50"}),
+            ("Pending visas", "/api/admin/visa", {"status": "pending"}),
+            ("Chats needing help", "/api/admin/ai-registrations/conversations", {"filter": "needs_assistance"}),
+            ("Open tickets", "/api/support/tickets", {"status": "open"}),
+        ]:
+            visit("/admin", '[data-testid="page-admin-overview"]')
+            queue = page.get_by_role("region", name="Needs action now")
+            def match(request):
+                url = urlsplit(request.url)
+                query = parse_qs(url.query)
+                return url.path == path and query.get("limit") != ["0"] and all(query.get(k) == [v] for k,v in params.items())
+            with page.expect_request(match, timeout=6500):
+                queue.get_by_text(label, exact=True).click()
+            expect(page.locator('[data-testid="page-admin-overview"]')).to_have_count(0)
+            snap(label.split()[-1])
     elif case == "ops":
         visit("/admin", '[data-testid="page-admin-overview"]')
         queue = page.get_by_role("region", name="Needs action now")
-        expect(queue.locator('a[href="/admin/payments"]')).to_contain_text("3")
+        expect(queue.locator('a[href="/admin/payments?status=pending"]')).to_contain_text("3")
         expect(queue.locator('a[href="/admin/support"]')).to_contain_text("2")
         header = page.locator('[data-testid="page-admin-overview"] header')
         expect(header.locator('a[href="/admin/book-pilgrim"]')).to_be_visible()
@@ -289,10 +332,17 @@ def exercise(case, page, visit, snap, calls, mobile):
         expect(page.locator(".recharts-area-curve").first).to_be_visible()
         if page.viewport_size["width"] >= 1024:
             for label in ("3 pending payments", "123 pending visas", "4 conversations needing help", "2 open tickets"):
-                expect(page.get_by_role("link", name=label)).to_be_visible()
-            expect(page.get_by_role("link", name="123 pending visas")).to_contain_text("99+")
-        else:
-            assert "/api/admin/visa-stats" not in calls
+                expect(page.locator("main header").get_by_role("link", name=label)).to_be_visible()
+            expect(page.locator("main header").get_by_role("link", name="123 pending visas")).to_contain_text("99+")
+        expect(queue.get_by_text("123", exact=True)).to_be_visible()
+        expect(queue.get_by_text("4", exact=True)).to_be_visible()
+        for endpoint in ("payments/stats", "support/tickets", "admin/visa-stats", "admin/ai-registrations/stats"):
+            assert calls.count("/api/" + endpoint) == 1, calls
+        if page.viewport_size["width"] in (375, 390):
+            assert queue.evaluate("""el => [...el.querySelectorAll('a')].every(a => {
+                const r = a.getBoundingClientRect();
+                return a.contains(document.elementFromPoint(r.left + r.width/2, r.bottom - 2));
+            })"""), "A notification is covered on mobile"
         snap("overview")
         if mobile:
             page.get_by_role("button", name="More", exact=True).click()

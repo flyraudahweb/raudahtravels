@@ -1,4 +1,4 @@
-import { OperationsShortcut } from "@/components/admin/OperationsShortcut";
+import { OperationsShortcut, useOperationsQueues } from "@/components/admin/OperationsShortcut";
 import "./adminRecords.css";
 import { lazy, Suspense, useEffect } from "react";
 import { deskDraft } from "@/lib/deskDraft";
@@ -342,6 +342,12 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
   const sidebarW = collapsed ? "w-16" : "w-60";
   const mainMl   = collapsed ? "md:ml-16" : "md:ml-60";
 
+  const currentPage = location.replace(/\/+$/, "");
+  const queues = useOperationsQueues(
+    isStaffOnly && (loadingPermissions || permissionsError || !myPerms) ? [] : NAV_GROUPS.flatMap(group => group.items),
+    currentPage, profile.id, !isStaffOnly || !!myPerms?.permissions?.includes("support_tickets"),
+  );
+
   if (isStaffOnly && loadingPermissions) return <AccountStatus />;
   if (isStaffOnly && (permissionsError || !myPerms)) return <AccountStatus problem="We couldn’t load your staff permissions. Please try again." />;
 
@@ -354,7 +360,6 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         { href: "/admin/support", label: "Support", icon: MessageSquare }]
         .filter(item => allowedLinks.has(item.href)).slice(0, 4)
     : MOBILE_NAV;
-  const currentPage = location.replace(/\/+$/, "");
   if (isStaffOnly && currentPage === "/admin" && !allowedLinks.has("/admin")) {
     const firstPage = allowedLinks.has("/admin/ground-staff") ? "/admin/ground-staff"
       : Array.from(allowedLinks).find(path => path !== "/admin/ehajj");
@@ -509,13 +514,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
                 {section?.label}<ChevronRight size={16} aria-hidden /><strong className="text-[#1C1F66]">{pageLabel}</strong>
               </div>
               <div className="flex items-center gap-3 font-semibold text-[#2D3199]">
-                {NAV_GROUPS.flatMap(group => group.items).filter(item =>
-                  item.href !== currentPage && ["/admin/payments", "/admin/visa-management", "/admin/ai-registrations", "/admin/support"].includes(item.href)
-                ).map(({ href, label, icon: Icon }) => (
-                  <OperationsShortcut key={href} href={href} label={label} icon={Icon} accountId={profile.id}
-                    // Specialty access enables navigation, but only the full grant returns a department total.
-                    canCount={href !== "/admin/support" || !isStaffOnly || !!myPerms?.permissions?.includes("support_tickets")} />
-                ))}
+                {queues.map(item => <OperationsShortcut key={item.href} item={item} />)}
                 <a href="/Raudah_Travels_Staff_Training_Manual.pdf" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#EEF0FF] px-4 text-xs">
                   <BookOpen size={16} />Staff Training Manual
                 </a>
@@ -534,7 +533,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/ota-follow-ups" component={AdminOtaFollowups} />
               <Route path="/admin/ota-reservations" component={AdminOtaReservations} />
               <Route path="/admin/ota-api" component={AdminOtaApi} />
-              <Route path="/admin"              ><AdminOverview allowedLinks={allowedLinks} /></Route>
+              <Route path="/admin"              ><AdminOverview allowedLinks={allowedLinks} queues={queues} /></Route>
               <Route path="/admin/ground-staff" component={AdminGroundStaff} />
               <Route path="/admin/packages"     component={AdminPackages} />
               <Route path="/admin/bookings"     component={AdminBookings} />

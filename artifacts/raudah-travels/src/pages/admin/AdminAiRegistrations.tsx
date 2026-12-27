@@ -641,6 +641,7 @@ export default function AdminAiRegistrations() {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     url.searchParams.set("tab", nextTab);
+    if (nextTab !== "conversations") url.searchParams.delete("filter");
     if (nextTab === "conversations" && nextSessionId) {
       url.searchParams.set("session", nextSessionId);
     } else {
@@ -1440,6 +1441,7 @@ export default function AdminAiRegistrations() {
       {workspaceTab === "conversations" ? (
         <ChannelConversationsInbox
           initialSessionId={selectedConversationId}
+          initialFilter={new URLSearchParams(routeSearch).get("filter") === "needs_assistance" ? "needs_assistance" : "all"}
           onSelectSession={handleSelectConversationSession}
           onOpenSubmission={(subId) => {
             setWorkspaceTab("registrations");

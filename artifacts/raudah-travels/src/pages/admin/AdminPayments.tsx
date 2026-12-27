@@ -1,3 +1,4 @@
+import { useSearch } from "wouter";
 import { RecordPanel } from "@/components/admin/RecordPanel";
 import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
 import { useState, useEffect } from "react";
@@ -626,7 +627,10 @@ function OutstandingBalancesTab() {
 export default function AdminPayments() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState("all");
+  const routeSearch = useSearch();
+  const [statusFilter, setStatusFilter] = useState(() =>
+    new URLSearchParams(routeSearch).get("status") === "pending" ? "pending" : "all",
+  );
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
