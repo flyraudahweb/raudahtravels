@@ -10,9 +10,9 @@
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
 - **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
-- **Current Stage:** **Phases 0–4 + Channels/Payments lifecycle deployed to production. Phase 5 (admin and staff) is next.**
+- **Current Stage:** Phase 5 UI implemented locally for review. Follow-up scope below. Phase 6 not started.
 - **Active Lock / Claimed By:** NONE
-- **Last Updated:** `2026-12-26`
+- **Last Updated:** `2026-12-27`
 
 ---
 
@@ -28,7 +28,7 @@ Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` 
 | **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DEPLOYED` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
-| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, calm white KPI Bento + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `NOT_STARTED` | — | Pending | Pending (RBAC staff account, `AdminIdTags` PDF, standalone `AdminEhajj`) | NEVER put `oklch()` on `[data-pdf-card]`; NEVER wrap `AdminEhajj` |
+| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, calm white KPI Bento + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `QA_VERIFYING` | `a0eb2f6` | Typecheck, build, UI 22/22 (178 tests) | Preview 129/129, isolated admin 18/18 | See handoff for follow-up scope |
 | **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `NOT_STARTED` | — | Pending | Pending (mobile keyboard + `?tab=conversations&session=`) | Preserve `whatsappStartMessage` sync & department handoff logs |
 
 ---
@@ -82,6 +82,13 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-27 — Phase 5 admin and staff UI, local review
+
+- **Owner** Codex 01a1879d-fbbb-75c1-b98f-30c900f470a9. Local branch `ui/phase-5-operations`, code `a0eb2f635a23` based on `8eca510`. No push, migration or deployment. Separate worktree kept shared concurrent edits out of the commit. Compare changes to BookPilgrim, Bookings, Payments and IdTags before merging concurrent work.
+- **Scope** Scoped desktop shortcuts and training PDF, role-aware mobile navigation and accessible More sheet, overview with real pending payment and open ticket counts, registration progress and summary, ground staff actions, mobile table cards, filters, commission and agent tabs. Existing handlers, ID renderers, EHajj standalone route and backend left in place.
+- **Checks** Workspace and mobile client typecheck, production frontend build (existing sourcemap and large bundle warnings), 22/22 suites and 178/178 tests passed. AdminConsole 34,742 bytes. [Shared preview](../../tmp/public-ui/reports/20261227T011608Z-8eca510de959-dirty/index.html) passed 129/129 before final layout refinements. [Final isolated admin run](../../tmp/public-ui/reports/20261227T012441Z-a0eb2f635a23/index.html) passed 18/18 at 1440, 390 and 375 px including restricted staff direct links, registration entry, ground roles, visa selection, standalone EHajj Esc and two-page ID download. Added --admin-only to qa/public-ui/check.py.
+- **Limits** Simulated accounts and viewports only. No live bookings, real payments or physical phones. Retained existing detail dialogs and used role-scoped toolbar links instead of introducing extra privileged polling for channel and visa counters. Remaining blueprint items are slide-over detail panels and verified cross-page counters. Full API regression run still required before main. Roll back by reverting the UI commit. Phase 6 separate.
 
 ### 2026-12-26 — Phases 0–4 pushed to GitHub for review
 
