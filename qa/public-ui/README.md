@@ -40,3 +40,7 @@ Use `--baseline-only` only for capturing pre-redesign references with the older 
 ## Admin and staff
 
 Use `python qa/public-ui/check.py --admin-only` for focused checks. The full run includes the same scenarios. These synthetic roles cover overview shortcuts, mobile navigation, direct-link denial, the registration entry screen, ground staff tasks, standalone EHajj exit, visa selection and two-page ID card download. The fixtures cannot verify real staff permission grants or live data.
+
+## Channel desk
+
+Run `python qa/public-ui/check.py --channels-only` to check settings navigation, unsaved edits, deep links, draft separation, and simulated keyboard resizing. The inbox and team chat scenarios intercept synthetic POSTs to localhost, check recipient and content, then return success after the next draft is typed. No replies are delivered. The simulated visual viewport is a layout check. Before release, also open the keyboard on a physical phone and check the composer and pause switch.

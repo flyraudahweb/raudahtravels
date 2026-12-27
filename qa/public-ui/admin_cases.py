@@ -1,7 +1,13 @@
 """Local fixtures only. Keep privileged writes blocked in check.py."""
 from playwright.sync_api import expect
 
+CHANNEL_CASES = {
+    "inbox": "WhatsApp and Telegram replies, deep links and keyboard",
+    "teamchat": "Team chat composer and direct messages",
+    "preferences": "Settings shortcuts and draft preservation",
+}
 CASES = {
+    **CHANNEL_CASES,
     "ops": "Admin overview and shortcuts",
     "field": "Limited ground staff permissions and tasks",
     "desk": "Registration-only staff",
@@ -12,6 +18,31 @@ CASES = {
 
 
 def response(case, path, package):
+    if case in CHANNEL_CASES:
+        sessions = [dict(sessionId=channel, channel=channel, channelUserId=channel, displayName=name,
+                         currentStep="select_package", status="active", humanTakeover=False, unreadCount=0,
+                         lastMessageBody="Can you help me choose a package?", needsAssistance=False)
+                    for channel, name in [("whatsapp", "Aminah Sample"), ("telegram", "Musa Test")]]
+        base = "/api/admin/ai-registrations"
+        for row in sessions:
+            if path == base + "/conversations/" + row["sessionId"]:
+                return dict(conversation=row, messages=[dict(id="qa1", type="text", direction="inbound",
+                            body=row["lastMessageBody"], createdAt="2026-12-25T12:30:00Z")])
+        result = {
+            base: dict(submissions=[], total=0, totalPages=1),
+            base + "/stats": dict(byStatus={}, conversations={}),
+            base + "/jobs": dict(jobs=[]),
+            base + "/conversations": dict(conversations=sessions, counts=dict(all=2, active=2, unread=0, needsAssistance=0, failed=0, humanTakeover=0)),
+            "/api/admin/agents-list": dict(agents=[]),
+            "/api/admin/settings": dict(settings={}),
+            "/api/admin/registration-settings": dict(enabled=True, encryptionReady=True,
+                                                     whatsappStartMessage="Welcome to FlyRaudah"),
+            "/api/admin/channels": dict(channels=[dict(name="Operations", id="group", isDefault=True)]),
+            "/api/admin/staff-list": dict(staff=[dict(id="sam", fullName="Sam Example", role="staff")]),
+            "/api/admin/chat/messages": dict(messages=[]),
+        }.get(path)
+        if result is not None:
+            return result
     staff = case in ("field", "desk")
     return {
         "/api/auth/profile": dict(id="fixture", role="staff" if staff else "admin",
@@ -33,7 +64,68 @@ def response(case, path, package):
 
 
 def exercise(case, page, visit, snap, calls, mobile):
-    if case == "ops":
+    if case == "inbox":
+        visit("/admin/ai-registrations?tab=conversations&session=whatsapp", "#pause-bot-on-reply")
+        field = page.get_by_label("Reply to conversation")
+        expect(field).to_have_attribute("placeholder", "Reply via WhatsApp…")
+        field.fill("Draft for WhatsApp")
+        expect(page.locator("#pause-bot-on-reply")).to_be_checked()
+        snap("reply")
+        check_composer(page, field, mobile, snap, "reply", "#pause-bot-on-reply")
+        if page.viewport_size["width"] < 1024:
+            page.get_by_label("Back to conversations").click()
+        snap("threads")
+        page.get_by_role("button").filter(has_text="Musa Test").first.click()
+        expect(field).to_have_attribute("placeholder", "Reply via Telegram…")
+        expect(field).to_have_value("")
+        assert "session=telegram" in page.url
+        if mobile:
+            page.get_by_label("Back to conversations").click()
+        page.get_by_role("button").filter(has_text="Aminah Sample").first.click()
+        expect(field).to_have_value("Draft for WhatsApp")
+        verify_send(page, field, page.get_by_role("button", name="Send", exact=True),
+                    "/api/admin/ai-registrations/conversations/whatsapp/reply",
+                    {"text": "Draft for WhatsApp", "pauseBot": True})
+        page.get_by_role("button", name="Registrations", exact=True).click()
+        snap("registrations")
+    elif case == "teamchat":
+        visit("/admin/chat", ".chat-pane button:has-text('Operations')")
+        channel = page.locator(".chat-pane").get_by_role("button", name="Operations", exact=True)
+        channel.click()
+        field = page.get_by_label("Team message", exact=True)
+        field.fill("Team draft")
+        snap("team")
+        check_composer(page, field, mobile, snap, "team", '[aria-label="Send team message"]')
+        if mobile:
+            page.get_by_label("Back to team").click()
+        page.get_by_role("button").filter(has_text="Sam Example").first.click()
+        expect(field).to_have_attribute("placeholder", "Message Sam Example…")
+        expect(field).to_have_value("")
+        if mobile:
+            page.get_by_label("Back to team").click()
+        channel.click()
+        expect(field).to_have_value("Team draft")
+        verify_send(page, field, page.get_by_label("Send team message"), "/api/admin/chat/messages",
+                    {"senderId": "fixture", "channelId": "group", "content": "Team draft"})
+    elif case == "preferences":
+        visit("/admin/settings", "#registration-whatsappStartMessage")
+        menu = page.get_by_role("navigation", name="Settings sections")
+        expect(menu.get_by_text("Travel providers")).to_have_count(0)
+        field = page.locator("#registration-whatsappStartMessage")
+        for index, (label, key) in enumerate([("WhatsApp greeting", "greeting"), ("Paystack", "paystack"),
+                           ("Special requests", "addons"), ("WhatsApp greeting", "greeting")]):
+            menu.get_by_text(label, exact=True).click()
+            target = page.locator("#settings-" + key)
+            expect(target).to_be_focused()
+            page.wait_for_timeout(400)
+            expect(menu.get_by_text(label, exact=True)).to_have_attribute("aria-current", "location")
+            assert target.bounding_box()["y"] >= (menu.bounding_box()["y"] + menu.bounding_box()["height"] - 2 if mobile else 0)
+            if index == 0:
+                expect(field).to_have_value("Welcome to FlyRaudah")
+                field.fill("Unsaved greeting")
+            snap(key + str(index))
+        expect(field).to_have_value("Unsaved greeting")
+    elif case == "ops":
         visit("/admin", '[data-testid="page-admin-overview"]')
         queue = page.get_by_role("region", name="Needs action now")
         expect(queue.locator('a[href="/admin/payments"]')).to_contain_text("3")
@@ -83,3 +175,43 @@ def exercise(case, page, visit, snap, calls, mobile):
             snap("tickets")
         visit("/admin/payments", "text=Ask an administrator for access to this page.")
         assert "/api/payments" not in calls
+
+
+def check_composer(page, field, mobile, snap, name, control):
+    height = page.viewport_size["height"]
+    def visible(bottom):
+        for node in (field, page.locator(control)):
+            box = node.bounding_box()
+            assert box["y"] >= 0 and box["y"] + box["height"] <= bottom + 1, (box, bottom)
+    visible(height - 98 if mobile else height)
+    if mobile:
+        field.focus()
+        page.evaluate('''() => {
+          Object.defineProperty(visualViewport, "height", {value: innerHeight - 300, configurable: true});
+          visualViewport.dispatchEvent(new Event("resize"));
+        }''')
+        page.locator("[data-chat-keyboard]").wait_for(timeout=4000)
+        visible(height - 300)
+        snap(name + "-keyboard")
+        page.evaluate('''() => {
+          delete visualViewport.height;
+          visualViewport.dispatchEvent(new Event("resize"));
+        }''')
+        page.locator("[data-chat-keyboard]").wait_for(state="detached")
+        visible(height - 98)
+
+
+def verify_send(page, field, button, path, expected):
+    # Hold a simulated local response while the operator starts their next reply.
+    pending = []
+    url = "http://localhost:4187" + path
+    page.route(url, lambda route: pending.append(route), times=1)
+    with page.expect_request(url, timeout=4000):
+        button.click()
+    assert len(pending) == 1
+    route = pending[0]
+    assert route.request.method == "POST" and route.request.post_data_json == expected
+    field.fill("Next unsent draft")
+    route.fulfill(json={"ok": True})
+    expect(button).to_be_enabled()
+    expect(field).to_have_value("Next unsent draft")

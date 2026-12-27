@@ -492,7 +492,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
         </aside>
 
         {/* ── Content ── */}
-        <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 print:!ml-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
+        <main className={`flex-1 ${(currentPage === "/admin/ota-api" || currentPage === "/admin/settings") ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 print:!ml-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
           {pageLabel && <header className="hidden border-b border-[#DCE3F0] bg-white md:block print:!hidden">
             <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-8 text-sm">
               <div className="flex items-center gap-2 font-semibold text-slate-600">

@@ -1313,32 +1313,31 @@ export default function AdminAiRegistrations() {
   const pendingReviewCount = Number((stats?.byStatus as Record<string, number> | undefined)?.pending_review ?? 0);
 
   return (
-    <div className="space-y-6" data-testid="page-admin-ai-registrations">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Channel Operations</p>
-          <h1 className="text-2xl font-black text-[#0F172A]">WhatsApp &amp; Telegram Desk</h1>
-          <p className="text-[#64748B] text-sm mt-0.5">
-            Review chat registrations, monitor live WhatsApp &amp; Telegram conversations, and coordinate departments
-          </p>
+    <div className={workspaceTab === "conversations" ? "chat-workspace" : "space-y-5"} data-testid="page-admin-ai-registrations">
+      <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#1C1F66] to-[#2D3199] p-5 text-white ${workspaceTab === "conversations" ? "max-md:hidden" : ""}`}>
+        <div className={workspaceTab === "conversations" ? "chat-heading" : ""}>
+          <p className="mb-1 flex items-center gap-2 text-xs font-bold uppercase tracking-widest"><span className="size-2 rounded-full bg-[#FF8149]" />Channel Operations</p>
+          <h1 className="text-xl sm:text-2xl font-black !text-white">WhatsApp &amp; Telegram Desk</h1>
         </div>
+
         <Button
           type="button"
           variant="outline"
           onClick={() => setConnectModalOpen(true)}
-          className="self-start sm:self-auto rounded-xl border-[#C7CCF5] bg-[#F8FAFF] text-[#2D3199] hover:bg-[#EEF0FF] font-bold text-xs h-9 px-3.5 gap-1.5"
+          className="min-h-11 self-start sm:self-auto rounded-xl border-[#C7CCF5] bg-[#F8FAFF] text-[#2D3199] hover:bg-[#EEF0FF] font-bold text-xs h-9 px-3.5 gap-1.5"
         >
           <Link2 className="w-3.5 h-3.5" />
-          Connect Staff WhatsApp / Telegram
+          Connect staff account
         </Button>
       </div>
 
       {/* Top-Level Workspace Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#DCE3F0] pb-3 flex-wrap">
+      <div role="group" aria-label="Channel workspace" className="flex shrink-0 snap-x gap-1 overflow-x-auto rounded-2xl border border-[#DCE3F0] bg-white p-1 [&>button]:min-h-11 [&>button]:shrink-0 [&>button]:snap-start max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center max-sm:[&>button]:px-2">
         <button
           type="button"
+          aria-pressed={workspaceTab === "registrations"}
           onClick={() => handleWorkspaceTabChange("registrations")}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-colors ${
             workspaceTab === "registrations"
               ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
               : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
@@ -1361,15 +1360,16 @@ export default function AdminAiRegistrations() {
 
         <button
           type="button"
+          aria-pressed={workspaceTab === "conversations"}
           onClick={() => handleWorkspaceTabChange("conversations")}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-colors ${
             workspaceTab === "conversations"
               ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
               : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
           }`}
         >
           <MessageCircle className="w-4 h-4" />
-          <span>Live Conversations</span>
+          <span className="hidden sm:inline">Live Conversations</span><span className="sm:hidden">Inbox</span>
           {conversationAlertCount > 0 && (
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
@@ -1385,17 +1385,25 @@ export default function AdminAiRegistrations() {
         </button>
         <button
           type="button"
+          aria-pressed={workspaceTab === "broadcast"}
           onClick={() => handleWorkspaceTabChange("broadcast")}
           data-testid="tab-channel-bulk-messaging"
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold border transition-all ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-colors ${
             workspaceTab === "broadcast"
               ? "bg-[#2D3199] text-white border-[#2D3199] shadow-sm"
               : "bg-white text-[#475569] border-[#DCE3F0] hover:bg-[#F8FAFF]"
           }`}
         >
           <Megaphone className="w-4 h-4" />
-          <span>Bulk Messaging</span>
+          <span className="hidden sm:inline">Bulk Messaging</span><span className="sm:hidden">Bulk</span>
         </button>
+        {workspaceTab === "conversations" && (
+          <button type="button" title="Connect staff account" aria-label="Connect staff account"
+            className="grid min-w-11 place-items-center rounded-xl bg-[#EEF0FF] text-[#2D3199] md:hidden"
+            onClick={() => setConnectModalOpen(true)}>
+            <Link2 size={18} aria-hidden />
+          </button>
+        )}
       </div>
 
       {workspaceTab === "conversations" ? (
@@ -1830,7 +1838,7 @@ export default function AdminAiRegistrations() {
         </>
       )}
 
-      {/* Connect Staff WhatsApp / Telegram Modal */}
+      {/* Connect staff account Modal */}
       <Dialog open={connectModalOpen} onOpenChange={setConnectModalOpen}>
         <DialogContent className="sm:max-w-xl rounded-2xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
@@ -1842,7 +1850,7 @@ export default function AdminAiRegistrations() {
 
       {/* Review / Detail / Post-Approval Dialog */}
       <Dialog open={!!reviewingId} onOpenChange={(o) => { if (!o) closeDialog(); }}>
-        <DialogContent className="sm:max-w-2xl rounded-2xl max-h-[88vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl rounded-3xl max-h-[88dvh] overflow-y-auto overscroll-contain p-4 sm:p-6">
           <DialogHeader>
             <div className="flex items-center gap-2.5 flex-wrap">
               <DialogTitle className="font-black text-[#0F172A]">
@@ -2336,7 +2344,7 @@ export default function AdminAiRegistrations() {
                             return (
                               <div
                                 key={entry.id || `${entry.type}-${entry.createdAt}-${idx}`}
-                                className="flex items-start justify-between gap-2 rounded-lg bg-[#F8FAFC] border border-[#EEF2F7] px-2.5 py-2 text-xs"
+                                className="flex flex-wrap items-start justify-between gap-2 rounded-r-xl border-l-[3px] border-[#2D3199] bg-[#F6F8FE] p-3 text-xs [overflow-wrap:anywhere]"
                               >
                                 <div className="min-w-0 space-y-0.5">
                                   <div className="flex items-center gap-1.5 flex-wrap">

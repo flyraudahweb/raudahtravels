@@ -1,0 +1,63 @@
+@media screen {
+  /* Let the shell allocate the actual header and safe areas. */
+  .raudah-safe-main:has(.chat-workspace) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .raudah-safe-main > div:has(> .chat-workspace) {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    padding-block: 1rem;
+  }
+  .chat-workspace {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    gap: .75rem;
+  }
+  .chat-pane {
+    flex: 1;
+    min-height: 0;
+    container-type: size;
+  }
+  .chat-pane[data-chat-keyboard] {
+    position: fixed;
+    z-index: 45;
+    inset-inline: 0;
+    top: var(--chat-offset);
+    height: var(--chat-height);
+    border-radius: 0;
+  }
+  .chat-context { max-height: 38%; overflow-y: auto; flex-shrink: 0; }
+  .chat-context button { min-height: 2.75rem; }
+  .chat-pane :is(input, textarea) { font-size: max(1rem, 16px); }
+  .chat-pane :is(input, textarea):focus-visible { outline: 2px solid #2D3199; outline-offset: 1px; }
+  .chat-pane .chat-composer textarea { min-height: 2.75rem; height: 3.75rem; }
+  @container (height < 30rem) {
+    .chat-pane .chat-context { max-height: 40%; }
+    .chat-pane .chat-composer { padding: .5rem; }
+    .chat-pane .chat-composer textarea { height: 2.75rem; }
+    .chat-pane .chat-suggestions button { min-height: 2rem; }
+  }
+  @container (height < 18rem) {
+    .chat-pane .chat-context { max-height: 3rem; }
+    .chat-pane .chat-suggestions { display: none; }
+    .chat-pane .chat-composer { max-height: 55%; overflow-y: auto; }
+  }
+}
+@media screen and (width < 48rem) {
+  .raudah-safe-main:has(.chat-workspace) {
+    padding-bottom: calc(4rem + var(--raudah-safe-bottom));
+  }
+  .raudah-safe-main > div:has(> .chat-workspace) { padding: .5rem; }
+  .chat-workspace { gap: .5rem; }
+  .chat-workspace .chat-heading { display: none; }
+  .chat-workspace [aria-label="Channel workspace"] button[aria-pressed] { padding-inline: .375rem; }
+  .chat-workspace .chat-pane:not([data-chat-keyboard]) { min-height: 16rem; }
+}

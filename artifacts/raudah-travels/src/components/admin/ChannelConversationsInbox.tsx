@@ -1,3 +1,4 @@
+import { useChatViewport } from "@/components/admin/useChatViewport";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -659,22 +660,24 @@ export default function ChannelConversationsInbox({
     linkedSubmissions[0]?.reference ||
     null;
 
+  const chatViewport = useChatViewport();
   return (
     <div
-      className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.05)] overflow-hidden flex flex-col lg:flex-row h-[calc(100dvh-210px)] min-h-[520px] max-h-[820px] lg:h-[calc(100vh-230px)]"
+      className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.05)] chat-pane overflow-hidden flex flex-col lg:flex-row"
+      ref={chatViewport}
       data-testid="channel-conversations-inbox"
     >
       {/* ── Left Pane: Filter + Conversation List ── */}
       <aside
-        className={`w-full lg:w-[370px] xl:w-[400px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] flex flex-col bg-[#FAFBFF] ${
+        className={`min-h-0 w-full lg:w-[320px] xl:w-[360px] lg:shrink-0 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] flex flex-col bg-[#FAFBFF] ${
           selectedSessionId ? "hidden lg:flex" : "flex"
         }`}
       >
         {/* Top filter & search controls */}
-        <div className="p-3.5 border-b border-[#E2E8F0] bg-white space-y-2.5 shrink-0">
+        <div className="max-h-[55%] overflow-y-auto p-3 border-b border-[#E2E8F0] bg-white space-y-2.5 shrink-0">
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[#52627A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -687,7 +690,7 @@ export default function ChannelConversationsInbox({
                   type="button"
                   onClick={() => setSearch("")}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#334155]"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#52627A] hover:text-[#334155]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -772,7 +775,7 @@ export default function ChannelConversationsInbox({
                 <Inbox className="w-5 h-5 text-[#2D3199]/50" />
               </div>
               <p className="text-sm font-bold text-[#334155]">No conversations found</p>
-              <p className="text-xs text-[#94A3B8]">
+              <p className="text-xs text-[#52627A]">
                 {filter !== "all" || channel !== "all" || search
                   ? "Try clearing your filters or search query."
                   : "Live WhatsApp and Telegram chats will appear here automatically."}
@@ -824,7 +827,7 @@ export default function ChannelConversationsInbox({
                       <p className={`text-xs truncate ${hasUnread ? "font-black text-[#0F172A]" : "font-bold text-[#0F172A]"}`}>
                         {title}
                       </p>
-                      <span className="text-[10px] text-[#94A3B8] shrink-0">
+                      <span className="text-[10px] text-[#52627A] shrink-0">
                         {safeRelativeTime(conv.lastMessageAt)}
                       </span>
                     </div>
@@ -845,7 +848,7 @@ export default function ChannelConversationsInbox({
                     {/* Snippet */}
                     <p className={`text-[11px] truncate ${hasUnread ? "text-[#1E293B] font-semibold" : "text-[#64748B]"}`}>
                       {conv.lastMessageDirection === "outbound" && (
-                        <span className="text-[#94A3B8] font-semibold mr-1">
+                        <span className="text-[#52627A] font-semibold mr-1">
                           {conv.lastMessageSender === "staff" ? "Staff:" : "Bot:"}
                         </span>
                       )}
@@ -890,7 +893,7 @@ export default function ChannelConversationsInbox({
 
       {/* ── Right Pane: Active Conversation Detail & Composer ── */}
       <section
-        className={`flex-1 min-w-0 flex flex-col bg-[#F8FAFF] ${
+        className={`flex-1 min-w-0 min-h-0 flex-col bg-[#F6F8FE] ${
           selectedSessionId ? "flex" : "hidden lg:flex"
         }`}
       >
@@ -937,19 +940,20 @@ export default function ChannelConversationsInbox({
           </div>
         ) : activeConversation ? (
           <>
+            <div className="chat-context">
             {/* Thread Header */}
-            <div className="px-4 py-3 bg-white border-b border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-              <div className="flex items-start gap-2.5 min-w-0">
+            <div className="px-3 py-2 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => selectConversation(null)}
                   aria-label="Back to conversations"
-                  className="lg:hidden mt-0.5 w-8 h-8 rounded-xl border border-[#DCE3F0] flex items-center justify-center text-[#475569] hover:bg-[#F8FAFF] shrink-0"
+                  className="lg:hidden min-w-11 min-h-11 rounded-xl border border-[#DCE3F0] flex items-center justify-center text-[#475569] hover:bg-[#F8FAFF] shrink-0"
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1 flex-wrap">
                     <h3 className="font-black text-sm text-[#0F172A] truncate">
                       {getConversationTitle(activeConversation)}
                     </h3>
@@ -1001,7 +1005,7 @@ export default function ChannelConversationsInbox({
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <div className="flex max-w-[43%] flex-col items-end gap-1 xl:flex-row xl:flex-wrap [&>button]:max-w-full [&>button]:whitespace-normal">
                 {linkedSubmissionId && onOpenSubmission && (
                   <Button
                     type="button"
@@ -1083,7 +1087,7 @@ export default function ChannelConversationsInbox({
             </div>
 
             {/* Context Banners */}
-            <div className="px-4 pt-3 space-y-2 shrink-0">
+            <div className="px-3 pt-2 space-y-2 shrink-0 empty:hidden">
               {activeConversation.needsAssistance && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -1172,11 +1176,12 @@ export default function ChannelConversationsInbox({
               )}
             </div>
 
+            </div>
             {/* Scrollable Chat Transcript */}
             <div
               ref={transcriptContainerRef}
               onScroll={handleTranscriptScroll}
-              className="flex-1 overflow-y-auto px-4 py-4 space-y-3"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-3 [overflow-wrap:anywhere]"
             >
               {detailQuery.isLoading && messages.length === 0 ? (
                 <div className="h-full flex items-center justify-center gap-2 py-12 text-xs font-medium text-[#64748B]">
@@ -1263,7 +1268,7 @@ export default function ChannelConversationsInbox({
                               {msg.body}
                             </p>
                           )}
-                          <p className="text-[10px] text-[#94A3B8] text-right">
+                          <p className="text-[10px] text-[#52627A] text-right">
                             {safeMessageTime(msg.createdAt)}
                           </p>
                         </div>
@@ -1307,7 +1312,7 @@ export default function ChannelConversationsInbox({
                             {msg.body}
                           </p>
                         )}
-                        <p className="text-[10px] text-[#94A3B8] text-right">
+                        <p className="text-[10px] text-[#52627A] text-right">
                           {safeMessageTime(msg.createdAt)}
                         </p>
                       </div>
@@ -1319,10 +1324,10 @@ export default function ChannelConversationsInbox({
             </div>
 
             {/* Reply Composer */}
-            <div className="p-3.5 bg-white border-t border-[#E2E8F0] space-y-2.5 shrink-0">
+            <div className="chat-composer p-2.5 bg-white border-t border-[#E2E8F0] space-y-1.5 shrink-0">
               {/* Quick-reply chips */}
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mr-0.5">
+              <div className="chat-suggestions flex items-center gap-1.5 overflow-x-auto whitespace-nowrap [&>*]:shrink-0 [&>button]:min-h-10">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#52627A] mr-0.5">
                   <Sparkles className="w-3 h-3 text-[#2D3199]" /> Quick Reply:
                 </span>
                 {QUICK_REPLIES.map((chip) => (
@@ -1352,16 +1357,18 @@ export default function ChannelConversationsInbox({
                       handleSendReply();
                     }
                   }}
-                  placeholder={`Reply directly via ${activeConversation.channel === "whatsapp" ? "WhatsApp" : "Telegram"}… (Enter to send, Shift+Enter for new line)`}
+                  aria-label="Reply to conversation"
+                  title="Enter to send, Shift+Enter for a new line"
+                  placeholder={`Reply via ${activeConversation.channel === "whatsapp" ? "WhatsApp" : "Telegram"}…`}
                   rows={2}
                   maxLength={1500}
-                  className="flex-1 resize-none rounded-xl border-[#DCE3F0] text-xs focus-visible:ring-[#2D3199]/20"
+                  className="min-w-0 flex-1 resize-none rounded-xl border-[#DCE3F0] text-sm focus-visible:ring-[#2D3199]/20"
                 />
                 <Button
                   type="button"
                   disabled={!replyText.trim() || replyMutation.isPending}
                   onClick={handleSendReply}
-                  className="h-10 px-4 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-bold text-xs gap-1.5 shrink-0"
+                  className="min-h-11 px-4 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-bold text-xs gap-1.5 shrink-0"
                 >
                   {replyMutation.isPending ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1373,7 +1380,7 @@ export default function ChannelConversationsInbox({
               </div>
 
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <label className="inline-flex min-h-10 items-center gap-2 cursor-pointer select-none">
                   <Switch
                     checked={pauseBotOnReply}
                     onCheckedChange={setPauseBotOnReply}
@@ -1383,7 +1390,7 @@ export default function ChannelConversationsInbox({
                     Pause bot on reply
                   </span>
                 </label>
-                <span className="text-[10px] text-[#94A3B8]">
+                <span className="text-[10px] text-[#52627A]">
                   {replyText.length}/1500
                 </span>
               </div>

@@ -579,7 +579,7 @@ export default function RegistrationAgentSettings() {
         </div>
 
         {/* Shared Public WhatsApp Number override & Start Message (single unique DOM ids) */}
-        <div className="pt-2 border-t border-[#F1F5F9]">
+        <div id="settings-greeting" tabIndex={-1} className="scroll-mt-[calc(8rem+var(--raudah-safe-top))] md:scroll-mt-20 xl:scroll-mt-4 rounded-xl border border-[#DCE3F0] bg-[#F6F8FE] p-3">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {renderField(PUBLIC_WHATSAPP_FIELD)}
             {renderField(WHATSAPP_START_MESSAGE_FIELD)}

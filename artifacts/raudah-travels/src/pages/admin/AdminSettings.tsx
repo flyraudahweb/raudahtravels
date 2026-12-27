@@ -59,16 +59,69 @@ async function saveSetting(key: string, value: any): Promise<any> {
   return r.json();
 }
 
-function Section({ title, icon: Icon, children }: { title: string; icon: any; children: React.ReactNode }) {
+const destinations = [
+  ["settings-channel-desk", "Channel desk"],
+  ["settings-greeting", "WhatsApp greeting"],
+  ["settings-travel-providers", "Travel providers"],
+  ["settings-contact", "Contact"],
+  ["settings-social-links", "Social links"],
+  ["settings-paystack", "Paystack"],
+  ["settings-ai-integration", "AI integration"],
+  ["settings-landing-page", "Landing page"],
+  ["settings-landing-stats", "Landing stats"],
+  ["settings-about-stats", "About stats"],
+  ["settings-leadership", "Leadership"],
+  ["settings-pricing", "Pricing"],
+  ["settings-addons", "Special requests"],
+  ["settings-email", "Email"],
+] as const;
+
+function SettingsNavigation({ providers }: { providers: boolean }) {
+  const [active, setActive] = useState("settings-channel-desk");
+  useEffect(() => {
+    const update = () => {
+      const threshold = window.innerWidth >= 1280 ? 48 : window.innerWidth >= 768 ? 100 : 200;
+      const current = [...destinations].reverse().find(([key]) => {
+        const node = document.getElementById(key);
+        return node && node.getBoundingClientRect().top <= threshold;
+      });
+      setActive(current?.[0] ?? "settings-channel-desk");
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [providers]);
+
+  return <nav aria-label="Settings sections" className="sticky top-[calc(3.5rem+var(--raudah-safe-top))] z-10 flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-[#DCE3F0] bg-white p-1.5 shadow-sm md:top-0 xl:top-4 xl:max-h-[calc(100dvh-2rem)] xl:flex-col xl:overflow-y-auto print:hidden">
+    {destinations.map(([key, label]) => key === "settings-travel-providers" && !providers ? null : (
+      <button key={key} type="button" aria-current={key === active ? "location" : undefined}
+        className={`min-h-11 shrink-0 whitespace-nowrap rounded-xl px-3 text-left text-sm font-semibold transition-colors ${key === active ? "bg-[#2D3199] text-white" : "text-slate-600 hover:bg-[#EEF0FF]"}`}
+        onClick={() => {
+          const section = document.getElementById(key);
+          if (section) setActive(key);
+          section?.focus({ preventScroll: true });
+          section?.scrollIntoView({ block: "start" });
+        }}>
+        {label}
+      </button>
+    ))}
+  </nav>;
+}
+
+function Section({ id, title, icon: Icon, children }: { id: string; title: string; icon: any; children: React.ReactNode }) {
   return (
-    <div className="bg-white rounded-2xl border border-[#DCE3F0] overflow-hidden">
-      <div className="flex items-center gap-3 px-6 py-4 border-b border-[#F1F5F9] bg-[#F8FAFF]">
+    <div id={id} tabIndex={-1} role="region" aria-label={title} className="min-w-0 scroll-mt-[calc(8rem+var(--raudah-safe-top))] rounded-2xl border border-[#DCE3F0] bg-white shadow-sm md:scroll-mt-20 xl:scroll-mt-4 [overflow-wrap:anywhere]">
+      <div className="flex items-center gap-3 rounded-t-2xl px-4 sm:px-6 py-4 border-b border-[#F1F5F9] bg-[#F8FAFF]">
         <div className="w-8 h-8 rounded-xl bg-[#EEF0FF] flex items-center justify-center">
           <Icon className="w-4 h-4 text-[#2D3199]" />
         </div>
         <h2 className="font-black text-[#0F172A] text-base">{title}</h2>
       </div>
-      <div className="p-6 space-y-4">{children}</div>
+      <div className="p-4 sm:p-6 space-y-4">{children}</div>
     </div>
   );
 }
@@ -354,12 +407,15 @@ export default function AdminSettings() {
         <p className="text-[#64748B] text-sm mt-0.5">Configure site-wide settings and preferences</p>
       </div>
 
-      <Section title="WhatsApp & Telegram Desk" icon={MessageCircle}>
+      <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[12rem_minmax(0,1fr)]">
+        <SettingsNavigation providers={actorProfile?.role === "super_admin"} />
+        <div className="min-w-0 space-y-5">
+      <Section id="settings-channel-desk" title="WhatsApp & Telegram Desk" icon={MessageCircle}>
         <RegistrationAgentSettings />
       </Section>
-      {actorProfile?.role === "super_admin" && <Section title="Api Provider flights, hotels and webhooks" icon={Globe}><p className="mb-4 text-sm text-slate-500">Manage test/live API tokens, signing secrets, webhook events, search switches and OTA pricing in the protected travel console.</p><Link href="/admin/ota" className="inline-flex rounded-xl bg-[#2D3199] px-5 py-3 text-sm font-bold text-white">Open Api Provider & OTA settings →</Link></Section>}
+      {actorProfile?.role === "super_admin" && <Section id="settings-travel-providers" title="Api Provider flights, hotels and webhooks" icon={Globe}><p className="mb-4 text-sm text-slate-500">Manage test/live API tokens, signing secrets, webhook events, search switches and OTA pricing in the protected travel console.</p><Link href="/admin/ota" className="inline-flex rounded-xl bg-[#2D3199] px-5 py-3 text-sm font-bold text-white">Open Api Provider & OTA settings →</Link></Section>}
 
-      <Section title="Contact Information" icon={Phone}>
+      <Section id="settings-contact" title="Contact Information" icon={Phone}>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <Label className="text-xs font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1.5 mb-1"><Phone className="w-3 h-3" /> Phone</Label>
@@ -386,7 +442,7 @@ export default function AdminSettings() {
         </div>
       </Section>
 
-      <Section title="Social Links" icon={Globe}>
+      <Section id="settings-social-links" title="Social Links" icon={Globe}>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[
             { key: "facebook", label: "Facebook URL" },
@@ -409,7 +465,7 @@ export default function AdminSettings() {
         </div>
       </Section>
 
-      <Section title="Payment Gateway — Paystack" icon={CreditCard}>
+      <Section id="settings-paystack" title="Payment Gateway — Paystack" icon={CreditCard}>
         <div className="flex items-center justify-between p-4 bg-[#F8FAFF] rounded-xl border border-[#DCE3F0]">
           <div>
             <p className="font-bold text-[#0F172A] text-sm">Online Payments</p>
@@ -507,7 +563,7 @@ export default function AdminSettings() {
         )}
       </Section>
 
-      <Section title="AI Integration" icon={Sparkles}>
+      <Section id="settings-ai-integration" title="AI Integration" icon={Sparkles}>
         {/* Info banner */}
         <div className="flex items-start gap-3 p-4 bg-[#F8FAFF] rounded-xl border border-[#DCE3F0]">
           <div className="w-8 h-8 rounded-xl bg-[#EEF0FF] flex items-center justify-center shrink-0 mt-0.5">
@@ -657,7 +713,7 @@ export default function AdminSettings() {
         </div>
       </Section>
 
-      <Section title="Landing Page Edits" icon={Layout}>
+      <Section id="settings-landing-page" title="Landing Page Edits" icon={Layout}>
         <div className="space-y-4 rounded-xl border border-indigo-100 bg-indigo-50/40 p-4">
           <div><p className="font-bold text-sm">Homepage header images</p><p className="mt-1 text-xs text-slate-500">Show the slideshow, the aeroplane, both together, or a plain branded background.</p></div>
           <div className="flex items-center justify-between gap-4"><Label htmlFor="hero-slideshow">Photo slideshow</Label><Switch id="hero-slideshow" checked={landingHero.slideshowEnabled} onCheckedChange={checked => setLandingHero(value => ({ ...value, slideshowEnabled: checked }))} /></div>
@@ -742,7 +798,7 @@ export default function AdminSettings() {
       </Section>
 
       {/* ── Landing Page Stats ──────────────────────────────────────────── */}
-      <Section title="Landing Page Stats" icon={BarChart2}>
+      <Section id="settings-landing-stats" title="Landing Page Stats" icon={BarChart2}>
         <p className="text-xs text-[#64748B]">These 4 stats appear in the testimonials section of the homepage.</p>
         <div className="space-y-2">
           {landingStats.map((stat, idx) => (
@@ -769,7 +825,7 @@ export default function AdminSettings() {
       </Section>
 
       {/* ── About Page Stats ────────────────────────────────────────────── */}
-      <Section title="About Page Stats" icon={BarChart2}>
+      <Section id="settings-about-stats" title="About Page Stats" icon={BarChart2}>
         <p className="text-xs text-[#64748B]">These 4 stats appear at the top of the About Us page.</p>
         <div className="space-y-2">
           {aboutStats.map((stat, idx) => (
@@ -796,7 +852,7 @@ export default function AdminSettings() {
       </Section>
 
       {/* ── Leadership Team ─────────────────────────────────────────────── */}
-      <Section title="Leadership Team" icon={Users}>
+      <Section id="settings-leadership" title="Leadership Team" icon={Users}>
         <p className="text-xs text-[#64748B]">
           Team members shown on the About page. Add a photo URL for a real photo, or leave blank for an initials avatar.
         </p>
@@ -865,7 +921,7 @@ export default function AdminSettings() {
       </Section>
 
       {/* ── Pricing Config ──────────────────────────────────────────────── */}
-      <Section title="Pricing Configuration" icon={Coins}>
+      <Section id="settings-pricing" title="Pricing Configuration" icon={Coins}>
         <div className="space-y-6">
           <div>
             <p className="font-bold text-[#0F172A] text-sm mb-1">Child / Infant Pricing (₦)</p>
@@ -905,7 +961,7 @@ export default function AdminSettings() {
           </div>
 
           {/* ── Special Request Add-ons ── */}
-          <div className="border-t border-[#F1F5F9] pt-6 space-y-4" data-testid="section-special-request-addons">
+          <div id="settings-addons" tabIndex={-1} className="scroll-mt-[calc(8rem+var(--raudah-safe-top))] md:scroll-mt-20 xl:scroll-mt-4 border-t border-[#F1F5F9] pt-6 space-y-4" data-testid="section-special-request-addons">
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div>
                 <div className="flex items-center gap-2">
@@ -1128,7 +1184,7 @@ export default function AdminSettings() {
         </div>
       </Section>
 
-      <Section title="Email" icon={Mail}>
+      <Section id="settings-email" title="Email" icon={Mail}>
         <p className="text-xs text-[#64748B] leading-relaxed">
           Choose how to send branded payment receipt emails. <strong>Gmail SMTP</strong> is the default and works with any Gmail or Google Workspace account. Switch to <strong>Resend</strong> for better deliverability and 3,000 free emails/month.
         </p>
@@ -1330,6 +1386,8 @@ export default function AdminSettings() {
           </div>
         )}
       </Section>
+        </div>
+      </div>
     </div>
   );
 }

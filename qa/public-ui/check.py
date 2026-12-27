@@ -378,6 +378,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--pilgrim-only", action="store_true", help="Only exercise the pilgrim journey")
     cli.add_argument("--travel-only", action="store_true", help="Only exercise the app and OTA journeys")
+    cli.add_argument("--channels-only", action="store_true", help="Channel desk, settings and team chat")
     cli.add_argument("--admin-only", action="store_true", help="Check admin and staff workspaces")
     cli.add_argument("--agent-only", action="store_true", help="Check the agent portal only")
     cli.add_argument("--compare", type=Path, help="Earlier report folder")
@@ -399,7 +400,7 @@ def main():
             cases = [] if args.travel_only else ["home", "catalogue", "detail", "member", "closed", "disabled",
                                                  "imagery", "about", "contact", "faq", "privacy", "terms"]
             for size in SIZES:
-                scenarios = (admin_cases.CASES if args.admin_only else agent_cases.CASES if args.agent_only else pilgrim_cases.CASES if args.pilgrim_only
+                scenarios = (admin_cases.CHANNEL_CASES if args.channels_only else admin_cases.CASES if args.admin_only else agent_cases.CASES if args.agent_only else pilgrim_cases.CASES if args.pilgrim_only
                              else [*cases, *travel_cases.CASES] if args.travel_only
                              else [*cases, *travel_cases.CASES, *pilgrim_cases.CASES, *agent_cases.CASES, *admin_cases.CASES])
                 for case in scenarios:
