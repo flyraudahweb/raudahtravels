@@ -70,6 +70,10 @@ const PAGE_SIZE = 100;
 
 type SortKey = "newest" | "oldest" | "amount_high" | "amount_low" | "name_az";
 
+function getPilgrimName(b: { fullName?: string | null; user?: { fullName?: string | null } | null }): string {
+  return b.fullName || b.user?.fullName || "Pilgrim";
+}
+
 function StatusBadge({ status }: { status: string }) {
   const c = STATUS_CONFIG[status] || STATUS_CONFIG.pending;
   const Icon = c.icon;
@@ -169,7 +173,9 @@ export default function AdminBookings() {
     if (search.trim()) {
       const q = search.toLowerCase();
       list = list.filter(b =>
+        getPilgrimName(b as any).toLowerCase().includes(q) ||
         b.user?.fullName?.toLowerCase().includes(q) ||
+        ((b as any).reference || "").toLowerCase().includes(q) ||
         b.package?.name?.toLowerCase().includes(q) ||
         b.id.toLowerCase().includes(q) ||
         parseBookingSpecialRequests((b as any).specialRequestAddons).some(a => a.name.toLowerCase().includes(q))
@@ -179,7 +185,7 @@ export default function AdminBookings() {
       case "oldest": return [...list].sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime());
       case "amount_high": return [...list].sort((a, b) => b.totalPrice - a.totalPrice);
       case "amount_low": return [...list].sort((a, b) => a.totalPrice - b.totalPrice);
-      case "name_az": return [...list].sort((a, b) => (a.user?.fullName ?? "").localeCompare(b.user?.fullName ?? ""));
+      case "name_az": return [...list].sort((a, b) => getPilgrimName(a as any).localeCompare(getPilgrimName(b as any)));
       default: return [...list].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
     }
   }, [allBookings, statusFilter, specialReqFilter, search, sortKey]);
@@ -209,9 +215,9 @@ export default function AdminBookings() {
   };
 
   const openRecordPay = (b: typeof allBookings[0]) => {
-    const bal = b.totalPrice - b.amountPaid;
+    const bal = Math.round(Math.max(0, b.totalPrice - b.amountPaid) * 100) / 100;
     setRecordPayBookingId(b.id);
-    setRecordPayAmount(bal.toString());
+    setRecordPayAmount(bal > 0 ? bal.toFixed(2) : "");
     setRecordPayMethod("cash");
     setRecordPayRef("");
     setRecordPayNotes("");
@@ -241,6 +247,9 @@ export default function AdminBookings() {
       }
       toast({ title: "Payment recorded successfully" });
       qc.invalidateQueries({ queryKey: getListBookingsQueryKey({ limit: 500 }) });
+      qc.invalidateQueries({ queryKey: ["/api/payments"] });
+      qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+      qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
       setRecordPayBookingId(null);
     } catch (e: any) {
       toast({ title: e.message || "Failed to record payment", variant: "destructive" });
@@ -313,7 +322,7 @@ export default function AdminBookings() {
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Search pilgrim, package or booking ID…"
+            placeholder="Search pilgrim, reference, package or booking ID…"
             className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-[#DCE3F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#2D3199]/20 focus:border-[#2D3199]"
           />
         </div>
@@ -430,7 +439,9 @@ export default function AdminBookings() {
           <div className="space-y-2.5">
             {paginatedBookings.map(b => {
               const expanded = expandedId === b.id;
-              const balance = b.totalPrice - b.amountPaid;
+              const balance = Math.round(Math.max(0, b.totalPrice - b.amountPaid) * 100) / 100;
+              const pilgrimName = getPilgrimName(b as any);
+              const bookingRef = (b as any).reference as string | undefined;
               const specialAddons = parseBookingSpecialRequests((b as any).specialRequestAddons);
               const specialReqTotal = specialAddons.length > 0 ? getBookingSpecialRequestTotal(b, specialAddons) : 0;
               return (
@@ -440,13 +451,18 @@ export default function AdminBookings() {
                   <div className="flex items-center gap-4 p-5">
                     {/* Avatar */}
                     <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#2D3199] to-[#4C56B8] flex items-center justify-center font-black text-white text-base shrink-0">
-                      {(b.user?.fullName || "P").charAt(0).toUpperCase()}
+                      {pilgrimName.charAt(0).toUpperCase()}
                     </div>
 
                     {/* Info */}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
-                        <p className="font-bold text-[#0F172A]">{b.user?.fullName || "Pilgrim"}</p>
+                        <p className="font-bold text-[#0F172A]">{pilgrimName}</p>
+                        {bookingRef && (
+                          <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#F1F5F9] text-[#64748B]">
+                            {bookingRef}
+                          </span>
+                        )}
                         <StatusBadge status={b.status} />
                         {((b as any).registrationOrdinal || Number((b as any).registrationNumber) >= 2) && (
                           <span
@@ -505,8 +521,8 @@ export default function AdminBookings() {
                       <DocumentLibraryPanel scope={{ bookingKind: "package", bookingId: b.id }} />
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
                         <div>
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Booking ID</p>
-                          <p className="font-mono text-xs text-[#334155] truncate">{b.id}</p>
+                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Reference</p>
+                          <p className="font-mono text-xs text-[#334155] truncate">{bookingRef || b.id}</p>
                         </div>
                         <div>
                           <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Total Price</p>
@@ -709,15 +725,15 @@ export default function AdminBookings() {
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           {(() => {
             const rpBooking = allBookings.find(bk => bk.id === recordPayBookingId);
-            const rpBalance = rpBooking ? rpBooking.totalPrice - rpBooking.amountPaid : 0;
+            const rpBalance = rpBooking ? Math.round(Math.max(0, rpBooking.totalPrice - rpBooking.amountPaid) * 100) / 100 : 0;
             return (
               <>
                 <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
                   <DialogTitle className="font-black text-[#0F172A]">Record Payment</DialogTitle>
                   {rpBooking && (
                     <div className="mt-1.5 space-y-0.5">
-                      <p className="text-sm text-[#334155] font-semibold">{rpBooking.user?.fullName || "Pilgrim"}</p>
-                      <p className="text-xs text-[#94A3B8] font-mono truncate">Ref: {rpBooking.id}</p>
+                      <p className="text-sm text-[#334155] font-semibold">{getPilgrimName(rpBooking as any)}</p>
+                      <p className="text-xs text-[#94A3B8] font-mono truncate">Ref: {(rpBooking as any).reference || rpBooking.id}</p>
                       <p className="text-xs font-bold text-[#FF3B00]">Balance: ₦{rpBalance.toLocaleString()}</p>
                     </div>
                   )}

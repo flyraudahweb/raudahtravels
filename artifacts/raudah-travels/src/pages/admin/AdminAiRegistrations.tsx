@@ -674,6 +674,8 @@ export default function AdminAiRegistrations() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const reviewingIdRef = useRef<string | null>(null);
+  reviewingIdRef.current = reviewingId;
   const [rejectReason, setRejectReason] = useState("");
   const [editedFields, setEditedFields] = useState<Record<string, string>>({});
   const [selectedPackageId, setSelectedPackageId] = useState("");
@@ -685,6 +687,7 @@ export default function AdminAiRegistrations() {
   const [specialRequestsTouched, setSpecialRequestsTouched] = useState(false);
   const [approvalPaymentMode, setApprovalPaymentMode] = useState<"paystack" | "wallet">("paystack");
   const [duplicateOverrideReason, setDuplicateOverrideReason] = useState("");
+  const [duplicateOverrideRequired, setDuplicateOverrideRequired] = useState(false);
   const [mode, setMode] = useState<"review" | "confirm_crop" | "reject" | "approved_done">("review");
   const [approvedOutcome, setApprovedOutcome] = useState<{
     submissionId: string;
@@ -797,13 +800,15 @@ export default function AdminAiRegistrations() {
 
   const save = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Record<string, unknown> }) => updateSubmission(id, data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
+    onSuccess: (_result, variables) => {
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       toast({ title: "Changes saved" });
-      setEditedFields({});
-      setPackageDateTouched(false);
-      setSpecialRequestsTouched(false);
+      if (reviewingIdRef.current === variables.id) {
+        setEditedFields({});
+        setPackageDateTouched(false);
+        setSpecialRequestsTouched(false);
+      }
     },
     onError: (e: any) => toast({ title: "Save failed", description: e.message, variant: "destructive" }),
   });
@@ -834,33 +839,36 @@ export default function AdminAiRegistrations() {
         matchedAgent?.companyName ||
         (resolvedBookingAgentId ? selectedAgentDisplayName : null) ||
         null;
-      setApprovedOutcome({
-        submissionId: variables.id,
-        pilgrimName,
-        phone,
-        channel,
-        booking: {
-          id: b?.id || "",
-          reference: b?.reference || "",
-          status: b?.status || "pending",
-          totalPrice,
-          amountPaid,
-          balanceNgn,
-          packageId: b?.packageId || "",
-          packageName: b?.packageName || packages.find((p) => p.id === b?.packageId)?.name || null,
-          agentId: resolvedBookingAgentId,
-          agentName: resolvedBookingAgentName,
-          agentCode: b?.agentCode || matchedAgent?.agentCode || null,
-          registeredByStaffId: b?.registeredByStaffId || null,
-          walletRequested: Boolean(b?.walletRequested || result.walletApprovalRequested),
-        },
-        paymentCheckout: result.paymentCheckout || null,
-        paymentCheckoutError: result.paymentCheckoutError || null,
-        walletApprovalRequested: Boolean(result.walletApprovalRequested),
-        walletNotifiedChannels: Array.isArray(result.walletNotifiedChannels) ? result.walletNotifiedChannels : undefined,
-        walletPaid: false,
-      });
-      setMode("approved_done");
+      if (reviewingIdRef.current === variables.id) {
+        setDuplicateOverrideRequired(false);
+        setApprovedOutcome({
+          submissionId: variables.id,
+          pilgrimName,
+          phone,
+          channel,
+          booking: {
+            id: b?.id || "",
+            reference: b?.reference || "",
+            status: b?.status || "pending",
+            totalPrice,
+            amountPaid,
+            balanceNgn,
+            packageId: b?.packageId || "",
+            packageName: b?.packageName || packages.find((p) => p.id === b?.packageId)?.name || null,
+            agentId: resolvedBookingAgentId,
+            agentName: resolvedBookingAgentName,
+            agentCode: b?.agentCode || matchedAgent?.agentCode || null,
+            registeredByStaffId: b?.registeredByStaffId || null,
+            walletRequested: Boolean(b?.walletRequested || result.walletApprovalRequested),
+          },
+          paymentCheckout: result.paymentCheckout || null,
+          paymentCheckoutError: result.paymentCheckoutError || null,
+          walletApprovalRequested: Boolean(result.walletApprovalRequested),
+          walletNotifiedChannels: Array.isArray(result.walletNotifiedChannels) ? result.walletNotifiedChannels : undefined,
+          walletPaid: false,
+        });
+        setMode("approved_done");
+      }
       const payNote = result.walletApprovalRequested
         ? " Agent wallet approval requested."
         : result.paymentCheckout
@@ -873,9 +881,18 @@ export default function AdminAiRegistrations() {
         description: `Booking ${b?.reference || ""} created.${payNote}`,
       });
     },
-    onError: (e: any) => {
-      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
-      toast({ title: "Approval failed", description: e.message, variant: "destructive" });
+    onError: (e: any, variables) => {
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
+      const status = e?.status ?? e?.response?.status;
+      const errText = String(e?.data?.error || e?.data?.message || e?.message || "");
+      const isDuplicateError =
+        (status === 409 && /duplicate|override/i.test(errText)) ||
+        /duplicate confirmed|override reason/i.test(errText);
+      if (isDuplicateError && reviewingIdRef.current === variables.id) {
+        setDuplicateOverrideRequired(true);
+        setMode("review");
+      }
+      toast({ title: "Approval failed", description: errText || "Could not approve registration", variant: "destructive" });
     },
   });
 
@@ -986,19 +1003,23 @@ export default function AdminAiRegistrations() {
       qc.invalidateQueries({ queryKey: ["ai-registration-stats"] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       toast({ title: "Registration rejected" });
-      closeDialog();
+      if (reviewingIdRef.current === variables.id) {
+        closeDialog();
+      }
     },
     onError: (e: any) => toast({ title: "Rejection failed", description: e.message, variant: "destructive" }),
   });
 
   const retry = useMutation({
     mutationFn: (id: string) => retryExtraction(id),
-    onSuccess: () => {
-      setEditedFields({});
-      setConfirmedPhotoUrl(null);
-      setConfirmedPreviewUrl(null);
-      setCrop(undefined);
-      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
+    onSuccess: (_result, id) => {
+      qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", id] });
+      if (reviewingIdRef.current === id) {
+        setEditedFields({});
+        setConfirmedPhotoUrl(null);
+        setConfirmedPreviewUrl(null);
+        setCrop(undefined);
+      }
       toast({ title: "Extraction completed — details & face box updated" });
     },
     onError: (e: any) => toast({ title: "Retry failed", description: e.message, variant: "destructive" }),
@@ -1034,6 +1055,7 @@ export default function AdminAiRegistrations() {
   }
 
   function closeDialog() {
+    reviewingIdRef.current = null;
     setReviewingId(null);
     setRejectReason("");
     setEditedFields({});
@@ -1046,12 +1068,14 @@ export default function AdminAiRegistrations() {
     setSpecialRequestsTouched(false);
     setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
+    setDuplicateOverrideRequired(false);
     setApprovedOutcome(null);
     setMode("review");
     resetCropState();
   }
 
   function openReview(id: string) {
+    reviewingIdRef.current = id;
     setReviewingId(id);
     setEditedFields({});
     setSelectedPackageId("");
@@ -1063,6 +1087,7 @@ export default function AdminAiRegistrations() {
     setSpecialRequestsTouched(false);
     setApprovalPaymentMode("paystack");
     setDuplicateOverrideReason("");
+    setDuplicateOverrideRequired(false);
     setApprovedOutcome(null);
     setMode("review");
     resetCropState();
@@ -1213,6 +1238,7 @@ export default function AdminAiRegistrations() {
   }
 
   async function uploadConfirmedCrop(): Promise<string | null> {
+    const targetId = reviewingIdRef.current;
     const img = cropImgRef.current;
     if (!img || !crop || crop.width < 2 || crop.height < 2) {
       toast({ title: "Draw or adjust the face crop box first", variant: "destructive" });
@@ -1222,22 +1248,26 @@ export default function AdminAiRegistrations() {
     try {
       const dataUrl = generateCroppedImage(img, crop);
       if (!dataUrl) throw new Error("Could not crop image from passport");
-      const file = dataUrlToFile(dataUrl, `pilgrim-photo-${reviewingId || Date.now()}.jpg`);
+      const file = dataUrlToFile(dataUrl, `pilgrim-photo-${targetId || Date.now()}.jpg`);
       const uploadedUrl = await uploadFile(file, "photos");
-      if (reviewingId) {
-        await updateSubmission(reviewingId, { profilePhotoUrl: uploadedUrl });
-        qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", reviewingId] });
+      if (targetId) {
+        await updateSubmission(targetId, { profilePhotoUrl: uploadedUrl });
+        qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", targetId] });
         qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       }
-      setConfirmedPhotoUrl(uploadedUrl);
-      setConfirmedPreviewUrl(dataUrl);
-      setIsRecropping(false);
+      if (reviewingIdRef.current === targetId) {
+        setConfirmedPhotoUrl(uploadedUrl);
+        setConfirmedPreviewUrl(dataUrl);
+        setIsRecropping(false);
+      }
       return uploadedUrl;
     } catch (e: any) {
       toast({ title: "Face crop upload failed", description: e?.message || "Please try again", variant: "destructive" });
       return null;
     } finally {
-      setIsUploadingCrop(false);
+      if (reviewingIdRef.current === targetId) {
+        setIsUploadingCrop(false);
+      }
     }
   }
 
@@ -1304,6 +1334,7 @@ export default function AdminAiRegistrations() {
   }
 
   const duplicateConfirmed = detail?.submission.duplicateStatus === "duplicate_confirmed";
+  const needsDuplicateOverride = duplicateConfirmed || duplicateOverrideRequired;
   const convStats = (stats as any)?.conversations as
     | { active?: number; needsAssistance?: number; humanTakeover?: number; failedJobs?: number }
     | undefined;
@@ -3069,8 +3100,14 @@ export default function AdminAiRegistrations() {
                 </div>
               )}
 
-              {duplicateConfirmed && (
-                <div>
+              {needsDuplicateOverride && (
+                <div className="space-y-1.5">
+                  {duplicateOverrideRequired && !duplicateConfirmed && (
+                    <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>Duplicate confirmed during approval check — provide an override reason (at least 5 characters) to approve.</span>
+                    </div>
+                  )}
                   <label className="text-xs font-bold text-[#64748B] uppercase tracking-wider">Override reason (required to approve)</label>
                   <Textarea
                     value={duplicateOverrideReason}
@@ -3133,7 +3170,7 @@ export default function AdminAiRegistrations() {
                     <Button
                       size="sm"
                       onClick={handleConfirmCropAndApprove}
-                      disabled={isUploadingCrop || approve.isPending || !crop}
+                      disabled={isUploadingCrop || approve.isPending || !crop || (needsDuplicateOverride && duplicateOverrideReason.trim().length < 5)}
                       className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
                     >
                       <Check className="w-4 h-4 mr-1.5" />
@@ -3153,7 +3190,7 @@ export default function AdminAiRegistrations() {
                   </Button>
                   <Button
                     onClick={handleApproveClick}
-                    disabled={approve.isPending || save.isPending || retry.isPending || reject.isPending || isUploadingCrop || (duplicateConfirmed && duplicateOverrideReason.trim().length < 5)}
+                    disabled={approve.isPending || save.isPending || retry.isPending || reject.isPending || isUploadingCrop || (needsDuplicateOverride && duplicateOverrideReason.trim().length < 5)}
                     className={`flex-1 text-white rounded-xl ${
                       wantsWalletOnApproval
                         ? "bg-[#2D3199] hover:bg-[#1C1F66]"

@@ -29,7 +29,7 @@ function validDay(day?: string | null): day is string {
 }
 
 export function bookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>, today = departureToday()) {
-  const dates = pkg?.type === "umrah" ? pkg.packageDates ?? [] : [];
+  const dates = (pkg?.packageDates?.length ?? 0) > 0 ? pkg!.packageDates! : [];
   const available = dates.filter(d => d.id && (d.status === undefined || d.status === "open") &&
     validDay(d.outbound) && d.outbound >= today &&
     (d.returnDate == null || (validDay(d.returnDate) && d.returnDate >= d.outbound)));

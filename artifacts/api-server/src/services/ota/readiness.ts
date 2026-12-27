@@ -153,8 +153,42 @@ export async function checkOtaReadiness() {
     ? "signing secret configured; verify signed ping and activation separately"
     : `missing ${config.mode} webhook signing secret on this service`;
   try {
-    await paystackKey(config.mode);
+    const key = await paystackKey(config.mode);
     results.paystack = `configured for ${config.mode} mode; no charge or purchase attempted`;
+    if (typeof key === "string" && /^sk_(test|live)_/.test(key)) {
+      try {
+        const response = await fetch(
+          "https://api.paystack.co/integration/payment_session_timeout",
+          {
+            method: "GET",
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+            headers: {
+              Authorization: `Bearer ${key}`,
+              "Content-Type": "application/json",
+            },
+          },
+        );
+        const body = (await response.json().catch(() => null)) as any;
+        if (response.ok && body?.status) {
+          const timeout = Number(body?.data?.payment_session_timeout);
+          if (!Number.isSafeInteger(timeout) || timeout <= 0) {
+            results.paystackSessionTimeout =
+              "not configured: set a positive Paystack payment_session_timeout (recommended <= 360s) before enabling OTA sales";
+          } else if (timeout + 90 >= 540) {
+            results.paystackSessionTimeout = `warning: Paystack payment_session_timeout is ${timeout}s, leaving insufficient margin before the 10-minute checkout cap (reduce timeout or use a dedicated OTA Paystack key)`;
+          } else {
+            results.paystackSessionTimeout = `passed (${timeout}s session timeout)`;
+          }
+        } else {
+          results.paystackSessionTimeout =
+            "unavailable: could not verify Paystack payment_session_timeout";
+        }
+      } catch {
+        results.paystackSessionTimeout =
+          "unavailable: could not verify Paystack payment_session_timeout";
+      }
+    }
   } catch {
     results.paystack = `missing or mode mismatch: Paystack must use ${config.mode} mode; existing payment settings have not been changed`;
   }

@@ -60,10 +60,58 @@ async function maintainBookings() {
     WHEN ${bookings.supplier} = 'bilalsadasub' AND ${bookings.status} <> 'confirmed' THEN interval '30 seconds'
       WHEN ${bookings.supplier} = 'nuitee' AND ${bookings.status} IN ('processing', 'requires_review') THEN interval '2 minutes'
     ELSE interval '15 minutes' END`;
+  // Skip historical confirmed trips whose final arrival or hotel check-out is >48h in the past
+  // so completed bookings do not starve active upcoming trips from supplier refreshes.
+  const travelStillRecent = sql`NOT COALESCE(
+    CASE
+      WHEN ${bookings.kind} = 'hotel' THEN (
+        COALESCE(
+          NULLIF(${bookings.providerResult}->>'check_out_date', ''),
+          NULLIF(${bookings.offer}->>'check_out_date', ''),
+          NULLIF(${bookings.offer}->'nuiteeStay'->>'checkOut', '')
+        ) ~ '^\\d{4}-\\d{2}-\\d{2}'
+        AND left(
+          COALESCE(
+            NULLIF(${bookings.providerResult}->>'check_out_date', ''),
+            NULLIF(${bookings.offer}->>'check_out_date', ''),
+            NULLIF(${bookings.offer}->'nuiteeStay'->>'checkOut', '')
+          ),
+          10
+        ) < to_char((now() AT TIME ZONE 'UTC') - interval '48 hours', 'YYYY-MM-DD')
+      )
+      WHEN ${bookings.kind} = 'flight' THEN (
+        (
+          SELECT max(left(d, 10))
+          FROM (
+            SELECT COALESCE(NULLIF(seg->>'arriving_at', ''), NULLIF(seg->>'departing_at', '')) AS d
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof(${bookings.providerResult}->'slices') = 'array'
+                  AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(${bookings.providerResult}->'slices') s0
+                    WHERE jsonb_typeof(s0->'segments') = 'array' AND jsonb_array_length(s0->'segments') > 0
+                  )
+                THEN ${bookings.providerResult}->'slices'
+                WHEN jsonb_typeof(${bookings.offer}->'slices') = 'array'
+                THEN ${bookings.offer}->'slices'
+                ELSE '[]'::jsonb
+              END
+            ) AS sl
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(sl->'segments') = 'array' THEN sl->'segments' ELSE '[]'::jsonb END
+            ) AS seg
+          ) dates
+          WHERE d ~ '^\\d{4}-\\d{2}-\\d{2}'
+        ) < to_char((now() AT TIME ZONE 'UTC') - interval '48 hours', 'YYYY-MM-DD')
+      )
+      ELSE false
+    END,
+    false
+  )`;
   const sync = await db.query.otaBookingsTable.findMany({
     where: and(
       or(
-        eq(bookings.status, "confirmed"),
+        and(eq(bookings.status, "confirmed"), travelStillRecent),
         and(
           eq(bookings.supplier, "bilalsadasub"),
           inArray(bookings.status, ["processing", "requires_review"]),

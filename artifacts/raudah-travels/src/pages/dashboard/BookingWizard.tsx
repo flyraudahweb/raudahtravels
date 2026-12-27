@@ -379,12 +379,20 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
             }));
           } catch { /* The server can still deduplicate retries on this screen. */ }
         }
+        const cleanOpt = (val?: string) => (val && val.trim() ? val.trim() : undefined);
         const origin = registrationDepartureCity(schedule.available, packageDateId, departureCity);
         const files = await travellerDocuments(passportForm.passportCopyUrl, personalForm.profilePhotoUrl);
-        const children = await Promise.all(childEntries.map(async ({ id, type, ...child }) => ({
-          ...child, ...await travellerDocuments(child.passportCopyUrl, child.profilePhotoUrl),
+        const children = await Promise.all(childEntries.map(async ({ id: _id, type: _type, aiFields: _aiFields, ...child }) => ({
+          ...child,
+          dateOfBirth: cleanOpt(child.dateOfBirth),
+          passportIssueDate: cleanOpt(child.passportIssueDate),
+          passportExpiry: cleanOpt(child.passportExpiry),
+          passportNumber: cleanOpt(child.passportNumber),
+          nationality: cleanOpt(child.nationality),
+          gender: cleanOpt(child.gender),
+          ...await travellerDocuments(child.passportCopyUrl, child.profilePhotoUrl),
           phone: contactForm.phone ? phoneCode + contactForm.phone : undefined,
-          email: contactForm.email, country: contactForm.country, city: contactForm.city,
+          email: cleanOpt(contactForm.email), country: cleanOpt(contactForm.country), city: cleanOpt(contactForm.city),
           roomPreference: roomType,
         })));
         const booking = await createBooking.mutateAsync({
@@ -398,16 +406,16 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
             specialRequestAddonIds: selectedSpecialRequests,
             fullName,
             // Passport fields (from passportForm)
-            passportNumber: passportForm.passportNumber || undefined,
-            passportIssueDate: passportForm.passportIssueDate || undefined,
-            passportExpiry: passportForm.passportExpiry || undefined,
+            passportNumber: cleanOpt(passportForm.passportNumber),
+            passportIssueDate: cleanOpt(passportForm.passportIssueDate),
+            passportExpiry: cleanOpt(passportForm.passportExpiry),
             ...files,
-            visaNumber: passportForm.visaNumber || undefined,
+            visaNumber: cleanOpt(passportForm.visaNumber),
             // Personal fields (from personalForm)
-            civility: personalForm.civility || undefined,
-            firstName: personalForm.firstName || undefined,
-            lastName: personalForm.lastName || undefined,
-            dateOfBirth: personalForm.dateOfBirth || undefined,
+            civility: cleanOpt(personalForm.civility),
+            firstName: cleanOpt(personalForm.firstName),
+            lastName: cleanOpt(personalForm.lastName),
+            dateOfBirth: cleanOpt(personalForm.dateOfBirth),
             gender: personalForm.gender || undefined,
             nationality: personalForm.nationality || undefined,
             placeOfBirth: personalForm.placeOfBirth || undefined,

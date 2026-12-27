@@ -11,6 +11,7 @@ import { printReceipt } from "@/utils/printReceipt";
 const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; border: string; icon: typeof Clock }> = {
   pending:  { label: "Pending",  bg: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",  icon: Clock },
   verified: { label: "Verified", bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", icon: CheckCircle2 },
+  refunded: { label: "Refunded", bg: "bg-slate-50",   text: "text-slate-700",   border: "border-slate-200",  icon: CreditCard },
   rejected: { label: "Rejected", bg: "bg-red-50",     text: "text-red-700",     border: "border-red-200",    icon: XCircle },
 };
 
@@ -53,6 +54,7 @@ export default function DashboardPayments() {
       reference: payment.reference,
       createdAt: payment.createdAt,
       notes: payment.notes,
+      pilgrimName: (payment.booking as any)?.pilgrimName || payment.booking?.user?.fullName,
       packageName: (payment.booking as any)?.package?.name,
       departureDate: (payment.booking as any)?.package?.departureDate,
       returnDate: (payment.booking as any)?.package?.returnDate,
@@ -70,8 +72,10 @@ export default function DashboardPayments() {
     });
   };
 
-  const totalVerified = allPayments.filter(p => p.status === "verified").reduce((s, p) => s + p.amount, 0);
-  const totalPending = allPayments.filter(p => p.status === "pending").reduce((s, p) => s + p.amount, 0);
+  const verifiedPayments = allPayments.filter(p => p.status === "verified");
+  const totalVerified = verifiedPayments.reduce((s, p) => s + p.amount, 0);
+  const pendingPayments = allPayments.filter(p => p.status === "pending");
+  const totalPending = pendingPayments.reduce((s, p) => s + p.amount, 0);
 
   if (isError || isPaused || (!isLoading && (!Array.isArray(data?.payments)))) return <LoadError subject="your payment history" retry={refetch} />;
 
@@ -95,18 +99,18 @@ export default function DashboardPayments() {
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div className="bg-white rounded-2xl border border-[#DCE3F0] p-4">
             <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">Total Paid</p>
-            <p className="text-xl font-black text-[#2D3199]">₦{allPayments.reduce((s, p) => s + p.amount, 0).toLocaleString()}</p>
-            <p className="text-[11px] text-[#94A3B8] mt-0.5">{allPayments.length} payment{allPayments.length !== 1 ? "s" : ""}</p>
+            <p className="text-xl font-black text-[#2D3199]">₦{totalVerified.toLocaleString()}</p>
+            <p className="text-[11px] text-[#94A3B8] mt-0.5">{verifiedPayments.length} verified payment{verifiedPayments.length !== 1 ? "s" : ""}</p>
           </div>
           <div className="bg-white rounded-2xl border border-[#DCE3F0] p-4">
             <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">Verified</p>
             <p className="text-xl font-black text-emerald-600">₦{totalVerified.toLocaleString()}</p>
-            <p className="text-[11px] text-[#94A3B8] mt-0.5">{allPayments.filter(p => p.status === "verified").length} confirmed</p>
+            <p className="text-[11px] text-[#94A3B8] mt-0.5">{verifiedPayments.length} confirmed</p>
           </div>
           <div className="col-span-2 sm:col-span-1 bg-white rounded-2xl border border-[#DCE3F0] p-4">
             <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">Pending</p>
             <p className="text-xl font-black text-amber-600">₦{totalPending.toLocaleString()}</p>
-            <p className="text-[11px] text-[#94A3B8] mt-0.5">{allPayments.filter(p => p.status === "pending").length} awaiting</p>
+            <p className="text-[11px] text-[#94A3B8] mt-0.5">{pendingPayments.length} awaiting</p>
           </div>
         </div>
       )}
@@ -123,8 +127,8 @@ export default function DashboardPayments() {
               className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-[#DCE3F0] bg-white focus:outline-none focus:ring-2 focus:ring-[#2D3199]/20 focus:border-[#2D3199]"
             />
           </div>
-          <div className="flex gap-1.5 bg-white rounded-xl border border-[#DCE3F0] p-1">
-            {["all", "pending", "verified", "rejected"].map(s => (
+          <div className="flex gap-1.5 bg-white rounded-xl border border-[#DCE3F0] p-1 flex-wrap">
+            {["all", "pending", "verified", "rejected", "refunded"].map(s => (
               <button key={s} onClick={() => setStatusFilter(s)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all capitalize whitespace-nowrap ${statusFilter === s ? "bg-[#2D3199] text-white" : "text-[#64748B] hover:text-[#2D3199]"}`}>
                 {s}

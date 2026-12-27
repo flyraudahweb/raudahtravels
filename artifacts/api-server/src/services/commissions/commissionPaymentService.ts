@@ -318,9 +318,10 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
 
   if (missingRows.length === 0) return 0;
 
-  // Keep funded records linked to their original payout history after a package change.
+  // Keep funded records linked to their original payout history after a package change,
+  // including when an earlier paid commission row still retains its sourceCommissionId.
   const bookingIds = [...new Set(missingRows.map((r) => r.bookingId).filter(Boolean))];
-  const orphanedRows = bookingIds.length
+  const existingOnlineRows = bookingIds.length
     ? await db
         .select()
         .from(commissionRecordsTable)
@@ -328,17 +329,25 @@ async function runSyncOnlineCommissionRecords(): Promise<number> {
           and(
             eq(commissionRecordsTable.bookingType, "online"),
             inArray(commissionRecordsTable.bookingId, bookingIds),
-            sql`${commissionRecordsTable.sourceCommissionId} IS NULL`,
             ne(commissionRecordsTable.status, "cancelled"),
           ),
         )
         .orderBy(commissionRecordsTable.id)
     : [];
   const fundedBookings = new Set(
-    orphanedRows.filter((r) => r.status !== "unpaid").map((r) => r.bookingId),
+    existingOnlineRows
+      .filter(
+        (r) =>
+          r.status !== "unpaid" ||
+          toKobo(r.amountPaid) > 0 ||
+          toKobo(r.pendingVerificationAmount) > 0,
+      )
+      .map((r) => r.bookingId),
   );
   const orphanedByBookingAndAgent = new Map(
-    orphanedRows.map((r) => [JSON.stringify([r.bookingId, r.agentId]), r]),
+    existingOnlineRows
+      .filter((r) => r.sourceCommissionId === null)
+      .map((r) => [JSON.stringify([r.bookingId, r.agentId]), r]),
   );
 
   let synced = 0;
@@ -467,11 +476,32 @@ async function recalculateCommissionRecordInTx(
     );
   }
 
+  let bookingInactiveReason: string | null = null;
+  if (
+    record.bookingType === "online" &&
+    paidKobo === 0 &&
+    pendingKobo === 0 &&
+    record.bookingId
+  ) {
+    const linkedBooking = await tx.query.bookingsTable.findFirst({
+      where: eq(bookingsTable.id, record.bookingId),
+      columns: { status: true, isArchived: true },
+    });
+    if (linkedBooking?.status === "cancelled") {
+      bookingInactiveReason = "Linked booking is cancelled";
+    } else if (linkedBooking?.isArchived) {
+      bookingInactiveReason = "Linked booking is archived";
+    }
+  }
+
   const nextStatus = computeRecordStatus({
     commissionKobo,
     paidKobo,
     pendingKobo,
-    isCancelled: record.status === "cancelled" && paidKobo === 0 && pendingKobo === 0,
+    isCancelled:
+      (record.status === "cancelled" || bookingInactiveReason !== null) &&
+      paidKobo === 0 &&
+      pendingKobo === 0,
   });
 
   const [updated] = await tx
@@ -480,6 +510,9 @@ async function recalculateCommissionRecordInTx(
       amountPaid: dbMoney(paidKobo),
       pendingVerificationAmount: dbMoney(pendingKobo),
       status: nextStatus,
+      ...(bookingInactiveReason !== null
+        ? { cancelledReason: record.cancelledReason || bookingInactiveReason }
+        : {}),
       updatedAt: new Date(),
     })
     .where(eq(commissionRecordsTable.id, recordId))
@@ -487,9 +520,15 @@ async function recalculateCommissionRecordInTx(
 
   // Keep existing online `commissions.status` synchronized so legacy dashboards remain accurate
   if (updated.bookingType === "online" && updated.sourceCommissionId) {
+    const nextLegacyStatus =
+      nextStatus === "paid"
+        ? "paid"
+        : nextStatus === "cancelled"
+          ? "cancelled"
+          : "pending";
     await tx
       .update(commissionsTable)
-      .set({ status: nextStatus === "paid" ? "paid" : "pending" })
+      .set({ status: nextLegacyStatus })
       .where(eq(commissionsTable.id, updated.sourceCommissionId));
   }
 
@@ -1461,7 +1500,7 @@ export async function reconcileCommissionPayment(
 // The current catalogue price is a review signal only. It may have changed
 // since booking and must never be used to recompute an existing entitlement.
 const bookingReviewFields = {
-  cancelled: sql<boolean>`COALESCE(${bookingsTable.status} = 'cancelled', false)`,
+  cancelled: sql<boolean>`COALESCE(${bookingsTable.status} = 'cancelled' OR ${bookingsTable.isArchived} = true, false)`,
   possibleDiscount: sql<boolean>`COALESCE(
     ${bookingsTable.totalPrice} + ${commissionRecordsTable.commissionAmount} =
       ${packagesTable.price} * ${bookingsTable.pilgrimCount}, false)`,
@@ -1625,10 +1664,10 @@ export async function getDashboardSummary() {
     `),
     db.execute(sql`
       SELECT
-        COUNT(*) FILTER (WHERE b.status = 'cancelled')::int AS cancelled_count,
-        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status = 'cancelled'), 0) AS cancelled_total,
-        COUNT(*) FILTER (WHERE b.status <> 'cancelled' AND b.amount_paid = 0)::int AS unpaid_count,
-        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status <> 'cancelled' AND b.amount_paid = 0), 0) AS unpaid_total
+        COUNT(*) FILTER (WHERE b.status = 'cancelled' OR b.is_archived = true)::int AS cancelled_count,
+        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status = 'cancelled' OR b.is_archived = true), 0) AS cancelled_total,
+        COUNT(*) FILTER (WHERE b.status <> 'cancelled' AND b.is_archived = false AND b.amount_paid = 0)::int AS unpaid_count,
+        COALESCE(SUM(r.commission_amount) FILTER (WHERE b.status <> 'cancelled' AND b.is_archived = false AND b.amount_paid = 0), 0) AS unpaid_total
       FROM commission_records r INNER JOIN bookings b ON b.id = r.booking_id
       WHERE r.booking_type = 'online' AND r.status <> 'cancelled'
     `),
@@ -2161,10 +2200,15 @@ export async function getAgentCommissionStatement(
     throw new CommissionServiceError(400, "Start date cannot be after end date");
   }
 
-  const [records, payments] = await Promise.all([
+  const [recordRows, payments] = await Promise.all([
     db
-      .select()
+      .select({
+        record: commissionRecordsTable,
+        ...bookingReviewFields,
+      })
       .from(commissionRecordsTable)
+      .leftJoin(bookingsTable, eq(bookingsTable.id, commissionRecordsTable.bookingId))
+      .leftJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
       .where(and(...recordConditions))
       .orderBy(desc(commissionRecordsTable.earnedAt)),
     db
@@ -2173,6 +2217,7 @@ export async function getAgentCommissionStatement(
       .where(and(...paymentConditions))
       .orderBy(desc(commissionPaymentsTable.paymentDate)),
   ]);
+  const records = recordRows.map((row) => row.record);
 
   const paymentIds = payments.map((p) => p.id);
   const allocations = paymentIds.length
@@ -2249,7 +2294,7 @@ export async function getAgentCommissionStatement(
       recordsCount: activeRecords.length,
       completedPaymentsCount: payments.filter((p) => p.status === "completed").length,
     },
-    records: records.map((r) => serializeCommissionRecord(r, agent)),
+    records: recordRows.map((row) => serializeCommissionRecord(row.record, agent, row)),
     payments: payments.map((p) => ({
       ...p,
       totalAmount: Number(p.totalAmount),

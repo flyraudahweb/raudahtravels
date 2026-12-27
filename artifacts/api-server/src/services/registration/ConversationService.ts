@@ -6,7 +6,7 @@ import {
   aiRegistrationAuditTable,
   type AiRegistrationSession,
 } from "@workspace/db";
-import { and, eq, gt, lt, sql, or, desc } from "drizzle-orm";
+import { and, eq, gt, lt, ne, sql, or, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 export type AiChannel = "whatsapp" | "telegram";
@@ -375,6 +375,26 @@ export async function clearSessionAssistance(
     .where(eq(aiRegistrationSessionsTable.id, sessionId))
     .returning();
   if (!updated) throw new Error(`Session ${sessionId} not found`);
+
+  const siblingConditions = [
+    eq(aiRegistrationSessionsTable.needsAssistance, true),
+    sql`${aiRegistrationSessionsTable.assistanceReason} IS NOT NULL`,
+    sql`${aiRegistrationSessionsTable.assistanceRequestedAt} IS NOT NULL`,
+  ];
+  if (options?.resumeBot) {
+    siblingConditions.push(eq(aiRegistrationSessionsTable.humanTakeover, true));
+  }
+  await db
+    .update(aiRegistrationSessionsTable)
+    .set(patch)
+    .where(
+      and(
+        eq(aiRegistrationSessionsTable.channel, updated.channel),
+        eq(aiRegistrationSessionsTable.channelUserId, updated.channelUserId),
+        ne(aiRegistrationSessionsTable.id, updated.id),
+        or(...siblingConditions),
+      ),
+    );
 
   await recordAudit(sessionId, undefined, "assistance_cleared", "system", {
     resumeBot: Boolean(options?.resumeBot),

@@ -330,7 +330,7 @@ router.get(
         (SELECT count(*) FILTER (WHERE status IN ('collecting', 'ready_for_review', 'pending_review'))::int FROM latest_sessions) AS active,
         (SELECT count(*) FILTER (WHERE needs_assistance = true)::int FROM latest_sessions) AS needs_assistance,
         (SELECT count(*) FILTER (WHERE human_takeover = true)::int FROM latest_sessions) AS human_takeover,
-        (SELECT count(*)::int FROM ai_registration_jobs WHERE status = 'failed') AS failed_jobs
+        (SELECT count(*)::int FROM ai_registration_jobs WHERE status = 'failed' AND COALESCE(dedupe_key, '') NOT LIKE 'broadcast:%') AS failed_jobs
     `));
 
     return res.json({
@@ -412,7 +412,7 @@ router.post(
   },
 );
 router.get("/admin/ai-registrations/jobs", requireAiRegistrationAccess() as any, async (_req, res) => {
-  return res.json({ jobs: rowsOf(await db.execute(sql`SELECT id, direction, channel, attempts, created_at, last_error FROM ai_registration_jobs WHERE status = 'failed' ORDER BY created_at LIMIT 100`)) });
+  return res.json({ jobs: rowsOf(await db.execute(sql`SELECT id, direction, channel, attempts, created_at, last_error FROM ai_registration_jobs WHERE status = 'failed' AND COALESCE(dedupe_key, '') NOT LIKE 'broadcast:%' ORDER BY created_at LIMIT 100`)) });
 });
 router.post("/admin/ai-registrations/jobs/:jobId/skip", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = rejectSchema.safeParse(req.body);
@@ -792,6 +792,7 @@ router.get(
           FROM ai_registration_jobs j
           WHERE j.channel = ls.channel AND j.channel_user_id = ls.channel_user_id
             AND j.status = 'failed'
+            AND COALESCE(j.dedupe_key, '') NOT LIKE 'broadcast:%'
         ) fj ON true
         LEFT JOIN LATERAL (
           SELECT sub.id AS submission_id, b.reference AS booking_ref
@@ -947,6 +948,7 @@ router.get(
         WHERE channel = ${session.channel}
           AND channel_user_id = ${session.channelUserId}
           AND status = 'failed'
+          AND COALESCE(dedupe_key, '') NOT LIKE 'broadcast:%'
         ORDER BY created_at DESC
         LIMIT 50
       `),
@@ -1364,6 +1366,20 @@ router.patch(
           where: eq(aiRegistrationSessionsTable.id, session.id),
         })) ?? session;
 
+      const [activeTakeoverRow] = await db
+        .select({ id: aiRegistrationSessionsTable.id })
+        .from(aiRegistrationSessionsTable)
+        .where(
+          and(
+            eq(aiRegistrationSessionsTable.channel, currentSession.channel),
+            eq(aiRegistrationSessionsTable.channelUserId, currentSession.channelUserId),
+            eq(aiRegistrationSessionsTable.humanTakeover, true),
+          ),
+        )
+        .limit(1);
+      const hadActiveTakeover =
+        currentSession.humanTakeover === true || Boolean(activeTakeoverRow);
+
       const updates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
         updatedAt: now,
       };
@@ -1441,6 +1457,39 @@ router.patch(
           .where(eq(aiRegistrationSessionsTable.id, latestSession.id));
       }
 
+      // Clearing human takeover or assistance must clear ALL sessions for (channel, channelUserId),
+      // so an older paused session never silently re-activates takeover after staff clicks Resume Bot.
+      if (humanTakeover === false || needsAssistance === false) {
+        const clearAllUpdates: Partial<typeof aiRegistrationSessionsTable.$inferInsert> = {
+          updatedAt: now,
+        };
+        const dirtyConditions = [];
+        if (humanTakeover === false) {
+          clearAllUpdates.humanTakeover = false;
+          dirtyConditions.push(eq(aiRegistrationSessionsTable.humanTakeover, true));
+        }
+        if (needsAssistance === false) {
+          clearAllUpdates.needsAssistance = false;
+          clearAllUpdates.assistanceReason = null;
+          clearAllUpdates.assistanceRequestedAt = null;
+          dirtyConditions.push(
+            eq(aiRegistrationSessionsTable.needsAssistance, true),
+            sql`${aiRegistrationSessionsTable.assistanceReason} IS NOT NULL`,
+            sql`${aiRegistrationSessionsTable.assistanceRequestedAt} IS NOT NULL`,
+          );
+        }
+        await db
+          .update(aiRegistrationSessionsTable)
+          .set(clearAllUpdates)
+          .where(
+            and(
+              eq(aiRegistrationSessionsTable.channel, currentSession.channel),
+              eq(aiRegistrationSessionsTable.channelUserId, currentSession.channelUserId),
+              or(...dirtyConditions),
+            ),
+          );
+      }
+
       await db.insert(aiRegistrationAuditTable).values({
         id: randomUUID(),
         sessionId: currentSession.id,
@@ -1457,7 +1506,7 @@ router.patch(
 
       let didNotify = false;
       if (
-        currentSession.humanTakeover === true &&
+        hadActiveTakeover &&
         humanTakeover === false &&
         notifyUserOnResume === true
       ) {
@@ -1788,6 +1837,23 @@ router.get(
 
 /* ── PUT /admin/ai-registrations/:id — staff corrections ─────────────────── */
 
+const IDENTITY_DUPLICATE_FIELDS = ["passportNumber", "fullName", "dateOfBirth", "phone", "email"] as const;
+
+function extractDepartureCityFromRoute(route: string | null | undefined): string | undefined {
+  if (!route || !route.trim()) return undefined;
+  const origin = route.split(/\s*[-–→>]+\s*/)[0]?.trim();
+  if (!origin) return undefined;
+  return origin.toLowerCase().replace(/\b([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
+async function resolveDepartureCityForPackageDate(packageDateId: string): Promise<string | undefined> {
+  const row = await db.query.packageDatesTable.findFirst({
+    where: eq(packageDatesTable.id, packageDateId),
+    columns: { outboundRoute: true },
+  });
+  return extractDepartureCityFromRoute(row?.outboundRoute);
+}
+
 router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = reviewFieldsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid review fields", fields: parsed.error.flatten() });
@@ -1798,13 +1864,62 @@ router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, 
       const prevPkg = typeof before.packageId === "string" ? before.packageId.trim() : "";
       const nextPkg = typeof parsed.data.packageId === "string" ? parsed.data.packageId.trim() : "";
       const packageChanged = Boolean(nextPkg && prevPkg && nextPkg !== prevPkg);
+      const explicitDepartureCity = parsed.data.departureCity !== undefined;
       const nextPatch: Record<string, unknown> = {
         ...parsed.data,
         ...(packageChanged && parsed.data.packageDateId === undefined ? { packageDateId: "" } : {}),
       };
+      if (!explicitDepartureCity) {
+        if (typeof parsed.data.packageDateId === "string") {
+          const trimmedDateId = parsed.data.packageDateId.trim();
+          if (trimmedDateId) {
+            const derivedCity = await resolveDepartureCityForPackageDate(trimmedDateId);
+            nextPatch.departureCity = derivedCity ?? "";
+          } else {
+            nextPatch.departureCity = "";
+          }
+        } else if (packageChanged) {
+          nextPatch.departureCity = "";
+        }
+      }
       const changedFields = Object.keys(nextPatch).filter((key) => before[key] !== nextPatch[key]);
-      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ reviewData: { ...before, ...nextPatch }, updatedAt: new Date() })
-        .where(eq(aiRegistrationSubmissionsTable.id, submission.id)).returning();
+      const nextReviewData = { ...before, ...nextPatch };
+      const identityChanged = IDENTITY_DUPLICATE_FIELDS.some((key) => changedFields.includes(key));
+      let duplicatePatch: {
+        duplicateStatus?: "no_duplicate_detected" | "possible_duplicate" | "duplicate_confirmed";
+        duplicateMatches?: unknown;
+      } = {};
+      if (identityChanged) {
+        const snap = (submission.snapshot as Record<string, unknown>) || {};
+        const candidate: Record<string, unknown> = { ...snap, ...nextReviewData };
+        const duplicate = await detectDuplicate({
+          passportNumber: typeof candidate.passportNumber === "string" ? candidate.passportNumber : undefined,
+          fullName: typeof candidate.fullName === "string" ? candidate.fullName : undefined,
+          dateOfBirth: typeof candidate.dateOfBirth === "string" ? candidate.dateOfBirth : undefined,
+          phone: typeof candidate.phone === "string" ? candidate.phone : undefined,
+          email: typeof candidate.email === "string" ? candidate.email : undefined,
+          passportImageHash: submission.passportImageHash,
+          excludeSessionId: submission.sessionId,
+        });
+        duplicatePatch = {
+          duplicateStatus: duplicate.status,
+          duplicateMatches: duplicate.matches,
+        };
+        await db
+          .update(aiRegistrationSessionsTable)
+          .set({
+            duplicateStatus: duplicate.status,
+            duplicateMatches: duplicate.matches as any,
+            duplicateCheckedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(aiRegistrationSessionsTable.id, submission.sessionId));
+      }
+      const [updated] = await db
+        .update(aiRegistrationSubmissionsTable)
+        .set({ reviewData: nextReviewData, ...duplicatePatch, updatedAt: new Date() })
+        .where(eq(aiRegistrationSubmissionsTable.id, submission.id))
+        .returning();
       await db.insert(aiRegistrationAuditTable).values({ id: randomUUID(), submissionId: submission.id, sessionId: submission.sessionId,
         event: "reviewer_edited", actor: `staff:${(req as any).staffProfile.id}`, metadata: { changedFields } });
       return { submission: updated };
@@ -1829,11 +1944,41 @@ router.post("/admin/ai-registrations/:id/retry-extraction", requireAiRegistratio
       }
       if (!outcome.ok || !outcome.data || !outcome.data.isAcceptableQuality) throw new RegistrationError("Re-extraction failed; complete the fields manually or request a new photo", 422);
       const fields = extractionFields(outcome.data as unknown as Record<string, unknown>);
-      const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ extractionProvider: outcome.provider,
-        reviewData: { ...(submission.reviewData ?? submission.snapshot as Record<string, unknown>), ...fields }, updatedAt: new Date() })
-        .where(eq(aiRegistrationSubmissionsTable.id, submission.id)).returning();
-      await db.update(aiRegistrationSessionsTable).set({ extractionResult: outcome.data, extractionProvider: outcome.provider,
-        extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1` }).where(eq(aiRegistrationSessionsTable.id, submission.sessionId));
+      const before = (submission.reviewData ?? (submission.snapshot as Record<string, unknown>)) as Record<string, unknown>;
+      const nextReviewData = { ...before, ...fields };
+      const snap = (submission.snapshot as Record<string, unknown>) || {};
+      const candidate: Record<string, unknown> = { ...snap, ...nextReviewData };
+      const duplicate = await detectDuplicate({
+        passportNumber: typeof candidate.passportNumber === "string" ? candidate.passportNumber : undefined,
+        fullName: typeof candidate.fullName === "string" ? candidate.fullName : undefined,
+        dateOfBirth: typeof candidate.dateOfBirth === "string" ? candidate.dateOfBirth : undefined,
+        phone: typeof candidate.phone === "string" ? candidate.phone : undefined,
+        email: typeof candidate.email === "string" ? candidate.email : undefined,
+        passportImageHash: submission.passportImageHash,
+        excludeSessionId: submission.sessionId,
+      });
+      const [updated] = await db
+        .update(aiRegistrationSubmissionsTable)
+        .set({
+          extractionProvider: outcome.provider,
+          reviewData: nextReviewData,
+          duplicateStatus: duplicate.status,
+          duplicateMatches: duplicate.matches,
+          updatedAt: new Date(),
+        })
+        .where(eq(aiRegistrationSubmissionsTable.id, submission.id))
+        .returning();
+      await db
+        .update(aiRegistrationSessionsTable)
+        .set({
+          extractionResult: outcome.data,
+          extractionProvider: outcome.provider,
+          duplicateStatus: duplicate.status,
+          duplicateMatches: duplicate.matches as any,
+          duplicateCheckedAt: new Date(),
+          extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1`,
+        })
+        .where(eq(aiRegistrationSessionsTable.id, submission.sessionId));
       await db.insert(aiRegistrationAuditTable).values({ id: randomUUID(), submissionId: submission.id, sessionId: submission.sessionId,
         event: "retry_extraction_completed", actor: `staff:${(req as any).staffProfile.id}`, metadata: { provider: outcome.provider } });
       return { submission: updated, extraction: outcome.data, provider: outcome.provider };
@@ -1947,10 +2092,27 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
             : (typeof fields.packageDateId === "string" && fields.packageDateId.trim()
                 ? fields.packageDateId.trim()
                 : undefined);
+      const explicitDepartureCity = patch.departureCity !== undefined;
+      let resolvedDepartureCity: string | undefined;
+      if (explicitDepartureCity) {
+        resolvedDepartureCity = patch.departureCity?.trim() || undefined;
+      } else if (resolvedPackageDateId) {
+        const derivedCity = await resolveDepartureCityForPackageDate(resolvedPackageDateId);
+        resolvedDepartureCity =
+          derivedCity ??
+          (packageDateId !== undefined || packageChanged
+            ? undefined
+            : (fields.departureCity?.trim() || undefined));
+      } else if (packageDateId !== undefined || packageChanged) {
+        resolvedDepartureCity = undefined;
+      } else {
+        resolvedDepartureCity = fields.departureCity?.trim() || undefined;
+      }
       const { booking } = await createBooking({
         ...fields,
         packageId: fields.packageId,
         packageDateId: resolvedPackageDateId,
+        departureCity: resolvedDepartureCity,
         agentId: resolvedAgentId,
         userId: resolvedUserId,
         batchId: snap.bulkId as string | undefined,
@@ -1967,7 +2129,11 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (requestWalletApproval === true && packageBalanceKobo(booking) <= 0) {
         throw new RegistrationError("Booking has no unpaid balance requiring Agent Wallet approval.", 400);
       }
-      const approvedReviewData = { ...fields, packageDateId: resolvedPackageDateId ?? "" };
+      const approvedReviewData = {
+        ...fields,
+        packageDateId: resolvedPackageDateId ?? "",
+        departureCity: resolvedDepartureCity ?? "",
+      };
       const [updated] = await db.update(aiRegistrationSubmissionsTable).set({ status: "approved", reviewData: approvedReviewData,
         duplicateStatus: duplicate.status, duplicateMatches: duplicate.matches, reviewedById: staffProfile.id,
         reviewedAt: new Date(), duplicateOverrideReason: duplicateOverrideReason ?? null, bookingId: booking.id, updatedAt: new Date() })

@@ -220,6 +220,10 @@ function Divider({ label }: { label: string }) {
   );
 }
 
+function isPdfPassportUrl(url?: string | null): boolean {
+  return Boolean(url && (/^data:application\/pdf/i.test(url) || /\.pdf(?:$|[?#])/i.test(url)));
+}
+
 function passportExpiryWarning(expiry: string): { type: "expired" | "soon" } | null {
   if (!expiry) return null;
   const d = new Date(expiry);
@@ -373,6 +377,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
   const [batchStep, setBatchStep] = useState<"upload" | "details" | "payment">("upload");
   const [batchActiveIndex, setBatchActiveIndex] = useState(0);
   const [batchCropTarget, setBatchCropTarget] = useState<{ index: number; imageUrl: string } | null>(null);
+  const [batchCropLoadError, setBatchCropLoadError] = useState(false);
   const [batchCropState, setBatchCropState] = useState<any>(null);
   const batchCropImgRef = useRef<HTMLImageElement>(null);
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
@@ -1113,7 +1118,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                               <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${pkg.type === "hajj" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700"}`}>{pkg.type}</span>
                             </div>
                             <p className="text-xs text-[#64748B]">
-                              {pkg.type === "umrah" && pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate}
+                              {pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate}
                               {Number.isFinite(pkg.capacity) && Number.isFinite(pkg.currentBookings) && <> · {pkg.capacity - pkg.currentBookings} slots left</>}
                             </p>
                           </div>
@@ -1316,12 +1321,14 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                     <div className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-[#FAFBFF]">
                       <div className="flex items-center justify-between">
                         <h3 className="font-black text-[#1C1F66] text-sm">Pilgrim {batchActiveIndex + 1} of {batchPilgrims.length}</h3>
-                        {ap.passportCopyUrl && (
-                          <button type="button" onClick={() => { setBatchCropState(null); setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl }); }}
+                        {ap.passportCopyUrl && !isPdfPassportUrl(ap.passportCopyUrl) ? (
+                          <button type="button" onClick={() => { setBatchCropState(null); setBatchCropLoadError(false); setBatchCropTarget({ index: batchActiveIndex, imageUrl: ap.passportCopyUrl }); }}
                             className="flex items-center gap-1 text-xs font-bold text-[#2D3199] bg-[#EEF0FF] px-3 py-1.5 rounded-lg hover:bg-[#2D3199] hover:text-white transition-all">
                             ✂ Crop Profile Photo
                           </button>
-                        )}
+                        ) : ap.passportCopyUrl && isPdfPassportUrl(ap.passportCopyUrl) ? (
+                          <span className="text-[11px] font-medium text-[#64748B]">PDF uploaded — crop requires an image</span>
+                        ) : null}
                       </div>
                       {ap.profilePhotoUrl && (
                         <div className="flex items-center gap-3">
@@ -2266,35 +2273,67 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
 
       {/* Batch Profile Crop Dialog */}
       {batchCropTarget && (
-        <Dialog open={true} onOpenChange={(open) => { if (!open) setBatchCropTarget(null); }}>
+        <Dialog open={true} onOpenChange={(open) => { if (!open) { setBatchCropTarget(null); setBatchCropLoadError(false); } }}>
           <DialogContent className="max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0">
             <DialogHeader className="p-5 pb-3">
               <DialogTitle className="text-lg font-black text-[#0F172A]">✂ Crop Profile Photo</DialogTitle>
               <DialogDescription className="text-xs text-[#64748B]">Drag to frame the face. Click Confirm to save.</DialogDescription>
             </DialogHeader>
             <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[300px]">
-              <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
-                <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
-                  className="max-w-full max-h-[60vh] object-contain rounded-lg"
-                  onLoad={({ currentTarget: img }) => setBatchCropState(portraitCrop(null, img.naturalWidth, img.naturalHeight))} />
-              </ReactCrop>
+              {batchCropLoadError ? (
+                <div className="text-center text-white/90 space-y-2 p-6 max-w-sm">
+                  <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
+                  <p className="text-sm font-bold">Could not load this passport as an image</p>
+                  <p className="text-xs text-white/70">PDF files or unreadable images cannot be cropped. Close this dialog and upload a JPG or PNG image instead.</p>
+                </div>
+              ) : (
+                <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
+                  <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
+                    className="max-w-full max-h-[60vh] object-contain rounded-lg"
+                    onLoad={({ currentTarget: img }) => {
+                      if (!img.naturalWidth || !img.naturalHeight) {
+                        setBatchCropLoadError(true);
+                        return;
+                      }
+                      setBatchCropLoadError(false);
+                      setBatchCropState(portraitCrop(null, img.naturalWidth, img.naturalHeight));
+                    }}
+                    onError={() => setBatchCropLoadError(true)} />
+                </ReactCrop>
+              )}
             </div>
             <DialogFooter className="p-4 bg-white flex items-center justify-between">
-              <Button type="button" variant="outline" onClick={() => setBatchCropTarget(null)} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
-              <Button type="button" onClick={async () => {
-                if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) return;
-                const img = batchCropImgRef.current;
-                const scaleX = img.naturalWidth / img.width, scaleY = img.naturalHeight / img.height;
-                const pxX = (batchCropState.x / 100) * img.width, pxY = (batchCropState.y / 100) * img.height;
-                const pxW = (batchCropState.width / 100) * img.width, pxH = (batchCropState.height / 100) * img.height;
-                const canvas = document.createElement("canvas");
-                canvas.width = pxW * scaleX; canvas.height = pxH * scaleY;
-                const ctx = canvas.getContext("2d");
-                if (ctx) ctx.drawImage(img, pxX * scaleX, pxY * scaleY, pxW * scaleX, pxH * scaleY, 0, 0, canvas.width, canvas.height);
-                const final = document.createElement("canvas"); final.width = 400; final.height = 480;
-                const fCtx = final.getContext("2d");
-                if (fCtx) { fCtx.fillStyle = "#fff"; fCtx.fillRect(0,0,400,480); fCtx.drawImage(canvas,0,0,canvas.width,canvas.height,0,0,400,480); }
-                const dataUrl = final.toDataURL("image/jpeg", 0.92);
+              <Button type="button" variant="outline" onClick={() => { setBatchCropTarget(null); setBatchCropLoadError(false); }} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
+              <Button type="button" disabled={batchCropLoadError || !batchCropState?.width || !batchCropState?.height} onClick={async () => {
+                if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) {
+                  toast({ title: "Image not ready", description: "Wait for the image to load or cancel and upload an image file.", variant: "destructive" });
+                  return;
+                }
+                let dataUrl: string;
+                try {
+                  const img = batchCropImgRef.current;
+                  const scaleX = img.naturalWidth / img.width, scaleY = img.naturalHeight / img.height;
+                  const pxX = (batchCropState.x / 100) * img.width, pxY = (batchCropState.y / 100) * img.height;
+                  const pxW = (batchCropState.width / 100) * img.width, pxH = (batchCropState.height / 100) * img.height;
+                  const canvas = document.createElement("canvas");
+                  canvas.width = Math.max(1, Math.round(pxW * scaleX));
+                  canvas.height = Math.max(1, Math.round(pxH * scaleY));
+                  const ctx = canvas.getContext("2d");
+                  if (!ctx) throw new Error("Canvas context unavailable");
+                  ctx.drawImage(img, pxX * scaleX, pxY * scaleY, pxW * scaleX, pxH * scaleY, 0, 0, canvas.width, canvas.height);
+                  const final = document.createElement("canvas"); final.width = 400; final.height = 480;
+                  const fCtx = final.getContext("2d");
+                  if (!fCtx) throw new Error("Canvas context unavailable");
+                  fCtx.fillStyle = "#fff"; fCtx.fillRect(0, 0, 400, 480); fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 480);
+                  dataUrl = final.toDataURL("image/jpeg", 0.92);
+                } catch (err) {
+                  toast({
+                    title: "Could not crop image",
+                    description: err instanceof Error ? err.message : "Unable to process this image. Please close and upload a photo directly.",
+                    variant: "destructive",
+                  });
+                  return;
+                }
                 try {
                   // CSP-safe: convert data URL to File without fetch()
                   const [header, b64] = dataUrl.split(",");
@@ -2310,6 +2349,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                   setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
                 }
                 setBatchCropTarget(current => current === batchCropTarget ? null : current);
+                setBatchCropLoadError(false);
               }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">Confirm Crop</Button>
             </DialogFooter>
           </DialogContent>

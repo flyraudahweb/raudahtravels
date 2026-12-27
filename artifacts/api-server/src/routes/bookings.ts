@@ -40,6 +40,34 @@ class PackageBookingError extends Error {
   constructor(message: string, readonly status = 409) { super(message); }
 }
 
+const VALID_BOOKING_STATUSES = ["pending", "confirmed", "cancelled", "completed"] as const;
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function hasTable(tableName: string, tx: Tx): Promise<boolean> {
+  const res = await tx.execute(
+    sql`SELECT to_regclass(${`public.${tableName}`}) IS NOT NULL AS ok`,
+  );
+  const rows =
+    ((res as unknown as { rows?: { ok: boolean }[] })?.rows) ??
+    (Array.isArray(res) ? (res as unknown as { ok: boolean }[]) : []);
+  return Boolean(rows[0]?.ok);
+}
+
+const optionalDateField = z.preprocess(
+  (value) =>
+    value === null || (typeof value === "string" && value.trim() === "")
+      ? undefined
+      : typeof value === "string"
+        ? value.trim()
+        : value,
+  z.string().date().optional(),
+);
+const requiredDateField = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim() : value),
+  z.string().date(),
+);
+
 const pilgrimFields = [
   "fullName", "civility", "firstName", "lastName", "passportNumber", "passportIssueDate",
   "passportExpiry", "passportIssuingAuthority", "passportCopyUrl", "profilePhotoUrl",
@@ -54,11 +82,14 @@ const pilgrimSchema = z.object(Object.fromEntries(pilgrimFields.map((field) => [
 ])) as Record<(typeof pilgrimFields)[number], z.ZodOptional<z.ZodString>>).extend({
   passportCopyUrl: uploadedDocument,
   profilePhotoUrl: uploadedDocument,
+  dateOfBirth: optionalDateField,
+  passportIssueDate: optionalDateField,
+  passportExpiry: optionalDateField,
 });
 const childSchema = pilgrimSchema.extend({
   firstName: z.string().trim().min(1).max(200),
   lastName: z.string().trim().min(1).max(200),
-  dateOfBirth: z.string().date(),
+  dateOfBirth: requiredDateField,
 });
 const packageCheckout = pilgrimSchema.extend({
   packageId: z.string().min(1).max(128),
@@ -91,6 +122,8 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
   const cd = (b.customData && typeof b.customData === "object" ? b.customData : null) as Record<string, unknown> | null;
   const registrationNumber = typeof cd?.registrationNumber === "number" ? cd.registrationNumber : null;
   const registrationOrdinal = typeof cd?.registrationOrdinal === "string" ? cd.registrationOrdinal : null;
+  const rawChildrenExtra = Number(cd?.childrenExtra ?? 0);
+  const childrenExtra = Number.isFinite(rawChildrenExtra) ? rawChildrenExtra : 0;
   const pkgSummary = pkg
     ? buildSummaryFromRecords({
         packageId: b.packageId,
@@ -140,6 +173,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
     visaDeliveryMessage: b.visaDeliveryMessage,
     ticketDocumentUrl: b.ticketDocumentUrl,
     roomSurcharge: Number(b.roomSurcharge || 0),
+    childrenExtra,
     pilgrimType: b.pilgrimType,
     parentBookingId: b.parentBookingId,
     batchId: b.batchId,
@@ -185,12 +219,25 @@ router.get("/bookings", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const { status, packageId, archived, limit = "20", offset = "0" } = req.query as Record<string, string>;
+  const { status, packageId, archived, limit, offset } = req.query as Record<string, string>;
   const conditions: any[] = [];
+
+  if (status !== undefined && status !== "") {
+    if (!(VALID_BOOKING_STATUSES as readonly string[]).includes(status)) {
+      return res.status(400).json({ error: `Invalid status. Allowed: ${VALID_BOOKING_STATUSES.join(", ")}` });
+    }
+    conditions.push(eq(bookingsTable.status, status as (typeof VALID_BOOKING_STATUSES)[number]));
+  }
+
+  const parsedLimit = Number.parseInt(limit ?? "", 10);
+  const safeLimit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 500)
+    : 20;
+  const parsedOffset = Number.parseInt(offset ?? "", 10);
+  const safeOffset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
 
   const isAdmin = (await hasStaffGrant(profile, "bookings"));
   if (!isAdmin) conditions.push(eq(bookingsTable.userId, profile.id));
-  if (status) conditions.push(eq(bookingsTable.status, status as any));
   if (packageId) conditions.push(eq(bookingsTable.packageId, packageId));
   
   if (archived === "true") {
@@ -203,8 +250,8 @@ router.get("/bookings", async (req, res) => {
     .from(bookingsTable)
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(desc(bookingsTable.createdAt))
-    .limit(parseInt(limit))
-    .offset(parseInt(offset));
+    .limit(safeLimit)
+    .offset(safeOffset);
 
   const total = await db.select({ count: sql<number>`count(*)` }).from(bookingsTable)
     .where(conditions.length ? and(...conditions) : undefined);
@@ -406,8 +453,7 @@ router.put("/bookings/:id", async (req, res) => {
   const { status, notes, amountPaid, visaDeliveryMessage, ticketDocumentUrl, ...rest } = req.body;
 
   // SECURITY FIX #11: Validate status against the booking_status enum
-  const VALID_BOOKING_STATUSES = ["pending", "confirmed", "cancelled", "completed"];
-  if (status !== undefined && !VALID_BOOKING_STATUSES.includes(status)) {
+  if (status !== undefined && !(VALID_BOOKING_STATUSES as readonly string[]).includes(status)) {
     return res.status(400).json({ error: `Invalid status. Allowed: ${VALID_BOOKING_STATUSES.join(", ")}` });
   }
 
@@ -476,36 +522,45 @@ router.put("/bookings/:id", async (req, res) => {
             eq(visaApplicationsTable.status, "awaiting_payment"),
           ),
         );
-        await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
-          and(
-            inArray(walletApprovalsTable.bookingId, memberIds),
-            isNull(walletApprovalsTable.spentAt),
-            isNull(walletApprovalsTable.revokedAt),
-          ),
-        ).catch(() => {});
-        await tx.update(commissionsTable).set({ status: "cancelled" }).where(
-          and(
-            inArray(commissionsTable.bookingId, memberIds),
-            eq(commissionsTable.status, "pending"),
-          ),
-        ).catch(() => {});
-        await tx.update(commissionRecordsTable).set({
-          status: "cancelled",
-          cancelledReason: "Booking cancelled",
-          updatedAt: cancelNow,
-        }).where(
-          and(
-            inArray(commissionRecordsTable.bookingId, memberIds),
-            eq(commissionRecordsTable.status, "unpaid"),
-            sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
-            sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
-          ),
-        ).catch(() => {});
-      } else if (current.status === "cancelled" && status === "pending") {
-        // Refresh an expired 24h hold when reopening a cancelled booking so payment is allowed
-        // and the hold worker does not immediately re-cancel it within 60 seconds.
-        if (current.capacityHoldExpiresAt && current.capacityHoldExpiresAt.getTime() <= Date.now()) {
-          updateData.capacityHoldExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        if (await hasTable("wallet_approvals", tx)) {
+          await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
+            and(
+              inArray(walletApprovalsTable.bookingId, memberIds),
+              isNull(walletApprovalsTable.spentAt),
+              isNull(walletApprovalsTable.revokedAt),
+            ),
+          );
+        }
+        if (await hasTable("commissions", tx)) {
+          await tx.update(commissionsTable).set({ status: "cancelled" }).where(
+            and(
+              inArray(commissionsTable.bookingId, memberIds),
+              eq(commissionsTable.status, "pending"),
+            ),
+          );
+        }
+        if (await hasTable("commission_records", tx)) {
+          await tx.update(commissionRecordsTable).set({
+            status: "cancelled",
+            cancelledReason: "Booking cancelled",
+            updatedAt: cancelNow,
+          }).where(
+            and(
+              inArray(commissionRecordsTable.bookingId, memberIds),
+              eq(commissionRecordsTable.status, "unpaid"),
+              sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+              sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
+            ),
+          );
+        }
+      } else if (current.status === "cancelled") {
+        const reopenNow = new Date();
+        if (status === "pending") {
+          // Refresh an expired 24h hold when reopening a cancelled booking so payment is allowed
+          // and the hold worker does not immediately re-cancel it within 60 seconds.
+          if (current.capacityHoldExpiresAt && current.capacityHoldExpiresAt.getTime() <= reopenNow.getTime()) {
+            updateData.capacityHoldExpiresAt = new Date(reopenNow.getTime() + 24 * 60 * 60 * 1000);
+          }
         }
         const existingCd =
           current.customData && typeof current.customData === "object" && !Array.isArray(current.customData)
@@ -516,6 +571,29 @@ router.put("/bookings/:id", async (req, res) => {
           delete existingCd.autoCancelledAt;
           delete existingCd.cancelReason;
           updateData.customData = existingCd;
+        }
+        if (await hasTable("commissions", tx)) {
+          await tx.update(commissionsTable).set({ status: "pending" }).where(
+            and(
+              inArray(commissionsTable.bookingId, memberIds),
+              eq(commissionsTable.status, "cancelled"),
+            ),
+          );
+        }
+        if (await hasTable("commission_records", tx)) {
+          await tx.update(commissionRecordsTable).set({
+            status: "unpaid",
+            cancelledReason: null,
+            updatedAt: reopenNow,
+          }).where(
+            and(
+              inArray(commissionRecordsTable.bookingId, memberIds),
+              eq(commissionRecordsTable.bookingType, "online"),
+              eq(commissionRecordsTable.status, "cancelled"),
+              sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+              sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
+            ),
+          );
         }
       }
       if (linked.length) await tx.update(bookingsTable).set({ status, updatedAt: new Date() })
@@ -614,6 +692,8 @@ router.delete("/bookings/:id", async (req, res) => {
       if (!booking) throw new PackageBookingError("Booking not found", 404);
       if (!(await hasStaffGrant(profile, "bookings")) && booking.userId !== profile.id)
         throw new PackageBookingError("Forbidden", 403);
+      if (booking.isArchived)
+        throw new PackageBookingError("Archived bookings cannot be cancelled. Restore the booking first.", 409);
       if (booking.status === "cancelled") return;
       if (booking.parentBookingId) throw new PackageBookingError("Manage the travellers from the main booking");
       const group = [booking, ...await tx.select().from(bookingsTable)
@@ -643,31 +723,37 @@ router.delete("/bookings/:id", async (req, res) => {
           eq(visaApplicationsTable.status, "awaiting_payment"),
         ),
       );
-      await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
-        and(
-          inArray(walletApprovalsTable.bookingId, ids),
-          isNull(walletApprovalsTable.spentAt),
-          isNull(walletApprovalsTable.revokedAt),
-        ),
-      ).catch(() => {});
-      await tx.update(commissionsTable).set({ status: "cancelled" }).where(
-        and(
-          inArray(commissionsTable.bookingId, ids),
-          eq(commissionsTable.status, "pending"),
-        ),
-      ).catch(() => {});
-      await tx.update(commissionRecordsTable).set({
-        status: "cancelled",
-        cancelledReason: "Booking cancelled by user",
-        updatedAt: cancelNow,
-      }).where(
-        and(
-          inArray(commissionRecordsTable.bookingId, ids),
-          eq(commissionRecordsTable.status, "unpaid"),
-          sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
-          sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
-        ),
-      ).catch(() => {});
+      if (await hasTable("wallet_approvals", tx)) {
+        await tx.update(walletApprovalsTable).set({ revokedAt: cancelNow }).where(
+          and(
+            inArray(walletApprovalsTable.bookingId, ids),
+            isNull(walletApprovalsTable.spentAt),
+            isNull(walletApprovalsTable.revokedAt),
+          ),
+        );
+      }
+      if (await hasTable("commissions", tx)) {
+        await tx.update(commissionsTable).set({ status: "cancelled" }).where(
+          and(
+            inArray(commissionsTable.bookingId, ids),
+            eq(commissionsTable.status, "pending"),
+          ),
+        );
+      }
+      if (await hasTable("commission_records", tx)) {
+        await tx.update(commissionRecordsTable).set({
+          status: "cancelled",
+          cancelledReason: "Booking cancelled by user",
+          updatedAt: cancelNow,
+        }).where(
+          and(
+            inArray(commissionRecordsTable.bookingId, ids),
+            eq(commissionRecordsTable.status, "unpaid"),
+            sql`${commissionRecordsTable.amountPaid}::numeric = 0`,
+            sql`${commissionRecordsTable.pendingVerificationAmount}::numeric = 0`,
+          ),
+        );
+      }
       await tx.update(packagesTable)
         .set({ currentBookings: sql`greatest(0, ${packagesTable.currentBookings} - ${seats})` })
         .where(eq(packagesTable.id, booking.packageId));

@@ -1,12 +1,48 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
-import { db } from "@workspace/db";
-import { packagesTable } from "@workspace/db";
+import { db, packagesTable, packageDatesTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, asc, gte, inArray, isNull, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 
 const router = Router();
+
+const VALID_PACKAGE_TYPES = new Set([
+  "hajj",
+  "umrah",
+  "visa_only",
+  "ticket_only",
+  "accommodation_only",
+  "visa_ticket",
+  "visa_accommodation",
+  "accommodation_ticket",
+]);
+const VALID_PACKAGE_CATEGORIES = new Set(["premium", "standard", "budget"]);
+const VALID_PACKAGE_STATUSES = new Set(["active", "draft", "archived"]);
+const VALID_PACKAGE_DATE_STATUSES = new Set(["open", "closed"]);
+
+const lagosCalendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
+const lagosToday = () => lagosCalendar.format(new Date());
+
+function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function parsePagination(
+  rawLimit: string | undefined,
+  rawOffset: string | undefined,
+  defaultLimit = 100,
+) {
+  const parsedLimit = Number.parseInt(rawLimit ?? "", 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 200)
+    : Math.min(defaultLimit, 200);
+  const parsedOffset = Number.parseInt(rawOffset ?? "", 10);
+  const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+  return { limit, offset };
+}
 
 // SECURITY FIX #4: Admin guard for package mutation routes.
 // Read endpoints (GET) remain public for the landing page.
@@ -39,6 +75,12 @@ function validateNonNegativeNumber(
     };
   }
   return { ok: true, value: num };
+}
+
+function isRegistrationClosed(p: { countdownEnabled?: boolean | null; countdownExpiry?: string | null }) {
+  if (!p.countdownEnabled || !p.countdownExpiry) return false;
+  const ts = Date.parse(p.countdownExpiry);
+  return Number.isFinite(ts) && ts < Date.now();
 }
 
 function toPackageResponse(p: any) {
@@ -75,54 +117,113 @@ function toPackageResponse(p: any) {
     countdownEnabled: p.countdownEnabled,
     countdownExpiry: p.countdownExpiry ?? null,
     countdownAction: p.countdownAction ?? "disable",
-    isRegistrationClosed: !!(p.countdownEnabled && p.countdownExpiry && new Date(p.countdownExpiry) < new Date()),
+    isRegistrationClosed: isRegistrationClosed(p),
     pricingOverrides: p.pricingOverrides ?? {},
     createdAt: p.createdAt,
     packageDates: p.packageDates ?? [],
   };
 }
 
+function sortOpenDates<T extends { id: string; outbound: string }>(dates: T[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const d of dates) {
+    if (seen.has(d.id)) continue;
+    seen.add(d.id);
+    unique.push(d);
+  }
+  return unique.sort((a, b) => a.outbound.localeCompare(b.outbound));
+}
+
 router.get("/packages", async (req, res) => {
   try {
-    const { type, available, status, limit = "100", offset = "0" } = req.query as Record<string, string>;
+    const { type, available, status, limit, offset } = req.query as Record<string, string>;
+    const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 100);
 
-    const conditions = [];
-    if (type) conditions.push(eq(packagesTable.type, type as any));
-    if (available === "true") conditions.push(eq(packagesTable.isActive, true));
-    if (status) conditions.push(eq(packagesTable.status, status as any));
-
-    const packages = await db.query.packagesTable.findMany({
-      where: conditions.length ? and(...conditions) : undefined,
-      limit: parseInt(limit),
-      offset: parseInt(offset),
-      orderBy: desc(packagesTable.createdAt),
-      // Removed: with: { packageDates: true }
-    });
-
-    const globalDates = await db.query.packageDatesTable.findMany({
-      where: sql`package_id IS NULL`,
-    });
-
-    let mapped = packages.map((p) => {
-      const isUmrah = p.type === "umrah";
-      return toPackageResponse({
-        ...p,
-        packageDates: isUmrah ? globalDates : [],
-      });
-    });
-
-    // For public listings, hide packages whose countdown expired AND action is to disable/hide.
-    // Packages with countdownAction "show_closed_badge" or "both" stay visible with a "Registration Closed" indicator.
-    if (available === "true") {
-      mapped = mapped.filter(p => {
-        if (!p.isRegistrationClosed) return true;
-        // Keep visible when admin chose to show a closed badge instead of hiding
-        return p.countdownAction === "show_closed_badge" || p.countdownAction === "both";
-      });
+    if (type && type !== "all" && !VALID_PACKAGE_TYPES.has(type)) {
+      return res.status(400).json({ error: "Invalid package type" });
+    }
+    if (status && status !== "all" && !VALID_PACKAGE_STATUSES.has(status)) {
+      return res.status(400).json({ error: "Invalid package status" });
     }
 
-    const total = await db.select({ count: sql<number>`count(*)` }).from(packagesTable);
-    return res.json({ packages: mapped, total: Number(total[0].count) });
+    const conditions = [];
+    if (type && type !== "all") conditions.push(eq(packagesTable.type, type as any));
+    if (available === "true") {
+      conditions.push(eq(packagesTable.isActive, true));
+      conditions.push(eq(packagesTable.status, "active"));
+    }
+    if (status && status !== "all") conditions.push(eq(packagesTable.status, status as any));
+
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+
+    let packages: (typeof packagesTable.$inferSelect)[];
+    let totalCount: number;
+
+    if (available === "true") {
+      const matching = await db.query.packagesTable.findMany({
+        where: whereClause,
+        orderBy: desc(packagesTable.createdAt),
+      });
+      // For public listings, hide packages whose countdown expired AND action is to disable/hide.
+      // Packages with countdownAction "show_closed_badge" or "both" stay visible with a "Registration Closed" indicator.
+      const visible = matching.filter((p) => {
+        if (!isRegistrationClosed(p)) return true;
+        return p.countdownAction === "show_closed_badge" || p.countdownAction === "both";
+      });
+      totalCount = visible.length;
+      packages = visible.slice(safeOffset, safeOffset + safeLimit);
+    } else {
+      const [rows, [{ count }]] = await Promise.all([
+        db.query.packagesTable.findMany({
+          where: whereClause,
+          limit: safeLimit,
+          offset: safeOffset,
+          orderBy: desc(packagesTable.createdAt),
+        }),
+        db.select({ count: sql<number>`count(*)::int` }).from(packagesTable).where(whereClause),
+      ]);
+      packages = rows;
+      totalCount = Number(count ?? 0);
+    }
+
+    const today = lagosToday();
+    const packageIds = packages.map((p) => p.id);
+    const hasUmrah = packages.some((p) => p.type === "umrah");
+
+    const openDates = packageIds.length > 0
+      ? await db.query.packageDatesTable.findMany({
+          where: and(
+            eq(packageDatesTable.status, "open"),
+            gte(packageDatesTable.outbound, today),
+            sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`,
+            hasUmrah
+              ? or(inArray(packageDatesTable.packageId, packageIds), isNull(packageDatesTable.packageId))
+              : inArray(packageDatesTable.packageId, packageIds),
+          ),
+          orderBy: asc(packageDatesTable.outbound),
+        })
+      : [];
+
+    const globalDates = openDates.filter((d) => d.packageId === null);
+    const specificByPackage = new Map<string, (typeof packageDatesTable.$inferSelect)[]>();
+    for (const d of openDates) {
+      if (!d.packageId) continue;
+      const list = specificByPackage.get(d.packageId) ?? [];
+      list.push(d);
+      specificByPackage.set(d.packageId, list);
+    }
+
+    const mapped = packages.map((p) => {
+      const specific = specificByPackage.get(p.id) ?? [];
+      const combined = p.type === "umrah" ? [...specific, ...globalDates] : specific;
+      return toPackageResponse({
+        ...p,
+        packageDates: sortOpenDates(combined),
+      });
+    });
+
+    return res.json({ packages: mapped, total: totalCount });
   } catch (err) {
     console.error("Packages list error:", err);
     return res.status(500).json({ error: "Failed to load packages" });
@@ -135,7 +236,7 @@ router.get("/packages/stats", async (req, res) => {
     totalPackages: all.length,
     hajjCount: all.filter((p) => p.type === "hajj").length,
     umrahCount: all.filter((p) => p.type === "umrah").length,
-    availablePackages: all.filter((p) => p.isActive && p.currentBookings < p.capacity).length,
+    availablePackages: all.filter((p) => p.isActive && p.status === "active" && p.currentBookings < p.capacity).length,
     soldOutPackages: all.filter((p) => p.currentBookings >= p.capacity).length,
   });
 });
@@ -143,51 +244,152 @@ router.get("/packages/stats", async (req, res) => {
 router.get("/packages/:id", async (req, res) => {
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, req.params.id),
-    // Removed: with: { packageDates: true }
   });
   if (!pkg) return res.status(404).json({ error: "Package not found" });
 
-  const globalDates = await db.query.packageDatesTable.findMany({
-    where: sql`package_id IS NULL`,
+  const today = lagosToday();
+  const scopeFilter = pkg.type === "umrah"
+    ? or(eq(packageDatesTable.packageId, pkg.id), isNull(packageDatesTable.packageId))
+    : eq(packageDatesTable.packageId, pkg.id);
+
+  const openDates = await db.query.packageDatesTable.findMany({
+    where: and(
+      eq(packageDatesTable.status, "open"),
+      gte(packageDatesTable.outbound, today),
+      sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`,
+      scopeFilter,
+    ),
+    orderBy: asc(packageDatesTable.outbound),
   });
 
   return res.json(toPackageResponse({
     ...pkg,
-    packageDates: pkg.type === "umrah" ? globalDates : [],
+    packageDates: sortOpenDates(openDates),
   }));
 });
 
-// === GLOBAL PACKAGE DATES ENDPOINTS ===
-import { packageDatesTable } from "@workspace/db";
+// === GLOBAL & PACKAGE-SPECIFIC PACKAGE DATES ENDPOINTS ===
 
 router.get("/package-dates", async (req, res) => {
+  const { openOnly, packageId } = req.query as Record<string, string>;
+  const conditions = [];
+
+  if (packageId) {
+    conditions.push(eq(packageDatesTable.packageId, packageId));
+  } else {
+    conditions.push(isNull(packageDatesTable.packageId));
+  }
+
+  if (openOnly === "true") {
+    const today = lagosToday();
+    conditions.push(eq(packageDatesTable.status, "open"));
+    conditions.push(gte(packageDatesTable.outbound, today));
+    conditions.push(sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`);
+  }
+
   const dates = await db.query.packageDatesTable.findMany({
-    where: sql`package_id IS NULL`,
+    where: and(...conditions),
+    orderBy: asc(packageDatesTable.outbound),
   });
   return res.json({ dates });
 });
 
 router.post("/package-dates", requireAdmin as any, async (req, res) => {
-  const { outbound, outboundRoute, returnDate, returnRoute, airline, islamicDate, islamicReturnDate } = req.body;
-  
+  const {
+    packageId, outbound, outboundRoute, returnDate, returnRoute,
+    airline, islamicDate, islamicReturnDate, capacity, status,
+  } = req.body ?? {};
+
+  if (!isValidIsoDate(outbound)) {
+    return res.status(400).json({ error: "outbound must be a valid YYYY-MM-DD date" });
+  }
+  if (!isValidIsoDate(returnDate)) {
+    return res.status(400).json({ error: "returnDate must be a valid YYYY-MM-DD date" });
+  }
+  if (returnDate < outbound) {
+    return res.status(400).json({ error: "returnDate must be on or after outbound date" });
+  }
+  if (status !== undefined && !VALID_PACKAGE_DATE_STATUSES.has(status)) {
+    return res.status(400).json({ error: "status must be 'open' or 'closed'" });
+  }
+  const capacityVal = validateNonNegativeNumber(capacity, "capacity", { integer: true });
+  if (!capacityVal.ok) return res.status(400).json({ error: capacityVal.error });
+
+  let resolvedPackageId: string | null = null;
+  if (packageId !== undefined && packageId !== null && packageId !== "") {
+    if (typeof packageId !== "string") {
+      return res.status(400).json({ error: "Invalid packageId" });
+    }
+    const pkg = await db.query.packagesTable.findFirst({
+      where: eq(packagesTable.id, packageId),
+      columns: { id: true },
+    });
+    if (!pkg) return res.status(404).json({ error: "Package not found" });
+    resolvedPackageId = pkg.id;
+  }
+
   const [newDate] = await db.insert(packageDatesTable).values({
     id: randomUUID(),
-    packageId: null as any, // Global
+    packageId: resolvedPackageId,
     outbound,
-    outboundRoute,
+    outboundRoute: outboundRoute ?? null,
     returnDate,
-    returnRoute,
-    airline,
-    islamicDate,
-    islamicReturnDate,
+    returnRoute: returnRoute ?? null,
+    airline: airline ?? null,
+    islamicDate: islamicDate ?? null,
+    islamicReturnDate: islamicReturnDate ?? null,
+    ...(capacityVal.value !== undefined ? { capacity: capacityVal.value } : {}),
+    status: status ?? "open",
   }).returning();
 
   return res.status(201).json(newDate);
 });
 
 router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
-  const { outbound, outboundRoute, returnDate, returnRoute, airline, islamicDate, islamicReturnDate } = req.body;
+  const existing = await db.query.packageDatesTable.findFirst({
+    where: eq(packageDatesTable.id, req.params.id),
+  });
+  if (!existing) return res.status(404).json({ error: "Flight schedule not found" });
+
+  const {
+    packageId, outbound, outboundRoute, returnDate, returnRoute,
+    airline, islamicDate, islamicReturnDate, capacity, status,
+  } = req.body ?? {};
+
+  if (outbound !== undefined && !isValidIsoDate(outbound)) {
+    return res.status(400).json({ error: "outbound must be a valid YYYY-MM-DD date" });
+  }
+  if (returnDate !== undefined && !isValidIsoDate(returnDate)) {
+    return res.status(400).json({ error: "returnDate must be a valid YYYY-MM-DD date" });
+  }
+  const nextOutbound = outbound ?? existing.outbound;
+  const nextReturnDate = returnDate ?? existing.returnDate;
+  if (nextReturnDate < nextOutbound) {
+    return res.status(400).json({ error: "returnDate must be on or after outbound date" });
+  }
+  if (status !== undefined && !VALID_PACKAGE_DATE_STATUSES.has(status)) {
+    return res.status(400).json({ error: "status must be 'open' or 'closed'" });
+  }
+  if (capacity !== undefined && capacity !== null && capacity !== "") {
+    const capVal = validateNonNegativeNumber(capacity, "capacity", { integer: true });
+    if (!capVal.ok) return res.status(400).json({ error: capVal.error });
+  }
+
   const updates: any = {};
+  if (packageId !== undefined) {
+    if (packageId === null || packageId === "") {
+      updates.packageId = null;
+    } else if (typeof packageId === "string") {
+      const pkg = await db.query.packagesTable.findFirst({
+        where: eq(packagesTable.id, packageId),
+        columns: { id: true },
+      });
+      if (!pkg) return res.status(404).json({ error: "Package not found" });
+      updates.packageId = pkg.id;
+    } else {
+      return res.status(400).json({ error: "Invalid packageId" });
+    }
+  }
   if (outbound !== undefined) updates.outbound = outbound;
   if (outboundRoute !== undefined) updates.outboundRoute = outboundRoute;
   if (returnDate !== undefined) updates.returnDate = returnDate;
@@ -195,19 +397,37 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
   if (airline !== undefined) updates.airline = airline;
   if (islamicDate !== undefined) updates.islamicDate = islamicDate;
   if (islamicReturnDate !== undefined) updates.islamicReturnDate = islamicReturnDate;
+  if (status !== undefined) updates.status = status;
+  if (capacity !== undefined) {
+    updates.capacity = capacity === null || capacity === "" ? null : Number(capacity);
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return res.json(existing);
+  }
 
   const [updated] = await db.update(packageDatesTable)
     .set(updates)
     .where(eq(packageDatesTable.id, req.params.id))
     .returning();
-    
+
   if (!updated) return res.status(404).json({ error: "Flight schedule not found" });
   return res.json(updated);
 });
 
 router.delete("/package-dates/:id", requireAdmin as any, async (req, res) => {
-  await db.delete(packageDatesTable).where(eq(packageDatesTable.id, req.params.id));
-  return res.status(204).send();
+  try {
+    await db.delete(packageDatesTable).where(eq(packageDatesTable.id, req.params.id));
+    return res.status(204).send();
+  } catch (err: any) {
+    const pgCode = err?.cause?.code ?? err?.code;
+    if (pgCode === "23503") {
+      return res.status(409).json({
+        error: "Cannot delete this flight schedule because existing bookings reference it. Close it instead.",
+      });
+    }
+    throw err;
+  }
 });
 
 // SECURITY FIX #4: All mutation endpoints below require admin authentication
@@ -218,7 +438,23 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
     capacity, maxCapacity, inclusions, imageUrl, isActive, starRating,
     departureCities, airlines, agentDiscount, isFeatured, featured, status,
     countdownEnabled, countdownExpiry, countdownAction, pricingOverrides,
-  } = req.body;
+  } = req.body ?? {};
+
+  if (typeof name !== "string" || !name.trim()) {
+    return res.status(400).json({ error: "Package name is required" });
+  }
+  if (!VALID_PACKAGE_TYPES.has(type)) {
+    return res.status(400).json({ error: "Invalid package type" });
+  }
+  if (category !== undefined && !VALID_PACKAGE_CATEGORIES.has(category)) {
+    return res.status(400).json({ error: "Invalid package category" });
+  }
+  if (status !== undefined && !VALID_PACKAGE_STATUSES.has(status)) {
+    return res.status(400).json({ error: "Invalid package status" });
+  }
+  if (typeof description !== "string" || typeof departureDate !== "string" || typeof returnDate !== "string") {
+    return res.status(400).json({ error: "description, departureDate, and returnDate are required" });
+  }
 
   const priceVal = validateNonNegativeNumber(price, "price", { required: true });
   if (!priceVal.ok) return res.status(400).json({ error: priceVal.error });
@@ -237,13 +473,15 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
 
   const cap = capacityVal.value ?? maxCapacityVal.value ?? 0;
   const [pkg] = await db.insert(packagesTable).values({
-    id: randomUUID(), name, type, category: category ?? "standard", season, year,
+    id: randomUUID(), name: name.trim(), type, category: category ?? "standard", season, year,
     description, price: String(priceVal.value), depositAmount: String(depositAmountVal.value ?? 0),
     depositAllowed: depositAllowed ?? false, minimumDeposit: minimumDepositVal.value !== undefined ? String(minimumDepositVal.value) : null,
     duration, durationDays: durationDaysVal.value ?? 0, departureDate, returnDate,
     capacity: cap, maxCapacity: cap,
-    departureCities: departureCities ?? [], airlines: airlines ?? [],
-    inclusions: inclusions ?? [], imageUrl, isActive: isActive ?? true,
+    departureCities: Array.isArray(departureCities) ? departureCities : [],
+    airlines: Array.isArray(airlines) ? airlines : [],
+    inclusions: Array.isArray(inclusions) ? inclusions : [],
+    imageUrl, isActive: isActive ?? true,
     starRating: starRating ?? 3, agentDiscount: String(agentDiscountVal.value ?? 0),
     isFeatured: isFeatured ?? false, featured: featured ?? false,
     status: status ?? "active",
@@ -262,8 +500,17 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
     capacity, maxCapacity, inclusions, imageUrl, isActive, starRating,
     departureCities, airlines, agentDiscount, isFeatured, featured, status,
     countdownEnabled, countdownExpiry, countdownAction, pricingOverrides,
-  } = req.body;
+  } = req.body ?? {};
 
+  if (type !== undefined && !VALID_PACKAGE_TYPES.has(type)) {
+    return res.status(400).json({ error: "Invalid package type" });
+  }
+  if (category !== undefined && !VALID_PACKAGE_CATEGORIES.has(category)) {
+    return res.status(400).json({ error: "Invalid package category" });
+  }
+  if (status !== undefined && !VALID_PACKAGE_STATUSES.has(status)) {
+    return res.status(400).json({ error: "Invalid package status" });
+  }
   if (price !== undefined) {
     const v = validateNonNegativeNumber(price, "price", { required: true });
     if (!v.ok) return res.status(400).json({ error: v.error });
@@ -334,8 +581,18 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
 });
 
 router.delete("/packages/:id", requireAdmin as any, async (req, res) => {
-  await db.delete(packagesTable).where(eq(packagesTable.id, req.params.id));
-  return res.status(204).send();
+  try {
+    await db.delete(packagesTable).where(eq(packagesTable.id, req.params.id));
+    return res.status(204).send();
+  } catch (err: any) {
+    const pgCode = err?.cause?.code ?? err?.code;
+    if (pgCode === "23503") {
+      return res.status(409).json({
+        error: "Cannot delete this package because existing bookings reference it. Archive it instead.",
+      });
+    }
+    throw err;
+  }
 });
 
 export default router;

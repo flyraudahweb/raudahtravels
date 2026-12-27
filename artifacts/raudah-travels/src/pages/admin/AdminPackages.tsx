@@ -412,7 +412,7 @@ async function exportToPDF(pilgrims: PilgrimRow[], label: string, pkgName: strin
 
   autoTable(doc, {
     startY: 58,
-    margin: { left: 8, right: 8, bottom: 15 },
+    margin: { top: 58, left: 8, right: 8, bottom: 15 },
     head: [["#", "Full Name", "Email / Phone", "Reference", "Gender", "Nationality", "Passport No.", "Paid (₦)", "Total (₦)", "Payment", "City"]],
     body: pilgrims.map((p, i) => [
       i + 1,
@@ -449,19 +449,15 @@ async function exportToPDF(pilgrims: PilgrimRow[], label: string, pkgName: strin
       9:  { cellWidth: 22, halign: "center" },
       10: { cellWidth: "auto" },
     },
-    didDrawCell: (data) => {
+    didParseCell: (data) => {
       if (data.section === "body" && data.column.index === 9) {
         const val = String(data.cell.raw ?? "");
         const color: [number, number, number] =
           val === "Fully Paid" ? [5, 150, 105] :
           val === "Partial"    ? [180, 83, 9]  :
                                  [220, 38, 38];
-        doc.setTextColor(...color);
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(7.5);
-        const x = data.cell.x + data.cell.width / 2;
-        const y = data.cell.y + data.cell.height / 2 + 2.5;
-        doc.text(val, x, y, { align: "center" });
+        data.cell.styles.textColor = color;
+        data.cell.styles.fontStyle = "bold";
       }
     },
     didDrawPage: (hookData) => {

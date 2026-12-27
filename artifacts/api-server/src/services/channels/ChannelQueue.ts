@@ -186,7 +186,11 @@ export async function processNextJob(): Promise<boolean> {
       void answerTelegramCallbackQuery(telegramCallbackQueryId);
     }
     if (!job) throw new Error("Channel queue unavailable");
-    const isBroadcast = typeof job.dedupe_key === "string" && job.dedupe_key.startsWith("broadcast:");
+    const dedupeKey = typeof job.dedupe_key === "string" ? job.dedupe_key : "";
+    const isBroadcast = dedupeKey.startsWith("broadcast:");
+    const isHoldNotice =
+      job.direction === "outbound" &&
+      (dedupeKey.startsWith("unpaid_reminder:") || dedupeKey.startsWith("booking_expired:"));
     const safeError = err instanceof Error ? sanitizeQueueError(err.message) : "Channel processing failed";
     // Bulk broadcast permanent provider rejections (WhatsApp 24h window 63016/131047,
     // invalid number 131026/21211, Telegram 403 blocked / chat not found) should fail
@@ -196,6 +200,20 @@ export async function processNextJob(): Promise<boolean> {
       /\b(?:63016|131047|131026|131030|21211|21614|403)\b|chat not found|bot was blocked|user is deactivated/i.test(
         safeError,
       );
+    // Automated 24h-hold reminders/expiry notices are best-effort supplements to email/in-app.
+    // When WhatsApp rejects them for being outside the 24h customer-service window (Twilio 63016
+    // or Meta 131047), record a terminal skip immediately on attempt 1 without retrying 6 times
+    // or escalating the session to needs_assistance / delivery_failed.
+    const isHoldWindowSkip =
+      isHoldNotice &&
+      job.channel === "whatsapp" &&
+      /\b(?:63016|131047)\b|outside the allowed window|re-engagement message/i.test(safeError);
+    if (isHoldWindowSkip) {
+      await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = 'completed',
+        payload = '{}'::jsonb, completed_at = now(), last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
+      logger.warn({ jobId: job.id, skipped: true, error: safeError }, "Hold notice skipped (WhatsApp 24h window closed)");
+      return true;
+    }
     const failed = isPermanentBroadcastFailure || job.attempts + 1 >= 6;
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);

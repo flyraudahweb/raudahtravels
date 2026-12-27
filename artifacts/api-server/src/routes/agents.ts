@@ -84,6 +84,10 @@ async function ensureActiveAgent(req: any, res: any): Promise<typeof agentsTable
   if (!clerkUserId) { res.status(401).json({ error: "Unauthorized" }); return null; }
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) { res.status(404).json({ error: "Profile not found" }); return null; }
+  if (profile.accountStatus !== "active") {
+    res.status(403).json({ error: "Account is not active." });
+    return null;
+  }
   const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
   if (!agent) { res.status(404).json({ error: "Agent profile not found" }); return null; }
   if (agent.status === "suspended") {
@@ -250,6 +254,10 @@ router.get("/agents", async (req, res) => {
 
   const { status, limit, offset } = req.query as Record<string, string>;
   const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
+  const VALID_AGENT_STATUSES = ["active", "suspended", "blocked", "pending"];
+  if (status && !VALID_AGENT_STATUSES.includes(status)) {
+    return res.status(400).json({ error: "Invalid agent status filter" });
+  }
   const conditions = [];
   if (status) conditions.push(eq(agentsTable.status, status as any));
 
@@ -381,7 +389,14 @@ router.get("/agent/clients", async (req, res) => {
 
   const { search = "", packageId = "", status = "", limit, offset } = req.query as Record<string, string>;
   const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
-  const conditions: ReturnType<typeof eq>[] = [eq(bookingsTable.agentId, agent.id)];
+  const VALID_BOOKING_STATUSES = ["pending", "confirmed", "cancelled", "completed"];
+  if (status && status !== "all" && !VALID_BOOKING_STATUSES.includes(status)) {
+    return res.status(400).json({ error: "Invalid booking status filter" });
+  }
+  const conditions: ReturnType<typeof eq>[] = [
+    eq(bookingsTable.agentId, agent.id),
+    eq(bookingsTable.isArchived, false),
+  ];
   if (status && status !== "all") conditions.push(eq(bookingsTable.status, status as any));
   if (packageId && packageId !== "all") conditions.push(eq(bookingsTable.packageId, packageId));
 
@@ -476,6 +491,9 @@ router.post("/agent/register-client", async (req, res) => {
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
+  if (profile.accountStatus !== "active") {
+    return res.status(403).json({ error: "Account is not active" });
+  }
   const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, profile.id) });
   if (!agent) return res.status(403).json({ error: "Agent account required" });
   if (agent.status !== "active") return res.status(403).json({ error: "Agent account must be active to register clients" });
@@ -1052,7 +1070,7 @@ router.get("/agent/visas", async (req, res) => {
   const { limit, offset } = req.query as Record<string, string>;
   const { limit: safeLimit, offset: safeOffset } = parsePagination(limit, offset, 200);
 
-  const [rows, [totalRow]] = await Promise.all([
+  const [rows, [totalRow], groupedCounts] = await Promise.all([
     db
       .select({
         visa: visaApplicationsTable,
@@ -1080,11 +1098,33 @@ router.get("/agent/visas", async (req, res) => {
         eq(bookingsTable.isArchived, false),
         ne(bookingsTable.status, "cancelled"),
       )),
+    db
+      .select({
+        status: visaApplicationsTable.status,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(visaApplicationsTable)
+      .innerJoin(bookingsTable, and(
+        eq(visaApplicationsTable.bookingId, bookingsTable.id),
+        eq(bookingsTable.agentId, agent.id),
+        eq(bookingsTable.isArchived, false),
+        ne(bookingsTable.status, "cancelled"),
+      ))
+      .groupBy(visaApplicationsTable.status),
   ]);
+
+  const statusCounts = { pending: 0, submitted: 0, approved: 0, rejected: 0 };
+  for (const row of groupedCounts) {
+    const k = String(row.status || "");
+    if (k === "pending" || k === "submitted" || k === "approved" || k === "rejected") {
+      statusCounts[k] = Number(row.count ?? 0);
+    }
+  }
 
   return res.json({
     visas: rows.map(r => ({ ...r.visa, bookingRef: r.bookingRef, fullName: r.fullName, packageName: r.packageName })),
     total: Number(totalRow?.count ?? 0),
+    statusCounts,
   });
 });
 

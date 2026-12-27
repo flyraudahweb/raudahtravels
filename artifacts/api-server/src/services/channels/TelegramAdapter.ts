@@ -214,7 +214,23 @@ async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promis
 
   const retryable = res.status === 429 || res.status >= 500;
   if (!retryable || attempt >= 3) {
-    throw new Error(`Telegram send failed: HTTP ${res.status}`);
+    let description = "";
+    try {
+      const errBody = (await res.json()) as { description?: unknown } | null;
+      if (typeof errBody?.description === "string") {
+        description = errBody.description
+          .replace(/https?:\/\/\S+/gi, "[url]")
+          .replace(/\bbot\d+:[A-Za-z0-9_-]+/gi, "bot[redacted]")
+          .replace(/[\r\n\t]+/g, " ")
+          .replace(/\s{2,}/g, " ")
+          .trim()
+          .slice(0, 120);
+      }
+    } catch {
+      // Ignore non-JSON error responses
+    }
+    const detailSuffix = description ? ` (${description})` : "";
+    throw new Error(`Telegram send failed: HTTP ${res.status}${detailSuffix}`);
   }
 
   const delayMs = parseRetryAfterMs(
