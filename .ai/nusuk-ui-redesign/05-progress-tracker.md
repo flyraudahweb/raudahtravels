@@ -10,8 +10,8 @@
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
 - **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
-- **Current Stage:** Phase 5 UI implemented locally for review. Follow-up scope below. Phase 6 complete locally on ui/phase-6-channel-desk.
-- **Active Lock / Claimed By:** NONE
+- **Current Stage:** Phase 5 visual refinement, Phase 6 and audit integration verified locally on `integration/admin-refresh-audit`. Physical-device review still pending.
+- **Active Lock / Claimed By:** None
 - **Last Updated:** `2026-12-27`
 
 ---
@@ -28,7 +28,7 @@ Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` 
 | **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DEPLOYED` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
-| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, calm white KPI Bento + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `QA_VERIFYING` | `a0eb2f6` | Typecheck, build, UI 22/22 (178 tests) | Preview 129/129, isolated admin 18/18 | See handoff for follow-up scope |
+| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, illustrated header and color-coded metrics + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls | `QA_VERIFYING` | `a0eb2f6`, `8f674b1`, `c89ee9b` | Typecheck, build, 22/22 UI suites (178 tests), API 40/40 (514 tests) | Chrome 138/138, final admin 27/27, additional checks 12/12 | Audit conflict resolved locally. Physical-device QA and original follow-up scope remain. |
 | **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `DONE_LOCAL` | `cf59003` | Typecheck, build, 22/22 UI suites (178 tests) | 138/138 Chrome checks | Simulated keyboard, local messages only |
 
 ---
@@ -82,6 +82,14 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-27 — Admin overview refresh and audit integration
+
+- **Scope** Codex, local branch `integration/admin-refresh-audit` from `1ff9f8f`. Merged the separate audit branch `21ffda0` at `c806a76`. The only conflict was AdminBookPilgrim. Kept the schedule prompt for every package type with dates and the finite capacity and booked-count guards. The added Hajj fixture checks the schedule selection and 22 remaining slots. The undated fixture with no capacity checks that no invalid count appears.
+- **UI** `8f674b1` and tablet refinement `c89ee9b`. Original Makkah skyline, date, permission-aware shortcuts, payment and support queue, four gradient metrics, chart and empty states, desktop section colors and mobile navigation. Fixture numbers are only in the local QA runner. The UI commits have no API, database or authorization changes. The independent audit merge does contain backend changes. Revert the tablet refinement and then the visual commit to undo the UI separately.
+- **Verification** Workspace and mobile client typecheck and frontend production build passed. Full API suite on the integrated backend passed 40/40 files, 514/514 tests. The protected 22/22 suites (178/178 tests) passed. One repeat found an intermittent 20 ms timing assumption in the featured hotels test. Test-only `134f6a0` waits for the rendered count and preserves the one-request and link checks. Repeated the hotel visibility suite three times (12/12 each) and the complete UI gate after this change. Existing Vite sourcemap, chunk size and pg deprecation warnings remain. Built AdminConsole JS 35,317 bytes, AdminOverview JS 14,508 bytes and the skyline SVG 3,965 bytes.
+- **Chrome** [Cross-portal report](../../tmp/public-ui/reports/20261227T021911Z-8f674b14b3b3/index.html) 138/138 on `8f674b1`. [Final admin report](../../tmp/public-ui/reports/20261227T022148Z-c89ee9ba08de/index.html) 27/27 after the tablet adjustment at 1440×900, 390×844 and 375×667. Includes the staff role checks, standalone EHajj, both ID PDF orientations, visa selection, registration and messaging. [Additional local screenshots](../../tmp/public-ui/reports/admin-extra-c89ee9b/) from 12/12 checks including overview-only permissions, 320, 768 and 1024 widths and keyboard resize with visual viewport panning.
+- **Limits** Isolated Chrome sessions, synthetic people and packages, simulated keyboard resize and offset only. No connected physical phone. Before release, verify the WhatsApp, Telegram and Team Chat composers on iPhone Safari and Android Chrome with the keyboard open, closed and reopened. No real messages, bookings or payments. No push, deployment, new migration or production change. Earlier Phase 5 follow-up items remain separate.
 
 ### 2026-12-27 — Phase 6 complete locally
 
