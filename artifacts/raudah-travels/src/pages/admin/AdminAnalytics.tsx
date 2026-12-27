@@ -726,26 +726,26 @@ export default function AdminAnalytics() {
 
           {/* ── Export Report Section ─────────────────────────────────────── */}
           <div className="bg-gradient-to-br from-[#2D3199] to-[#4C56CC] rounded-2xl p-6 text-white">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+            <div className="flex flex-wrap items-center justify-between gap-5">
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <Download className="w-4 h-4 text-white/70" />
                   <p className="text-xs font-bold uppercase tracking-widest text-white/70">Export Report</p>
                 </div>
                 <p className="text-lg font-black">Download Monthly Report</p>
-                <p className="text-white/60 text-sm mt-0.5">Select a month and export as Excel spreadsheet or a beautifully designed PDF</p>
+                <p className="text-white/60 text-sm mt-0.5">Select a month to download your report as Excel or PDF.</p>
               </div>
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                <div>
-                  <p className="text-white/60 text-[10px] font-bold uppercase mb-1">Select Month</p>
+              <div className="flex max-w-full flex-wrap items-end gap-3">
+                <div className="min-w-0">
+                  <label htmlFor="analytics-month" className="block text-white/90 text-xs font-bold mb-1">Select month</label>
                   <input
-                    type="month"
+                    id="analytics-month" type="month"
                     value={reportMonth}
                     onChange={e => setReportMonth(e.target.value)}
                     max={new Date(Date.now() + 3600000).toISOString().slice(0, 7)}
-                    className="px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white text-sm font-medium outline-none focus:border-white/50 transition-all [color-scheme:dark]" />
+                    className="min-h-11 max-w-full px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white text-sm font-medium outline-none focus:border-white/50 transition-all [color-scheme:dark]" />
                 </div>
-                <div className="flex gap-2 mt-4 sm:mt-0">
+                <div className="flex flex-wrap gap-2">
                   <button onClick={exportExcel}
                     className="flex items-center gap-2 px-4 py-2.5 bg-[#10B981] rounded-xl text-white text-sm font-bold hover:bg-[#059669] transition-colors shadow-lg shadow-emerald-500/20">
                     <FileSpreadsheet className="w-4 h-4" /> Excel

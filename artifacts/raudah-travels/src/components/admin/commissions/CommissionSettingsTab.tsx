@@ -85,7 +85,7 @@ export function CommissionSettingsTab({
   };
 
   return (
-    <div className="space-y-5 max-w-3xl">
+    <div className="grid min-w-0 gap-5 2xl:grid-cols-2">
       {/* Approval Workflow Card */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] p-6 shadow-sm space-y-5">
         <div className="flex items-start justify-between gap-4">
@@ -305,7 +305,7 @@ export function CommissionSettingsTab({
       </div>
 
       {canConfigure && (
-        <div className="flex justify-end">
+        <div className="flex justify-end 2xl:col-span-2">
           <Button
             onClick={handleSave}
             disabled={saving}

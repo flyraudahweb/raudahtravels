@@ -2,6 +2,7 @@
 from playwright.sync_api import expect
 
 CASES = {
+    "agentprofile": "Profile settings",
     "agency": "AgentPortal and AgentOverview",
     "wallet": "AgentWallet and owner approvals",
     "clients": "AgentClients registration and package discount",
@@ -58,6 +59,10 @@ def response(case, req, path, calls, package):
 
 
 def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
+    if case == "agentprofile":
+        visit("/agent/profile", '[data-testid="page-agent-profile"]')
+        snap("details")
+        return
     if case in ("restricted", "mismatch"):
         visit("/agent/wallet", "body")
         expect(page.get_by_text("Account Suspended" if case == "restricted" else "Your agency profile", exact=False).first).to_be_visible()

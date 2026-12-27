@@ -999,7 +999,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
   }
 
   return (
-    <div className="max-w-2xl mx-auto" data-testid="page-admin-book-pilgrim">
+    <div className="mx-auto max-w-6xl" data-testid="page-admin-book-pilgrim">
       <div className="mb-6">
         <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Direct Registration</p>
         <h1 className="text-2xl font-black text-[#0F172A]">Register Pilgrim</h1>

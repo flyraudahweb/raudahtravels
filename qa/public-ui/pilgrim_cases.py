@@ -4,6 +4,7 @@ from PIL import Image
 from playwright.sync_api import expect
 
 CASES = {
+    "pilgrimprofile": "Profile settings",
     "entry": "SignInPage, SignUpPage, ForgotPasswordPage",
     "pilgrim": "UserDashboard, UserDashboardIndex, PortalShell",
     "newcomer": "UserDashboardIndex · empty account",
@@ -74,6 +75,10 @@ def response(case, method, path, calls, package):
 
 
 def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
+    if case == "pilgrimprofile":
+        visit("/dashboard/profile", '[data-testid="page-dashboard-profile"]')
+        snap("details")
+        return
     if case == "entry":
         for path in ("/sign-in/factor-one", "/sign-up/verify-email-address", "/forgot-password"):
             visit(path, "h1")

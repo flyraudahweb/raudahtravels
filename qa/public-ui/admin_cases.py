@@ -8,6 +8,7 @@ CHANNEL_CASES = {
 }
 CASES = {
     **CHANNEL_CASES,
+    "analytics": "Analytics chart and export controls",
     "ops": "Admin overview and shortcuts",
     "queueLinks": "Overview opens the four filtered work queues",
     "queueRetry": "Counts fail independently and can be retried",
@@ -27,6 +28,11 @@ CASES = {
 
 
 def response(case, path, package):
+    if case == "analytics" and path == "/api/admin/analytics":
+        return dict(expectedRevenue=10000, collectedRevenue=5000, totalBookings=12, newPilgrims=13,
+                    conversionRate=80, bookingsByStatus=dict(confirmed=10, cancelled=1, pending=1, completed=0),
+                    revenueByPeriod=[dict(label=str(i), revenue=i*800, collected=i*400, bookings=i) for i in range(1, 8)],
+                    topPackages=[], paymentMethods=[], topAgents=[])
     if case in CHANNEL_CASES or (case == "queueLinks" and path != "/api/admin/ai-registrations/stats"):
         sessions = [dict(sessionId=channel, channel=channel, channelUserId=channel, displayName=name,
                          currentStep="select_package", status="active", humanTakeover=False, unreadCount=0,
@@ -140,6 +146,16 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.keyboard.press("Escape")
         expect(page.locator(".ops-panel")).to_have_count(0)
 
+    if case == "analytics":
+        visit("/admin/analytics", '[data-testid="page-admin-analytics"]')
+        expect(page.locator(".recharts-area-curve").first).to_be_visible()
+        expect(page.get_by_label("Select month")).to_be_visible()
+        if not mobile:
+            page.set_viewport_size(dict(width=768, height=900))
+        page.get_by_label("Select month").scroll_into_view_if_needed()
+        snap("exports")
+        assert page.locator('[data-testid="page-admin-analytics"]').evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        return
     if case == "specialty":
         visit("/admin", '[data-testid="page-admin-overview"]')
         if page.viewport_size["width"] >= 1024:

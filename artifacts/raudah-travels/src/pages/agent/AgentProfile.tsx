@@ -149,21 +149,21 @@ export default function AgentProfile() {
   const StatusIcon = statusCfg.icon;
 
   return (
-    <div className="space-y-6 max-w-2xl" data-testid="page-agent-profile">
-      <div>
+    <div className="space-y-6 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] xl:items-start xl:gap-6 xl:space-y-0" data-testid="page-agent-profile">
+      <div className="xl:col-span-2">
         <p className="text-xs font-black uppercase tracking-[0.18em] text-[#2D3199]/60 mb-1">AGENT PORTAL</p>
         <h1 className="text-3xl font-black text-[#1C1F66] tracking-tight">Agency Profile</h1>
         <p className="text-[#64748B] text-sm mt-1">Manage your agency information</p>
       </div>
 
       {/* Status banner */}
-      <div className={`flex items-center gap-4 p-5 rounded-2xl border ${statusCfg.bg} ${statusCfg.border}`}>
+      <div className={`flex flex-wrap items-center gap-4 p-5 rounded-2xl border ${statusCfg.bg} ${statusCfg.border}`}>
         <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
           agent.status === "active" ? "bg-emerald-100" : agent.status === "suspended" ? "bg-red-100" : "bg-amber-100"
         }`}>
           <StatusIcon className={`w-6 h-6 ${statusCfg.color}`} />
         </div>
-        <div className="flex-1">
+        <div className="min-w-0 flex-[1_1_9rem] wrap-anywhere">
           <p className="font-black text-[#1C1F66] text-base">{agent.businessName}</p>
           <div className="flex items-center gap-2 mt-0.5">
             <div className={`w-2 h-2 rounded-full ${

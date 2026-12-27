@@ -76,7 +76,7 @@ export default function DashboardVisa() {
   const visas = data?.visas ?? [];
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    <div className="min-w-0 space-y-6 wrap-anywhere">
       {/* Header */}
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-2xl bg-[#2D3199] flex items-center justify-center shrink-0">
@@ -101,12 +101,12 @@ export default function DashboardVisa() {
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="grid gap-4 xl:grid-cols-[repeat(auto-fit,minmax(28rem,1fr))]">
           {visas.map(visa => {
             const meta = STATUS_META[visa.status] ?? STATUS_META.pending;
             const StatusIcon = meta.icon;
             return (
-              <div key={visa.id} className="bg-white rounded-2xl border overflow-hidden shadow-sm">
+              <div key={visa.id} className="min-w-0 bg-white rounded-2xl border overflow-hidden shadow-sm">
                 {/* Top band */}
                 <div className="px-5 py-4 border-b flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">

@@ -54,21 +54,21 @@ export default function DashboardProfile() {
   };
 
   if (isLoading) return (
-    <div className="space-y-4 max-w-2xl">
+    <div className="space-y-4">
       <Skeleton className="h-8 w-1/3" />
       <Skeleton className="h-96 w-full" />
     </div>
   );
 
   return (
-    <div className="space-y-6 max-w-2xl" data-testid="page-dashboard-profile">
+    <div className="space-y-6" data-testid="page-dashboard-profile">
       <div>
         <h1 className="text-2xl font-bold font-serif text-primary">My Profile</h1>
         <p className="text-muted-foreground text-sm mt-1">Keep your information accurate and up to date</p>
       </div>
 
       <Card>
-        <CardContent className="p-6">
+        <CardContent className="p-6 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] xl:items-start xl:gap-6">
           <div className="flex items-center gap-4 mb-6">
             <Avatar className="h-16 w-16">
               <AvatarImage src={profile?.avatarUrl || user?.imageUrl} />
@@ -76,14 +76,14 @@ export default function DashboardProfile() {
                 {form.fullName?.charAt(0) || "U"}
               </AvatarFallback>
             </Avatar>
-            <div>
+            <div className="min-w-0 wrap-anywhere">
               <p className="font-semibold text-lg">{profile?.fullName}</p>
               <p className="text-sm text-muted-foreground">{profile?.email}</p>
               <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded-full capitalize font-medium mt-1 inline-block">{profile?.role}</span>
             </div>
           </div>
 
-          <Separator className="mb-6" />
+          <Separator className="mb-6 xl:hidden" />
 
           <form onSubmit={handleSubmit}>
             <fieldset className="min-w-0 space-y-5" disabled={updateProfile.isPending}>
