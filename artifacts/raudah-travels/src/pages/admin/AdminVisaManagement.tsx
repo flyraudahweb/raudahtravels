@@ -1,3 +1,5 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
+import { Dialog, DialogTitle } from "@/components/ui/dialog";
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, FileText, Plane, Upload, ExternalLink, Loader2, CheckCircle } from "lucide-react";
@@ -325,7 +327,7 @@ export default function AdminVisaManagement() {
       {tab === "tracking" && (
         <>
           {/* Filters */}
-          <div className="bg-white rounded-xl border p-4 flex flex-wrap gap-3 items-center">
+          <div className="ops-filters bg-white rounded-xl border p-4 flex flex-wrap gap-3 items-center">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
               <input value={search} onChange={e => handleSearch(e.target.value)}
@@ -551,23 +553,19 @@ export default function AdminVisaManagement() {
 
       {/* ── UPDATE DIALOG ── */}
       {updatingVisa && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
-          onClick={() => !isSaving && setUpdatingVisa(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto"
-            onClick={e => e.stopPropagation()}>
-            <div className="p-5 border-b flex items-start justify-between gap-3 sticky top-0 bg-white rounded-t-2xl z-10">
+        <Dialog open onOpenChange={open => { if (!open && !isSaving) setUpdatingVisa(null); }}>
+          <RecordPanel busy={isSaving}>
+            <div className="ops-panel-title">
               <div className="min-w-0">
-                <h2 className="font-black text-gray-900">Update Visa Application</h2>
-                <p className="text-xs text-gray-500 mt-0.5 truncate">
+                <DialogTitle className="font-black">Update Visa Application</DialogTitle>
+                <p className="text-xs text-indigo-100 mt-1">
                   {updatingVisa.booking?.fullName || updatingVisa.pilgrimName}
                   {(updatingVisa.booking?.passportNumber || updatingVisa.passportNumber)
                     && ` · ${updatingVisa.booking?.passportNumber || updatingVisa.passportNumber}`}
                 </p>
               </div>
-              <button onClick={() => !isSaving && setUpdatingVisa(null)}
-                className="w-7 h-7 shrink-0 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-400 text-lg">✕</button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="ops-panel-body p-5 space-y-4">
 
               {/* Status */}
               <div>
@@ -706,8 +704,8 @@ export default function AdminVisaManagement() {
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+          </RecordPanel>
+        </Dialog>
       )}
 
       {/* ── PROVIDER DIALOG ── */}

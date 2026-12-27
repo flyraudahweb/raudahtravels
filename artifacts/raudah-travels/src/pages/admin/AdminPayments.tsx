@@ -1,3 +1,4 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
 import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
 import { useState, useEffect } from "react";
 import { useListPayments, getListPaymentsQueryKey, useVerifyPayment } from "@workspace/api-client-react";
@@ -527,13 +528,13 @@ function OutstandingBalancesTab() {
 
       {/* ─── Payment History Dialog ──────────────────────────────────── */}
       <Dialog open={!!historyBookingId} onOpenChange={o => { if (!o) setHistoryBookingId(null); }}>
-        <DialogContent className="sm:max-w-lg rounded-3xl p-0 overflow-hidden">
-          <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
+        <RecordPanel>
+          <DialogHeader className="ops-panel-title text-left">
             <DialogTitle className="font-black text-[#0F172A]">Payment History</DialogTitle>
-            <p className="text-[#94A3B8] text-sm mt-0.5">All payments for this booking</p>
+            <p className="text-indigo-100 text-sm mt-0.5">All payments for this booking</p>
           </DialogHeader>
 
-          <div className="px-6 py-5 space-y-4 max-h-[70vh] overflow-y-auto">
+          <div className="px-6 py-5 space-y-4 ops-panel-body">
             {historyQuery.isLoading ? (
               <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-16 rounded-xl" />)}</div>
             ) : historyQuery.data ? (
@@ -604,7 +605,7 @@ function OutstandingBalancesTab() {
             )}
           </div>
 
-          <div className="px-6 pb-5">
+          <div className="shrink-0 px-6 py-3">
             <button
               onClick={() => setHistoryBookingId(null)}
               className="w-full py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors"
@@ -612,7 +613,7 @@ function OutstandingBalancesTab() {
               Close
             </button>
           </div>
-        </DialogContent>
+        </RecordPanel>
       </Dialog>
     </div>
   );

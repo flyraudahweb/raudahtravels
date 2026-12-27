@@ -47,8 +47,8 @@ import OtaOperationsSummary from "@/components/ota/OtaOperationsSummary";
 
 export default function AdminOverview({ allowedLinks }: { allowedLinks: ReadonlySet<string> }) {
   const { data: overview, isLoading, isError, refetch } = useGetAdminOverview({ query: { queryKey: getGetAdminOverviewQueryKey(), staleTime: 0, refetchOnMount: true } });
-  const { data: bookingsData } = useListBookings({ limit: 5 } as Record<string, unknown>, { query: { queryKey: getListBookingsQueryKey({ limit: 5 } as Record<string, unknown>), staleTime: 0 } });
-  const { data: paymentsData } = useListPayments({ status: "pending" } as Record<string, unknown>, { query: { queryKey: getListPaymentsQueryKey({ status: "pending" } as Record<string, unknown>), staleTime: 0 } });
+  const { data: bookingsData } = useListBookings({ limit: 5 } as Record<string, unknown>, { query: { queryKey: getListBookingsQueryKey({ limit: 5 } as Record<string, unknown>), enabled: allowedLinks.has("/admin/bookings"), staleTime: 0 } });
+  const { data: paymentsData } = useListPayments({ status: "pending" } as Record<string, unknown>, { query: { queryKey: getListPaymentsQueryKey({ status: "pending" } as Record<string, unknown>), enabled: allowedLinks.has("/admin/payments"), staleTime: 0 } });
 
   const rawRevenue = overview?.totalRevenue || 0;
   const fmtRev = (n: number) =>

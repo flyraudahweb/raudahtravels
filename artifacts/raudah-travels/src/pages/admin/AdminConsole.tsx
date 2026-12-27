@@ -1,3 +1,4 @@
+import { OperationsShortcut } from "@/components/admin/OperationsShortcut";
 import "./adminRecords.css";
 import { lazy, Suspense, useEffect } from "react";
 import { deskDraft } from "@/lib/deskDraft";
@@ -507,13 +508,11 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <div className="flex items-center gap-2 font-semibold text-slate-600">
                 {section?.label}<ChevronRight size={16} aria-hidden /><strong className="text-[#1C1F66]">{pageLabel}</strong>
               </div>
-              <div className="flex items-center gap-4 font-semibold text-[#2D3199]">
+              <div className="flex items-center gap-3 font-semibold text-[#2D3199]">
                 {NAV_GROUPS.flatMap(group => group.items).filter(item =>
                   item.href !== currentPage && ["/admin/payments", "/admin/visa-management", "/admin/ai-registrations", "/admin/support"].includes(item.href)
                 ).map(({ href, label, icon: Icon }) => (
-                  <Link key={href} href={href} title={label} aria-label={label} className="hidden size-11 items-center justify-center rounded-xl hover:bg-indigo-50 lg:flex">
-                    <Icon size={19} />
-                  </Link>
+                  <OperationsShortcut key={href} href={href} label={label} icon={Icon} accountId={profile.id} />
                 ))}
                 <a href="/Raudah_Travels_Staff_Training_Manual.pdf" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#EEF0FF] px-4 text-xs">
                   <BookOpen size={16} />Staff Training Manual

@@ -9,6 +9,12 @@ CHANNEL_CASES = {
 CASES = {
     **CHANNEL_CASES,
     "ops": "Admin overview and shortcuts",
+    "summaryonly": "Overview-only role, no other department requests",
+    "bookingpanel": "Booking details, status editor, list position",
+    "commissionpanel": "Read-only commission breakdown",
+    "cashbook": "Payment history",
+    "profiles": "Pilgrim and agent detail panels",
+    "passportview": "Passport preview",
     "field": "Limited ground staff permissions and tasks",
     "desk": "Registration-only staff",
     "workspace": "Standalone EHajj exit",
@@ -50,7 +56,38 @@ def response(case, path, package):
         hajj = dict(package, id="hajj-scheduled", name="Hajj from Kano", type="hajj",
                     capacity=30, packageDates=[flight])
         return dict(packages=[package, hajj])
-    staff = case in ("field", "desk")
+    if case == "summaryonly" and path == "/api/admin/staff/my-permissions":
+        return dict(permissions=["overview"], specialties=[])
+    staff = case in ("field", "desk", "summaryonly")
+    booking = dict(id="qa", fullName="Aminah Sample", reference="QA001", package=package,
+                   status="confirmed", phone="08000000000", totalPrice=2400000, amountPaid=400000,
+                   balance=2000000, pilgrimCount=1, createdAt="2026-12-23T08:00:00Z",
+                   packageName=package["name"], packageType="umrah", agentName="Sample agency")
+    if case == "commissionpanel":
+        base = "/api/admin/commission-payments"
+        record = dict(id="rec", sourceCommissionId="sample", status="unpaid", agentId="qa", bookingType="online", bookingAmount=2400000,
+                      agentName="Sample agency", customerName="Aminah Sample", commissionReference="C-0001",
+                      bookingReference="QA001", earnedAt=booking["createdAt"], packageOrService=package["name"],
+                      commissionAmount=100000, amountPaid=0, outstandingBalance=100000,
+                      pendingVerificationAmount=0, availableToPay=100000)
+        if path.startswith(base):
+            return {
+                base + "/access": dict(access=dict(canView=True, canRecord=False, canApprove=False, roleLabel="Viewer")),
+                base + "/dashboard": dict(totalCommissionEarned=100000, totalCommissionAwaitingPayment=100000,
+                                            byBookingType=dict(online=dict(earned=100000), offline=dict(earned=0))),
+                base + "/records": dict(records=[record], total=1, totalPages=1),
+                base + "/records/rec": dict(record=record, payments=[], auditLogs=[]),
+                base + "/staff-options": dict(staff=[]),
+                base + "/agents": dict(agents=[]),
+            }.get(path, {})
+    if case == "bookingpanel" and path == "/api/bookings":
+        booking.update(packageDate=dict(outbound="2031-01-12", returnDate="2031-01-22",
+                       outboundRoute="Kano to Jeddah", airline="Test Air"), specialRequests="Wheelchair access")
+        return dict(bookings=[dict(booking, id=str(i), reference=f"QA{i:03d}") for i in range(9)], total=9)
+    if case == "profiles" and path == "/api/agents":
+        return dict(agents=[dict(id="qa", businessName="Sample agency", phone="08000000000",
+                                 email="fixture@example.invalid", walletBalance=0, status="active",
+                                 commissionRate=0, createdAt=booking["createdAt"])], total=1)
     return {
         "/api/auth/profile": dict(id="fixture", role="staff" if staff else "admin",
                                   fullName="Test Operator", clerkUserId="fixture-user", accountStatus="active"),
@@ -64,17 +101,97 @@ def response(case, path, package):
                                               hajjVsUmrah=dict(hajj=18, umrah=42, hajjPercent=30, umrahPercent=70) if case == "ops" else None),
         "/api/bookings": dict(bookings=[], total=0),
         "/api/payments": dict(payments=[], total=0),
+        "/api/payments/stats": dict(pendingCount=3, pendingAmount=1000, verifiedCount=0,
+                                    verifiedAmount=0, rejectedCount=0, rejectedAmount=0),
+        "/api/admin/visa-stats": dict(pending=123, awaiting_payment=0, submitted=0, approved=0, rejected=0),
+        "/api/admin/ai-registrations/stats": dict(conversations=dict(needsAssistance=4)),
+        "/api/support/tickets": dict(tickets=[], total=2),
+        "/api/payments/outstanding": dict(bookings=[booking], total=1, summary=dict(count=1,
+                                          totalOutstanding=2000000, totalOwed=2400000, totalPaid=400000)),
+        "/api/payments/booking/qa": dict(booking=booking, payments=[]),
+        "/api/admin/passports": dict(passports=[dict(booking, hasPassportDoc=True, hasProfilePhoto=False)], total=1, totalPages=1),
+        "/api/admin/passports/stats": dict(total=1, hasDocs=1, missing=0, critical=0, expired=0),
+        "/api/admin/passports/filters": dict(staff=[], agents=[]),
         "/api/agents": dict(agents=[], total=0),
         "/api/admin/document-library/departments": dict(departments=[], superAdmin=False),
         "/api/admin/visa": dict(visas=[dict(id="visa1", pilgrimName="Sample Traveller", status="pending")], total=1, totalPages=1),
         "/api/admin/ehajj/products": dict(products=[]),
-        "/api/admin/pilgrims": dict(pilgrims=[dict(id="qa", fullName="Aminah Sample", reference="QA001", package=package, status="confirmed")], total=1, totalPages=1),
+        "/api/admin/pilgrims": dict(pilgrims=[booking], total=1, totalPages=1),
         "/api/admin/ehajj/access": dict(allowed=case == "workspace", manage=False),
     }.get(path)
 
 
 def exercise(case, page, visit, snap, calls, mobile):
-    if case == "inbox":
+    def panel(title, name):
+        dialog = page.locator(".ops-panel")
+        expect(dialog).to_be_visible(timeout=5000)
+        expect(dialog).to_contain_text(title)
+        expect(dialog.get_by_role("button", name="Close details")).to_be_in_viewport()
+        snap(name)
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert dialog.locator(".ops-panel-body").evaluate("el => el.clientHeight > 90 && el.scrollWidth <= el.clientWidth + 1")
+
+    def dismiss():
+        page.keyboard.press("Escape")
+        expect(page.locator(".ops-panel")).to_have_count(0)
+
+    if case == "summaryonly":
+        visit("/admin", '[data-testid="page-admin-overview"]')
+        expect(page.get_by_text("Payments & support", exact=True)).to_be_visible()
+        for route in ["payments", "bookings", "book-pilgrim", "support", "agents", "pilgrims", "packages"]:
+            expect(page.locator(f'a[href="/admin/{route}"]')).to_have_count(0)
+        assert not set(calls).intersection({"/api/payments", "/api/bookings", "/api/payments/stats",
+            "/api/admin/visa-stats", "/api/admin/ai-registrations/stats", "/api/support/tickets"}), calls
+        snap("limited")
+    elif case == "bookingpanel":
+        visit("/admin/bookings", '[data-testid="button-view-booking-7"]')
+        trigger = page.get_by_test_id("button-view-booking-7")
+        trigger.evaluate("el => el.scrollIntoView({block:'center'})")
+        trigger.focus()
+        previous_y = trigger.bounding_box()["y"]
+        trigger.click()
+        panel("Booking details", "details")
+        expect(page.get_by_role("dialog")).to_contain_text("12 Jan 2031")
+        expect(page.get_by_role("dialog")).to_contain_text("Wheelchair access")
+        page.get_by_role("button", name="Update Status", exact=True).click()
+        expect(page.get_by_text("Update Booking Status", exact=True)).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_text("Update Booking Status", exact=True)).not_to_be_visible()
+        dismiss()
+        expect(trigger).to_be_focused()
+        assert abs(trigger.bounding_box()["y"] - previous_y) < 5
+        snap("restored")
+    elif case == "commissionpanel":
+        visit("/admin/commission-payments", "button:has-text('Details')")
+        page.get_by_role("button", name="Details", exact=True).first.click()
+        panel("Commission Record Detail", "record")
+        expect(page.get_by_role("dialog")).to_contain_text("100,000")
+        expect(page.get_by_text("Record an existing payout")).to_have_count(0)
+        dismiss()
+    elif case == "cashbook":
+        visit("/admin/payments", "button:has-text('Outstanding Balances')")
+        page.get_by_role("button", name="Outstanding Balances").click()
+        page.get_by_title("View History").first.click(timeout=5000)
+        panel("Payment History", "history")
+        dismiss()
+    elif case == "profiles":
+        visit("/admin/pilgrims", '[data-testid="row-pilgrim-qa"]')
+        page.get_by_test_id("row-pilgrim-qa").click()
+        panel("Pilgrim Profile", "pilgrim")
+        dismiss()
+        visit("/admin/agents", "button:has-text('Active Agents')")
+        page.get_by_role("button", name="Active Agents").click()
+        page.get_by_role("button", name="View Details & Clients").first.click(timeout=5000)
+        panel("Agent Detail", "agent")
+        dismiss()
+    elif case == "passportview":
+        visit("/admin/passports", '[title="Preview passport"]')
+        page.route("http://localhost:4187/api/admin/passports/qa/file", lambda route:
+                   route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="390" height="310"><text x="20" y="80">Synthetic passport preview</text></svg>'))
+        page.get_by_title("Preview passport").first.click()
+        panel("Passport Document", "document")
+        dismiss()
+    elif case == "inbox":
         visit("/admin/ai-registrations?tab=conversations&session=whatsapp", "#pause-bot-on-reply")
         field = page.get_by_label("Reply to conversation")
         expect(field).to_have_attribute("placeholder", "Reply via WhatsApp…")
@@ -145,6 +262,12 @@ def exercise(case, page, visit, snap, calls, mobile):
         expect(header.locator('a[href="/admin/bookings"]')).to_be_visible(visible=not mobile)
         expect(page.get_by_text("(70%)", exact=True)).to_be_visible()
         expect(page.locator(".recharts-area-curve").first).to_be_visible()
+        if page.viewport_size["width"] >= 1024:
+            for label in ("3 pending payments", "123 pending visas", "4 conversations needing help", "2 open tickets"):
+                expect(page.get_by_role("link", name=label)).to_be_visible()
+            expect(page.get_by_role("link", name="123 pending visas")).to_contain_text("99+")
+        else:
+            assert "/api/admin/visa-stats" not in calls
         snap("overview")
         if mobile:
             page.get_by_role("button", name="More", exact=True).click()
@@ -169,6 +292,10 @@ def exercise(case, page, visit, snap, calls, mobile):
         expect(page.get_by_label("Select eligible on page", exact=True)).to_be_checked()
         checkbox.scroll_into_view_if_needed()
         snap("visa-selection")
+        page.get_by_role("button", name="Update", exact=True).first.click()
+        panel("Update Visa Application", "visa")
+        dismiss()
+        expect(checkbox).to_be_checked()
         checkbox.uncheck()
     elif case == "tags":
         visit("/admin/id-tags", "h1:text-is('ID Tags Generator')")

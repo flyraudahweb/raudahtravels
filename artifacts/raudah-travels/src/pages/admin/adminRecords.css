@@ -48,3 +48,39 @@
     box-shadow: 0 4px 16px rgb(28 31 102 / 6%);
   }
 }
+
+@media screen {
+  .ops-panel {
+    padding-block: var(--raudah-safe-top, 0px) var(--raudah-safe-bottom, 0px);
+    overflow-wrap: anywhere;
+  }
+  .ops-panel-close { top: calc(var(--raudah-safe-top, 0px) + .75rem); }
+  .ops-panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ops-panel-title {
+    flex: none;
+    padding: 1.25rem 4.5rem 1.25rem 1.25rem;
+    min-height: 4.5rem;
+    background: linear-gradient(115deg, #1C1F66, #2D3199);
+    color: white;
+  }
+  .ops-panel-title :is(h2, h3) { color: white; }
+  .ops-status-strip { scroll-snap-type: x proximity; overflow-x: auto; }
+  .ops-status-strip > button { scroll-snap-align: start; flex-shrink: 0; min-height: 44px; }
+  .ops-records tbody tr:focus-within { background-color: #F0F3FF; }
+  .ops-records tbody tr:hover { background-color: #F7F9FF; }
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .ops-panel[data-state="open"] { animation: ops-panel-enter 180ms ease-out; }
+  @keyframes ops-panel-enter { from { opacity: .5; translate: 1.5rem 0; } }
+}
+
+/* Keep profile tabs and controls reachable on short phones and at high zoom. */
+@media screen and (max-height: 46rem) {
+  .ops-panel:has(> .ops-profile-banner) { display: block; }
+  .ops-panel > .ops-profile-banner + .ops-panel-body { overflow-y: visible; }
+}

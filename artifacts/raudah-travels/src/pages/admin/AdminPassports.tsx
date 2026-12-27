@@ -1,3 +1,4 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -10,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 
@@ -150,7 +151,7 @@ function PassportCard({
           <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
             <button
               onClick={onPreview}
-              className="w-7 h-7 rounded-lg bg-white/90 hover:bg-white border border-[#DCE3F0] flex items-center justify-center shadow-sm hover:shadow transition-all"
+              className="size-11 rounded-xl bg-white/90 hover:bg-white border border-[#DCE3F0] flex items-center justify-center shadow-sm hover:shadow transition-all"
               title="Preview passport"
             >
               <Eye className="w-3.5 h-3.5 text-[#2D3199]" />
@@ -158,7 +159,7 @@ function PassportCard({
             <button
               onClick={onDownload}
               disabled={downloading}
-              className="w-7 h-7 rounded-lg bg-white/90 hover:bg-white border border-[#DCE3F0] flex items-center justify-center shadow-sm hover:shadow transition-all disabled:opacity-50"
+              className="size-11 rounded-xl bg-white/90 hover:bg-white border border-[#DCE3F0] flex items-center justify-center shadow-sm hover:shadow transition-all disabled:opacity-50"
               title="Download passport"
             >
               {downloading
@@ -649,11 +650,11 @@ export default function AdminPassports() {
 
       {/* Proof Viewer dialog */}
       <Dialog open={!!previewingDoc} onOpenChange={o => { if (!o) setPreviewingDoc(null); }}>
-        <DialogContent className="sm:max-w-3xl rounded-3xl p-0 overflow-hidden" aria-describedby={undefined}>
-          <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
+        <RecordPanel wide>
+          <DialogHeader className="ops-panel-title text-left">
             <DialogTitle className="font-black text-[#0F172A]">Passport Document</DialogTitle>
           </DialogHeader>
-          <div className="p-6 bg-[#F8FAFC] flex justify-center max-h-[85vh] overflow-y-auto">
+          <div className="p-6 bg-[#F8FAFC] flex justify-center ops-panel-body items-start">
             {previewingDoc?.isPdf ? (
               <object data={previewingDoc.url} type="application/pdf" className="w-full h-[70vh] rounded-lg">
                 <iframe src={previewingDoc.url} className="w-full h-[70vh] border-0 rounded-lg">
@@ -664,7 +665,7 @@ export default function AdminPassports() {
               <img src={previewingDoc.url} alt="Passport Document" className="max-w-full rounded-lg shadow-sm" />
             ) : null}
           </div>
-        </DialogContent>
+        </RecordPanel>
       </Dialog>
     </div>
   );

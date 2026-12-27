@@ -1,3 +1,4 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
 import { useState, useMemo, useEffect } from "react";
 import { useListBookings, getListBookingsQueryKey, useUpdateBooking } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,8 +8,8 @@ import { DocumentLibraryPanel } from "./AdminDocumentLibrary";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  BookOpen, CalendarDays, Users, Edit2, CheckCircle2, Clock, XCircle,
-  Award, Search, ChevronDown, ChevronUp, CreditCard, SlidersHorizontal,
+  BookOpen, CalendarDays, Users, Edit2, Plane, CheckCircle2, Clock, XCircle,
+  Award, Search, PanelRightOpen, CreditCard, SlidersHorizontal,
   ChevronLeft, ChevronRight, Plus, BedDouble, Car, TrainFront, Sparkles,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -84,12 +85,59 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+// The list response includes the selected departure as well as the package defaults.
+type TripDetails = {
+  package?: { departureDate?: string | null; returnDate?: string | null; category?: string | null } | null;
+  packageDate?: {
+    outbound?: string | null; returnDate?: string | null;
+    outboundRoute?: string | null; returnRoute?: string | null; airline?: string | null;
+  } | null;
+  departureCity?: string | null; roomType?: string | null; specialRequests?: string | null;
+};
+
+function tripDate(value?: string | null) {
+  if (!value) return "To be confirmed";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "To be confirmed"
+    : date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Lagos" });
+}
+
+function BookingItinerary({ booking }: { booking: TripDetails }) {
+  const { package: pkg, packageDate: flight, departureCity, roomType, specialRequests } = booking;
+  return (
+    <section aria-label="Travel details" className="overflow-hidden rounded-2xl border border-[#DCE3F0] bg-white">
+      <div className="flex flex-wrap items-center gap-2 bg-[#EEF0FF] px-4 py-3 text-sm font-bold text-[#1C1F66]">
+        <Plane aria-hidden size={17} /> Travel details
+        {pkg?.category && <span className="ml-auto rounded-full bg-white px-3 py-1 text-xs capitalize">{pkg.category}</span>}
+      </div>
+      <dl className="grid grid-cols-2 gap-4 p-4 text-xs text-[#52627A]">
+        <div>
+          <dt>Departure</dt>
+          <dd className="mt-1 text-sm font-bold text-slate-900">{tripDate(flight ? flight.outbound : pkg?.departureDate)}</dd>
+          <dd>{flight?.outboundRoute || departureCity}</dd>
+        </div>
+        <div>
+          <dt>Return</dt>
+          <dd className="mt-1 text-sm font-bold text-slate-900">{tripDate(flight ? flight.returnDate : pkg?.returnDate)}</dd>
+          <dd>{flight?.returnRoute}</dd>
+        </div>
+        {flight?.airline && <div><dt>Airline</dt><dd className="font-semibold text-slate-900">{flight.airline}</dd></div>}
+        {roomType && <div><dt>Room type</dt><dd className="font-semibold capitalize text-slate-900">{roomType}</dd></div>}
+        {specialRequests && <div className="col-span-2 rounded-xl bg-[#FFF4EC] p-3 text-[#8B3316]">
+          <dt className="font-bold">Special requests</dt>
+          <dd className="mt-1 whitespace-pre-wrap text-sm">{specialRequests}</dd>
+        </div>}
+      </dl>
+    </section>
+  );
+}
+
 function PayProgress({ paid, total }: { paid: number; total: number }) {
   const pct = total > 0 ? Math.min(100, Math.round((paid / total) * 100)) : 0;
   return (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <span className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider">Payment</span>
+        <span className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider">Payment</span>
         <span className="text-[10px] font-black text-[#2D3199]">{pct}%</span>
       </div>
       <div className="h-1.5 bg-[#F1F5F9] rounded-full overflow-hidden w-24">
@@ -373,8 +421,8 @@ export default function AdminBookings() {
       {/* Filter chips */}
       {showFilters && (
         <div className="space-y-2.5 bg-white rounded-2xl border border-[#DCE3F0] p-3">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-bold text-[#94A3B8] uppercase tracking-wider mr-1">Status</span>
+          <div className="ops-status-strip flex items-center gap-2">
+            <span className="text-xs font-bold text-[#52627A] uppercase tracking-wider mr-1">Status</span>
             {["all", "pending", "confirmed", "cancelled", "completed"].map(s => (
               <button key={s} onClick={() => setStatusFilter(s)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all capitalize whitespace-nowrap ${statusFilter === s ? "bg-[#2D3199] text-white shadow-sm" : "bg-[#F1F5F9] text-[#64748B] hover:text-[#2D3199] hover:bg-[#EEF0FF]"}`}>
@@ -439,6 +487,7 @@ export default function AdminBookings() {
           <div className="space-y-2.5">
             {paginatedBookings.map(b => {
               const expanded = expandedId === b.id;
+              const trip = b as TripDetails;
               const balance = Math.round(Math.max(0, b.totalPrice - b.amountPaid) * 100) / 100;
               const pilgrimName = getPilgrimName(b as any);
               const bookingRef = (b as any).reference as string | undefined;
@@ -448,14 +497,14 @@ export default function AdminBookings() {
                 <div key={b.id} className="bg-white rounded-2xl border border-[#DCE3F0] hover:shadow-[0_4px_20px_rgba(45,49,153,0.08)] transition-all"
                   data-testid={`card-booking-${b.id}`}>
                   {/* Main row */}
-                  <div className="flex items-center gap-4 p-5">
+                  <div className="flex flex-wrap items-center gap-3 p-4 sm:p-5">
                     {/* Avatar */}
                     <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#2D3199] to-[#4C56B8] flex items-center justify-center font-black text-white text-base shrink-0">
                       {pilgrimName.charAt(0).toUpperCase()}
                     </div>
 
                     {/* Info */}
-                    <div className="flex-1 min-w-0">
+                    <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
                         <p className="font-bold text-[#0F172A]">{pilgrimName}</p>
                         {bookingRef && (
@@ -474,10 +523,10 @@ export default function AdminBookings() {
                         )}
                       </div>
                       <p className="text-[#64748B] text-sm truncate mb-1">{b.package?.name || "—"}</p>
-                      <div className="flex items-center gap-4 text-xs text-[#94A3B8]">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[#52627A]">
                         <span className="flex items-center gap-1">
                           <CalendarDays className="w-3 h-3" />
-                          {b.package?.departureDate ? new Date(b.package.departureDate).toLocaleDateString("en-GB") : "TBC"}
+                          {tripDate(trip.packageDate ? trip.packageDate.outbound : b.package?.departureDate)}
                         </span>
                         <span className="flex items-center gap-1">
                           <Users className="w-3 h-3" />
@@ -494,20 +543,21 @@ export default function AdminBookings() {
                     </div>
 
                     {/* Amount + actions */}
-                    <div className="flex items-center gap-4 shrink-0">
-                      <div className="text-right hidden sm:block">
+                    <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:gap-4">
+                      <div className="text-left text-sm tabular-nums sm:text-right">
                         <p className="font-black text-[#0F172A]">₦{b.totalPrice.toLocaleString()}</p>
                         <p className="text-[#94A3B8] text-xs">₦{b.amountPaid.toLocaleString()} paid</p>
-                        {balance > 0 && <p className="text-[#FF3B00] text-[10px] font-bold">₦{balance.toLocaleString()} due</p>}
+                        {balance > 0 && <p className="text-[#C42D00] text-xs font-bold">₦{balance.toLocaleString()} due</p>}
                       </div>
                       <PayProgress paid={b.amountPaid} total={b.totalPrice} />
                       <div className="flex items-center gap-1.5">
-                        <button onClick={() => setExpandedId(expanded ? null : b.id)}
-                          className="w-8 h-8 rounded-xl bg-[#F8FAFC] hover:bg-[#EEF0FF] flex items-center justify-center transition-colors">
-                          {expanded ? <ChevronUp className="w-4 h-4 text-[#2D3199]" /> : <ChevronDown className="w-4 h-4 text-[#64748B]" />}
+                        <button onClick={() => setExpandedId(b.id)} aria-haspopup="dialog"
+                          aria-label={`View booking for ${pilgrimName}`} data-testid={`button-view-booking-${b.id}`}
+                          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#EEF0FF] px-3 text-xs font-bold text-[#2D3199] hover:bg-[#DFE3FF]">
+                          <PanelRightOpen size={16} aria-hidden />Details
                         </button>
-                        <button onClick={() => openEdit(b)}
-                          className="w-8 h-8 rounded-xl bg-[#F0F2FF] hover:bg-[#EEF0FF] flex items-center justify-center transition-colors"
+                        <button onClick={() => openEdit(b)} aria-label={`Edit booking for ${pilgrimName}`}
+                          className="grid size-11 place-items-center rounded-xl border border-[#DCE3F0] hover:bg-[#EEF0FF]"
                           data-testid={`button-edit-booking-${b.id}`}>
                           <Edit2 className="w-3.5 h-3.5 text-[#2D3199]" />
                         </button>
@@ -515,105 +565,117 @@ export default function AdminBookings() {
                     </div>
                   </div>
 
-                  {/* Expanded detail */}
                   {expanded && (
-                    <div className="border-t border-[#F1F5F9] px-5 py-4 bg-[#FAFBFF] rounded-b-2xl space-y-4">
-                      <DocumentLibraryPanel scope={{ bookingKind: "package", bookingId: b.id }} />
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
-                        <div>
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Reference</p>
-                          <p className="font-mono text-xs text-[#334155] truncate">{bookingRef || b.id}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Total Price</p>
-                          <p className="font-black text-[#0F172A]">₦{b.totalPrice.toLocaleString()}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Amount Paid</p>
-                          <p className="font-black text-emerald-600">₦{b.amountPaid.toLocaleString()}</p>
-                        </div>
-                        {balance > 0 && (
-                          <div>
-                            <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Balance Due</p>
-                            <p className="font-black text-[#FF3B00]">₦{balance.toLocaleString()}</p>
+                    <Dialog open onOpenChange={open => { if (!open) setExpandedId(null); }}>
+                      <RecordPanel wide>
+                        <div className="ops-panel-title">
+                          <p className="text-xs font-bold uppercase tracking-wider text-[#FFD0B3]">Booking details</p>
+                          <DialogTitle className="mt-1 text-xl font-black">{pilgrimName}</DialogTitle>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <StatusBadge status={b.status} />
+                            <span className="text-sm">{b.package?.name}</span>
                           </div>
-                        )}
-                        <div>
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Pilgrims</p>
-                          <p className="font-semibold text-[#334155]">{b.pilgrimCount}</p>
                         </div>
-                        {(b as any).createdAt && (
-                          <div>
-                            <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-0.5">Booked On</p>
-                            <p className="font-semibold text-[#334155]">{new Date((b as any).createdAt).toLocaleDateString("en-GB")}</p>
+                        <div className="ops-panel-body space-y-4 bg-[#F8FAFF] p-4 sm:p-6">
+                          <BookingItinerary booking={trip} />
+                          <div className="grid grid-cols-2 gap-4 rounded-2xl border border-[#DCE3F0] bg-white p-4 text-sm tabular-nums sm:grid-cols-3">
+                            <div>
+                              <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Reference</p>
+                              <p className="font-mono text-xs text-[#334155] break-all">{bookingRef || b.id}</p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Total Price</p>
+                              <p className="font-black text-[#0F172A]">₦{b.totalPrice.toLocaleString()}</p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Amount Paid</p>
+                              <p className="font-black text-emerald-600">₦{b.amountPaid.toLocaleString()}</p>
+                            </div>
+                            {balance > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Balance Due</p>
+                                <p className="font-black text-[#C42D00]">₦{balance.toLocaleString()}</p>
+                              </div>
+                            )}
+                            <div>
+                              <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Pilgrims</p>
+                              <p className="font-semibold text-[#334155]">{b.pilgrimCount}</p>
+                            </div>
+                            {(b as any).createdAt && (
+                              <div>
+                                <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-0.5">Booked On</p>
+                                <p className="font-semibold text-[#334155]">{new Date((b as any).createdAt).toLocaleDateString("en-GB")}</p>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                      {specialAddons.length > 0 && (
-                        <div className="bg-white rounded-xl p-3.5 border border-[#E8EDF5] space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1.5">
-                              <Sparkles className="w-3 h-3 text-violet-600" />
-                              Special Request Add-ons
-                            </p>
-                            <span className="text-xs font-black text-[#2D3199] bg-[#EEF0FF] px-2 py-0.5 rounded-full">
-                              +₦{specialReqTotal.toLocaleString()}
-                            </span>
-                          </div>
-                          <div className="space-y-1.5">
-                            {specialAddons.map((addon, idx) => {
-                              const { icon: Icon, iconWrap } = getSpecialAddonVisual(addon);
-                              const count = Math.max(1, b.pilgrimCount || 1);
-                              return (
-                                <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-3 text-xs">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${iconWrap}`}>
-                                      <Icon className="w-3 h-3" />
-                                    </span>
-                                    <span className="font-semibold text-[#0F172A] truncate">{addon.name}</span>
-                                    {count > 1 && (
-                                      <span className="text-[10px] text-[#94A3B8] shrink-0">
-                                        (₦{addon.price.toLocaleString()} × {count})
+                          {specialAddons.length > 0 && (
+                            <div className="bg-white rounded-xl p-3.5 border border-[#E8EDF5] space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider flex items-center gap-1.5">
+                                  <Sparkles className="w-3 h-3 text-violet-600" />
+                                  Special Request Add-ons
+                                </p>
+                                <span className="text-xs font-black text-[#2D3199] bg-[#EEF0FF] px-2 py-0.5 rounded-full">
+                                  +₦{specialReqTotal.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {specialAddons.map((addon, idx) => {
+                                  const { icon: Icon, iconWrap } = getSpecialAddonVisual(addon);
+                                  const count = Math.max(1, b.pilgrimCount || 1);
+                                  return (
+                                    <div key={`${addon.id}-${idx}`} className="flex items-center justify-between gap-3 text-xs">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${iconWrap}`}>
+                                          <Icon className="w-3 h-3" />
+                                        </span>
+                                        <span className="font-semibold text-[#0F172A] truncate">{addon.name}</span>
+                                        {count > 1 && (
+                                          <span className="text-[10px] text-[#52627A] shrink-0">
+                                            (₦{addon.price.toLocaleString()} × {count})
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="font-bold text-[#0F172A] shrink-0">
+                                        +₦{(addon.price * count).toLocaleString()}
                                       </span>
-                                    )}
-                                  </div>
-                                  <span className="font-bold text-[#0F172A] shrink-0">
-                                    +₦{(addon.price * count).toLocaleString()}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="border-t border-[#F1F5F9] pt-2 flex items-center justify-between text-xs">
-                            <span className="font-bold text-[#64748B]">Special Requests Total</span>
-                            <span className="font-black text-[#2D3199]">+₦{specialReqTotal.toLocaleString()}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                              <div className="border-t border-[#F1F5F9] pt-2 flex items-center justify-between text-xs">
+                                <span className="font-bold text-[#64748B]">Special Requests Total</span>
+                                <span className="font-black text-[#2D3199]">+₦{specialReqTotal.toLocaleString()}</span>
+                              </div>
+                            </div>
+                          )}
+                          {b.notes && (
+                            <div className="bg-white rounded-xl p-3 border border-[#E8EDF5]">
+                              <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wider mb-1">Admin Notes</p>
+                              <p className="text-sm text-[#334155]">{b.notes}</p>
+                            </div>
+                          )}
+                          <DocumentLibraryPanel scope={{ bookingKind: "package", bookingId: b.id }} />
+                          <div className="flex gap-2 flex-wrap">
+                            <button onClick={() => openEdit(b)}
+                              className="flex items-center gap-2 min-h-11 px-4 py-2 bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold rounded-xl transition-colors">
+                              <Edit2 className="w-3.5 h-3.5" /> Update Status
+                            </button>
+                            {balance > 0 && (
+                              <button onClick={() => openRecordPay(b)}
+                                className="flex items-center gap-2 min-h-11 px-4 py-2 bg-[#C42D00] hover:bg-[#A12500] text-white text-xs font-bold rounded-xl transition-colors">
+                                <Plus className="w-3.5 h-3.5" /> Record Payment
+                              </button>
+                            )}
+                            {balance > 0 && b.status === "pending" && (
+                              <div className="flex items-center gap-2 min-h-11 px-4 py-2 bg-[#FFF5F2] border border-[#FECDBA] text-[#C2410C] text-xs font-bold rounded-xl">
+                                <CreditCard className="w-3.5 h-3.5" /> ₦{balance.toLocaleString()} outstanding
+                              </div>
+                            )}
                           </div>
                         </div>
-                      )}
-                      {b.notes && (
-                        <div className="bg-white rounded-xl p-3 border border-[#E8EDF5]">
-                          <p className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">Admin Notes</p>
-                          <p className="text-sm text-[#334155]">{b.notes}</p>
-                        </div>
-                      )}
-                      <div className="flex gap-2 flex-wrap">
-                        <button onClick={() => openEdit(b)}
-                          className="flex items-center gap-2 px-4 py-2 bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold rounded-xl transition-colors">
-                          <Edit2 className="w-3.5 h-3.5" /> Update Status
-                        </button>
-                        {balance > 0 && (
-                          <button onClick={() => openRecordPay(b)}
-                            className="flex items-center gap-2 px-4 py-2 bg-[#FF3B00] hover:bg-[#CC2E00] text-white text-xs font-bold rounded-xl transition-colors">
-                            <Plus className="w-3.5 h-3.5" /> Record Payment
-                          </button>
-                        )}
-                        {balance > 0 && b.status === "pending" && (
-                          <div className="flex items-center gap-2 px-4 py-2 bg-[#FFF5F2] border border-[#FECDBA] text-[#C2410C] text-xs font-bold rounded-xl">
-                            <CreditCard className="w-3.5 h-3.5" /> ₦{balance.toLocaleString()} outstanding
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                      </RecordPanel>
+                    </Dialog>
                   )}
                 </div>
               );

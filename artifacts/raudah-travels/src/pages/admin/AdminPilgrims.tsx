@@ -1,3 +1,4 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
 import { portraitCrop, portraitAspect, portraitUrl, preparePrintedPortraits } from "@/lib/portrait";
 import FlightSchedulePicker from "@/components/FlightSchedulePicker";
 import { useBookingSchedule } from "@/lib/package-registration";
@@ -553,11 +554,11 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   return (
     <>
     <Dialog open onOpenChange={onClose}>
-      <DialogContent aria-describedby={undefined} className="sm:max-w-3xl max-h-[92vh] overflow-hidden rounded-3xl p-0 flex flex-col">
+      <RecordPanel wide>
         <DialogTitle className="sr-only">Pilgrim Profile — {pilgrim.fullName}</DialogTitle>
 
         {/* ── Hero Banner ── */}
-        <div className="relative shrink-0 overflow-hidden rounded-t-3xl"
+        <div className="relative shrink-0 overflow-hidden ops-profile-banner"
              style={{ background: "linear-gradient(135deg, #0D0F4E 0%, #1C1F66 40%, #2D3199 75%, #3D47B5 100%)" }}>
 
           {/* decorative circles */}
@@ -568,10 +569,10 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
           <div className="absolute top-3 right-[30%] w-20 h-20 rounded-full opacity-[.03]"
                style={{ background: "#fff" }} />
 
-          <div className="relative z-10 p-6 pb-5">
-            <div className="flex items-start justify-between gap-4">
+          <div className="relative z-10 p-4 pr-16 sm:p-6 sm:pr-16">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               {/* Left: avatar + name */}
-              <div className="flex items-center gap-4">
+              <div className="flex min-w-0 items-center gap-3">
                 <div className="relative shrink-0">
                   {pilgrim.profilePhotoUrl ? (
                     <img src={pilgrim.profilePhotoUrl} alt={displayName}
@@ -585,7 +586,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                   <div className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full border-2 border-[#1C1F66] flex items-center justify-center ${sc.dot}`} />
                 </div>
                 <div>
-                  <h3 className="text-xl font-black text-white leading-tight">{displayName}</h3>
+                  <h3 className="text-xl font-black !text-white leading-tight">{displayName}</h3>
                   {(pilgrim.email || pilgrim.user?.email) && (
                     <p className="text-white/60 text-xs mt-0.5 flex items-center gap-1">
                       <Mail className="w-3 h-3" />{pilgrim.email || pilgrim.user?.email}
@@ -627,16 +628,16 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                 </div>
               </div>
 
-              {/* Right: edit + close */}
-              <div className="flex items-center gap-2 shrink-0">
+              {/* Profile actions */}
+              <div className="flex flex-wrap items-center gap-2">
                 {isEditing ? (
                   <>
                     <button onClick={cancelEditing}
-                      className="h-8 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white text-xs font-bold transition-all flex items-center gap-1">
+                      className="min-h-11 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white text-xs font-bold transition-all flex items-center gap-1">
                       <RotateCcw className="w-3 h-3" /> Cancel
                     </button>
                     <button onClick={handleSave} disabled={isSaving}
-                      className="h-8 px-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white text-xs font-bold transition-all flex items-center gap-1 disabled:opacity-50">
+                      className="min-h-11 px-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white text-xs font-bold transition-all flex items-center gap-1 disabled:opacity-50">
                       {isSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
                       {isSaving ? "Saving…" : "Save"}
                     </button>
@@ -645,35 +646,32 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                   <>
                     {pilgrim.isArchived ? (
                       <button onClick={handleRestore} disabled={isRestoring}
-                        className="h-8 px-3 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-all flex items-center gap-1 disabled:opacity-50">
+                        className="min-h-11 px-3 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-all flex items-center gap-1 disabled:opacity-50">
                         {isRestoring ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCcw className="w-3 h-3" />}
                         Restore
                       </button>
                     ) : (
                       <>
                         <button onClick={() => setShowArchiveModal(true)}
-                          className="h-8 px-3 rounded-full bg-red-500 hover:bg-red-600 text-white text-xs font-bold transition-all flex items-center gap-1">
+                          className="min-h-11 px-3 rounded-full bg-red-500 hover:bg-red-600 text-white text-xs font-bold transition-all flex items-center gap-1">
                           <Archive className="w-3 h-3" /> Archive
                         </button>
                         <button onClick={startEditing}
-                          className="h-8 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white text-xs font-bold transition-all flex items-center gap-1">
+                          className="min-h-11 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white text-xs font-bold transition-all flex items-center gap-1">
                           <Edit3 className="w-3 h-3" /> Edit
                         </button>
                       </>
                     )}
                   </>
                 )}
-                <button onClick={onClose}
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
-                  <X className="w-4 h-4" />
-                </button>
+
               </div>
             </div>
 
             {/* ── Payment progress ── */}
             <div className="mt-5 bg-white/8 rounded-2xl p-3.5 border border-white/10">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-black text-white/55 uppercase tracking-widest">Payment Progress</span>
+                <span className="text-[10px] font-black text-white/80 uppercase tracking-widest">Payment Progress</span>
                 <span className="text-[10px] font-black text-white">{paidPct}% paid</span>
               </div>
               <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
@@ -691,13 +689,13 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
           </div>
 
           {/* ── Tabs inside hero ── */}
-          <div className="relative z-10 flex px-6 gap-0.5">
+          <div className="relative z-10 ops-status-strip flex gap-0.5 px-4">
             {tabs.map(t => (
               <button key={t.id} onClick={() => setTab(t.id)}
-                className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold rounded-t-xl transition-all ${
+                className={`flex whitespace-nowrap items-center gap-1.5 px-4 py-2.5 text-xs font-bold rounded-t-xl transition-all ${
                   tab === t.id
                     ? "bg-white text-[#2D3199]"
-                    : "text-white/55 hover:text-white/90 hover:bg-white/10"
+                    : "text-white/80 hover:text-white/90 hover:bg-white/10"
                 }`}>
                 <t.icon className="w-3 h-3" />
                 {t.label}
@@ -707,14 +705,14 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
         </div>
 
         {/* ── Tab Content ── */}
-        <div className="flex-1 overflow-y-auto bg-[#F8F9FF]">
+        <div className="ops-panel-body bg-[#F8F9FF]">
           <div className="p-5 space-y-4">
 
             {/* ── OVERVIEW TAB ── */}
             {tab === "overview" && (
               <>
                 {/* 3-stat row */}
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid gap-2 sm:grid-cols-3 sm:gap-3">
                   {[
                     {
                       label: "Total Price",
@@ -738,13 +736,13 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                       bg: pilgrim.amountPaid >= pilgrim.totalPrice ? "#ECFDF5" : "#FFFBEB",
                     },
                   ].map(s => (
-                    <div key={s.label} className="bg-white rounded-2xl p-4 border border-[#E2E8F0] shadow-sm">
-                      <div className="w-8 h-8 rounded-xl flex items-center justify-center mb-2.5"
+                    <div key={s.label} className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-sm sm:block sm:p-4">
+                      <div className="w-8 h-8 rounded-xl flex items-center justify-center sm:mb-2.5"
                            style={{ background: s.bg }}>
                         <s.icon className="w-4 h-4" style={{ color: s.color }} />
                       </div>
-                      <p className="text-[9px] font-black text-[#94A3B8] uppercase tracking-widest mb-1">{s.label}</p>
-                      <p className="text-base font-black text-[#0F172A] leading-tight">{s.value}</p>
+                      <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-wide sm:mb-1">{s.label}</p>
+                      <p className="ml-auto text-sm font-black tabular-nums text-[#0F172A] leading-tight sm:text-base">{s.value}</p>
                     </div>
                   ))}
                 </div>
@@ -1239,7 +1237,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             )}
           </div>
         </div>
-      </DialogContent>
+      </RecordPanel>
     </Dialog>
 
       {/* ── Record Payment Dialog ── */}

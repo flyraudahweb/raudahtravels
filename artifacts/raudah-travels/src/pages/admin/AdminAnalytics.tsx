@@ -364,11 +364,11 @@ export default function AdminAnalytics() {
           <h1 className="text-2xl font-black text-[#0F172A]">Analytics Dashboard</h1>
           <p className="text-[#64748B] text-sm mt-0.5">Revenue, bookings, and growth metrics</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={() => refetch()} className="flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3F0] rounded-xl text-xs font-bold text-[#64748B] hover:text-[#2D3199] hover:border-[#2D3199] transition-all">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <button onClick={() => refetch()} className="flex min-h-11 items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3F0] rounded-xl text-xs font-bold text-[#64748B] hover:text-[#2D3199] hover:border-[#2D3199] transition-all">
             <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
-          <div className="flex gap-1.5 bg-white rounded-2xl border border-[#DCE3F0] p-1 shadow-sm overflow-x-auto shrink-0 max-w-full">
+          <div className="ops-status-strip flex max-w-full min-w-0 gap-1.5 rounded-2xl border border-[#DCE3F0] bg-white p-1 shadow-sm">
             {PERIODS.map(p => (
               <button key={p.value} onClick={() => { setTablePage(0); setPeriod(p.value); }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${period === p.value ? "bg-[#2D3199] text-white shadow-sm" : "text-[#64748B] hover:text-[#2D3199]"}`}>

@@ -1,3 +1,4 @@
+import { RecordPanel } from "@/components/admin/RecordPanel";
 import { useState } from "react";
 import {
   useListAgentApplications, getListAgentApplicationsQueryKey,
@@ -812,24 +813,24 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-hidden rounded-3xl p-0 flex flex-col">
+      <RecordPanel wide>
         <DialogTitle className="sr-only">Agent Detail — {agent.businessName}</DialogTitle>
 
         {/* Hero Banner */}
-        <div className="relative shrink-0 overflow-hidden rounded-t-3xl"
+        <div className="relative shrink-0 overflow-hidden"
              style={{ background: "linear-gradient(135deg, #0D0F4E 0%, #1C1F66 40%, #2D3199 75%, #3D47B5 100%)" }}>
           <div className="absolute -top-10 -right-10 w-48 h-48 rounded-full opacity-[.06]" style={{ background: "#FF3B00" }} />
           <div className="absolute -bottom-16 left-[30%] w-60 h-60 rounded-full opacity-[.04]" style={{ background: "#fff" }} />
 
-          <div className="relative z-10 p-6 pb-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-4">
+          <div className="relative z-10 p-4 pr-16 sm:p-6 sm:pr-16">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
                 <div className="w-16 h-16 rounded-2xl bg-white/20 flex items-center justify-center ring-4 ring-white/20 shadow-lg">
                   <Building2 className="w-7 h-7 text-white" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-xl font-black text-white leading-tight">{agent.businessName}</h3>
+                    <h3 className="text-xl font-black !text-white leading-tight">{agent.businessName}</h3>
                     <BadgeCheck className="w-5 h-5 text-emerald-400" />
                   </div>
                   {agent.agentCode && (
@@ -847,41 +848,38 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                   )}
                 </div>
               </div>
-              <button onClick={onClose}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all">
-                <X className="w-4 h-4" />
-              </button>
+
             </div>
           </div>
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto bg-[#F8F9FF]">
+        <div className="ops-panel-body bg-[#F8F9FF]">
           <div className="p-5 space-y-4">
 
             {/* Stats row */}
-            <div className="grid grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 { label: "Total Clients", value: totalClients, color: "#2D3199", bg: "#EEF0FF" },
-                { label: "Confirmed", value: confirmedCount, color: "#10B981", bg: "#ECFDF5" },
-                { label: "Revenue", value: `₦${totalRevenue.toLocaleString()}`, color: "#FF3B00", bg: "#FFF4F1" },
+                { label: "Confirmed", value: confirmedCount, color: "#047857", bg: "#ECFDF5" },
+                { label: "Revenue", value: `₦${totalRevenue.toLocaleString()}`, color: "#C42D00", bg: "#FFF4F1" },
                 { label: "Collected", value: `₦${totalPaid.toLocaleString()}`, color: "#2D3199", bg: "#EEF0FF" },
               ].map(s => (
                 <div key={s.label} className="bg-white rounded-2xl p-3 border border-[#E2E8F0] shadow-sm">
-                  <p className="text-[9px] font-black uppercase tracking-widest mb-1" style={{ color: s.color }}>{s.label}</p>
-                  <p className="text-base font-black text-[#0F172A] leading-tight">{s.value}</p>
+                  <p className="text-[10px] font-bold uppercase tracking-widest mb-1" style={{ color: s.color }}>{s.label}</p>
+                  <p className="text-sm font-black tabular-nums text-[#0F172A] leading-tight sm:text-base">{s.value}</p>
                 </div>
               ))}
             </div>
 
             {/* Commission & Wallet */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 flex items-center gap-3 shadow-sm">
                 <div className="w-9 h-9 rounded-xl bg-[#EEF0FF] flex items-center justify-center">
                   <TrendingUp className="w-4 h-4 text-[#2D3199]" />
                 </div>
                 <div>
-                  <p className="text-[9px] font-black text-[#94A3B8] uppercase tracking-widest">Commission</p>
+                  <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-widest">Commission</p>
                   <p className="text-sm font-black text-[#2D3199] mt-0.5">
                     {agent.commissionType === "percentage" ? `${agent.commissionRate}%` : `₦${Number(agent.commissionRate).toLocaleString()}`}
                   </p>
@@ -892,7 +890,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                   <Wallet className="w-4 h-4 text-emerald-600" />
                 </div>
                 <div className="flex-1">
-                  <p className="text-[9px] font-black text-[#94A3B8] uppercase tracking-widest">Wallet Balance</p>
+                  <p className="text-[10px] font-bold text-[#52627A] uppercase tracking-widest">Wallet Balance</p>
                   <p className="text-sm font-black text-emerald-600 mt-0.5">
                     ₦{liveWalletBalance.toLocaleString()}
                   </p>
@@ -907,26 +905,26 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
             {/* Action buttons */}
             <div className="flex flex-wrap gap-2">
               <button onClick={() => onAction("wallet", agent)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors">
+                className="flex min-h-11 items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors">
                 <Wallet className="w-3.5 h-3.5" /> Fund Wallet
               </button>
               <button onClick={() => onAction("commission", agent)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-[#2D3199] hover:bg-[#25297F] text-white text-xs font-bold rounded-xl transition-colors">
+                className="flex min-h-11 items-center gap-1.5 px-3 py-2 bg-[#2D3199] hover:bg-[#25297F] text-white text-xs font-bold rounded-xl transition-colors">
                 <Edit3 className="w-3.5 h-3.5" /> Edit Commission
               </button>
               <button onClick={() => onAction("discounts", agent)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3F0] hover:bg-[#F8FAFC] text-[#334155] text-xs font-bold rounded-xl transition-colors">
+                className="flex min-h-11 items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3F0] hover:bg-[#F8FAFC] text-[#334155] text-xs font-bold rounded-xl transition-colors">
                 <Tag className="w-3.5 h-3.5" /> Package Discounts
               </button>
               <button onClick={() => onAction("deduct", agent)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 text-xs font-bold rounded-xl transition-colors">
+                className="flex min-h-11 items-center gap-1.5 px-3 py-2 bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 text-xs font-bold rounded-xl transition-colors">
                 <Minus className="w-3.5 h-3.5" /> Deduct Wallet
               </button>
             </div>
 
             {/* Registered Clients */}
             <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden flex flex-col">
-              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#FAFBFF] flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#FAFBFF] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <div className="w-6 h-6 rounded-md bg-[#EEF0FF] flex items-center justify-center">
                     <Users className="w-3.5 h-3.5 text-[#2D3199]" />
@@ -948,8 +946,8 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                 <div className="p-4 space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-12 rounded-xl" />)}</div>
               ) : clients.length === 0 ? (
                 <div className="p-8 text-center">
-                  <Users className="w-8 h-8 text-[#94A3B8]/30 mx-auto mb-2" />
-                  <p className="text-sm font-semibold text-[#94A3B8]">No clients registered yet</p>
+                  <Users className="w-8 h-8 text-[#52627A]/30 mx-auto mb-2" />
+                  <p className="text-sm font-semibold text-[#52627A]">No clients registered yet</p>
                 </div>
               ) : (
                 <div className="flex flex-col">
@@ -985,7 +983,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                                 <div className={`h-full rounded-full ${paidPct >= 100 ? "bg-emerald-500" : "bg-[#2D3199]"}`}
                                      style={{ width: `${paidPct}%` }} />
                               </div>
-                              <span className="text-[9px] text-[#94A3B8]">{paidPct}%</span>
+                              <span className="text-[9px] text-[#52627A]">{paidPct}%</span>
                             </div>
                           </div>
                         </div>
@@ -993,7 +991,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                     })}
                   </div>
                   {totalPages > 1 && (
-                    <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#FAFBFF] flex items-center justify-between">
+                    <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#FAFBFF] flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#64748B]">
                         Page {page} of {totalPages}
                       </span>
@@ -1021,7 +1019,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
 
             {/* Transaction History */}
             <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#FAFBFF] flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#FAFBFF] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <div className="w-6 h-6 rounded-md bg-emerald-50 flex items-center justify-center">
                     <Wallet className="w-3.5 h-3.5 text-emerald-600" />
@@ -1032,7 +1030,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                   </span>
                 </div>
                 <div className="flex items-center gap-2 text-[10px] font-bold">
-                  <span className="text-[#94A3B8]">Commission Earned:</span>
+                  <span className="text-[#52627A]">Commission Earned:</span>
                   <span className="text-emerald-700">₦{commissionSummary.total.toLocaleString()}</span>
                 </div>
               </div>
@@ -1041,8 +1039,8 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                 <div className="p-4 space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-10 rounded-xl" />)}</div>
               ) : transactions.length === 0 ? (
                 <div className="p-6 text-center">
-                  <Wallet className="w-7 h-7 text-[#94A3B8]/30 mx-auto mb-2" />
-                  <p className="text-sm font-semibold text-[#94A3B8]">No transactions yet</p>
+                  <Wallet className="w-7 h-7 text-[#52627A]/30 mx-auto mb-2" />
+                  <p className="text-sm font-semibold text-[#52627A]">No transactions yet</p>
                 </div>
               ) : (
                 <div className="flex flex-col">
@@ -1063,7 +1061,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                               <p className="text-xs font-bold text-[#0F172A] truncate">
                                 {tx.description || tx.reference || tx.type}
                               </p>
-                              <p className="text-[10px] text-[#94A3B8]">
+                              <p className="text-[10px] text-[#52627A]">
                                 {new Date(tx.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                               </p>
                             </div>
@@ -1076,7 +1074,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
                     })}
                   </div>
                   {txTotalPages > 1 && (
-                    <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#FAFBFF] flex items-center justify-between">
+                    <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#FAFBFF] flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#64748B]">
                         Page {txPage} of {txTotalPages}
                       </span>
@@ -1099,7 +1097,7 @@ function AgentDetailDialog({ agent, onClose, onAction }: {
             </div>
           </div>
         </div>
-      </DialogContent>
+      </RecordPanel>
     </Dialog>
   );
 }
