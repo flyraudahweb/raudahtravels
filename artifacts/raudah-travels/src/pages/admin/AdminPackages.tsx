@@ -82,8 +82,12 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
       countdownAction: form.countdownAction,
       pricingOverrides: (() => {
         const clean: Record<string, unknown> = {};
-        if (pricingOverrides.childPrice != null) clean.childPrice = pricingOverrides.childPrice;
-        if (pricingOverrides.infantPrice != null) clean.infantPrice = pricingOverrides.infantPrice;
+        if (typeof pricingOverrides.childPrice === "number" && Number.isFinite(pricingOverrides.childPrice)) {
+          clean.childPrice = Math.max(0, pricingOverrides.childPrice);
+        }
+        if (typeof pricingOverrides.infantPrice === "number" && Number.isFinite(pricingOverrides.infantPrice)) {
+          clean.infantPrice = Math.max(0, pricingOverrides.infantPrice);
+        }
         return JSON.stringify(clean);
       })(),
     };
@@ -226,26 +230,48 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
 
             {/* Per-Package Pricing Overrides */}
             <div className="sm:col-span-2 space-y-3 pt-4 border-t border-slate-200">
-              <h4 className="text-sm font-semibold text-slate-700">Pricing Overrides (Optional)</h4>
-              <p className="text-xs text-slate-500">Leave empty to use global site settings</p>
+              <h4 className="text-sm font-semibold text-slate-700">Child / Infant Fare Overrides (Optional)</h4>
+              <p className="text-xs text-slate-500">Full fare a child (2–11) or infant (0–1) pays for this package. Leave empty to use global site settings.</p>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-slate-600">Child Price (₦)</label>
+                  <label className="text-xs text-slate-600">Child Fare (₦)</label>
                   <input
                     type="number"
+                    min={0}
                     value={pricingOverrides.childPrice ?? ""}
-                    onChange={(e) => setPricingOverrides(prev => ({ ...prev, childPrice: e.target.value ? Number(e.target.value) : undefined }))}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (raw === "") {
+                        setPricingOverrides(prev => ({ ...prev, childPrice: undefined }));
+                        return;
+                      }
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed)) {
+                        setPricingOverrides(prev => ({ ...prev, childPrice: Math.max(0, parsed) }));
+                      }
+                    }}
                     placeholder="Global default"
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-slate-600">Infant Price (₦)</label>
+                  <label className="text-xs text-slate-600">Infant Fare (₦)</label>
                   <input
                     type="number"
+                    min={0}
                     value={pricingOverrides.infantPrice ?? ""}
-                    onChange={(e) => setPricingOverrides(prev => ({ ...prev, infantPrice: e.target.value ? Number(e.target.value) : undefined }))}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (raw === "") {
+                        setPricingOverrides(prev => ({ ...prev, infantPrice: undefined }));
+                        return;
+                      }
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed)) {
+                        setPricingOverrides(prev => ({ ...prev, infantPrice: Math.max(0, parsed) }));
+                      }
+                    }}
                     placeholder="Global default"
                     className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
                   />

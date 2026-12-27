@@ -1,7 +1,7 @@
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
-import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity } from "@/lib/package-registration";
+import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity, resolveChildFare } from "@/lib/package-registration";
 import { BookingSlipDownload } from "./BookingSlipDownload";
 import LoadError from "./LoadError";
 import { useState, useEffect, useRef } from "react";
@@ -254,12 +254,8 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   }, []);
 
   // ── Child/Infant helpers ──────────────────────────────────────────
-  const getChildPrice = (type: "child" | "infant") => {
-    const key = type === "infant" ? "infantPrice" : "childPrice";
-    const overrides = pkg?.pricingOverrides as Record<string, unknown> | undefined;
-    const value = Number(overrides?.[key] ?? childInfantPricing[key] ?? 1200000);
-    return Number.isFinite(value) && value >= 0 ? value : 1200000;
-  };
+  const getChildPrice = (type: "child" | "infant") =>
+    resolveChildFare(pkg?.pricingOverrides, childInfantPricing, type);
 
   const addChildEntry = (type: "child" | "infant") => {
     setChildEntries(prev => [...prev, {

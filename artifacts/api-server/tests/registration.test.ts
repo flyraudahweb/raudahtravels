@@ -446,4 +446,63 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect(active.collected_data).toMatchObject({ bulkSize: 4, bulkIndex: 1 });
     expect(mocks.send.mock.calls.at(-1)?.[1]?.text).toContain("4 pilgrims");
   });
+
+  it("quotes and charges full child and zero-fare infant fares via chat without expiring free bookings", async () => {
+    await dbModule.pool.query(
+      "INSERT INTO site_settings(id, key, value) VALUES ($1, 'child_infant_pricing', $2::jsonb)",
+      [randomUUID(), JSON.stringify({ childPrice: 65000, infantPrice: 0 })],
+    );
+    const childDob = new Date(Date.now() - 6 * 365 * 86400000).toISOString().slice(0, 10);
+    const infantDob = new Date(Date.now() - 200 * 86400000).toISOString().slice(0, 10);
+
+    // 1. Child (6 years old): quoted Child fare (₦65,000) and booked with pilgrim_type='child', total_price=65000
+    mocks.extract.mockResolvedValueOnce({
+      ok: true, provider: "gemini", fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true, rejectionReason: "", firstName: "Young", lastName: "Child",
+        documentNumber: "CH1234567", nationality: "NIGERIAN", dateOfBirth: childDob,
+        sex: "M", dateOfIssue: "2025-01-01", dateOfExpiry: "2030-01-01",
+      },
+    });
+    await turn("/start", "text", "child-chat");
+    await turn("Young Child", "text", "child-chat");
+    await turn("08031234567", "text", "child-chat");
+    await turn(packageId, "text", "child-chat");
+    await turn("", "image", "child-chat");
+    const childSummary = mocks.send.mock.calls.at(-1)?.[1]?.text ?? "";
+    expect(childSummary).toContain("₦65,000");
+    expect(childSummary).toContain("Child fare");
+    await turn("confirm", "text", "child-chat");
+    const childSub = (await dbModule.pool.query("SELECT id FROM ai_registration_submissions ORDER BY created_at DESC LIMIT 1")).rows[0];
+    expect((await api(`/admin/ai-registrations/${childSub.id}/approve`, "POST", {})).status).toBe(200);
+    const childBooking = (await dbModule.pool.query("SELECT pilgrim_type, total_price, capacity_hold_expires_at FROM bookings WHERE passport_number='CH1234567'")).rows[0];
+    expect(childBooking.pilgrim_type).toBe("child");
+    expect(Number(childBooking.total_price)).toBe(65000);
+    expect(childBooking.capacity_hold_expires_at).not.toBeNull();
+
+    // 2. Infant (<2 years old) with ₦0 fare: quoted "₦0 (Infant fare)", not "Price on request", and gets NO unpaid expiry hold
+    mocks.extract.mockResolvedValueOnce({
+      ok: true, provider: "gemini", fallbackTriggered: false,
+      data: {
+        isAcceptableQuality: true, rejectionReason: "", firstName: "Baby", lastName: "Infant",
+        documentNumber: "IN1234567", nationality: "NIGERIAN", dateOfBirth: infantDob,
+        sex: "F", dateOfIssue: "2025-01-01", dateOfExpiry: "2030-01-01",
+      },
+    });
+    await turn("/start", "text", "infant-chat");
+    await turn("Baby Infant", "text", "infant-chat");
+    await turn("08031234568", "text", "infant-chat");
+    await turn(packageId, "text", "infant-chat");
+    await turn("", "image", "infant-chat");
+    const infantSummary = mocks.send.mock.calls.at(-1)?.[1]?.text ?? "";
+    expect(infantSummary).toContain("₦0 (Infant fare)");
+    expect(infantSummary).not.toContain("Price on request");
+    await turn("confirm", "text", "infant-chat");
+    const infantSub = (await dbModule.pool.query("SELECT id FROM ai_registration_submissions ORDER BY created_at DESC LIMIT 1")).rows[0];
+    expect((await api(`/admin/ai-registrations/${infantSub.id}/approve`, "POST", { duplicateOverrideReason: "Distinct infant passport fixture" })).status).toBe(200);
+    const infantBooking = (await dbModule.pool.query("SELECT pilgrim_type, total_price, capacity_hold_expires_at FROM bookings WHERE passport_number='IN1234567'")).rows[0];
+    expect(infantBooking.pilgrim_type).toBe("infant");
+    expect(Number(infantBooking.total_price)).toBe(0);
+    expect(infantBooking.capacity_hold_expires_at).toBeNull();
+  });
 });

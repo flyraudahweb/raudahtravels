@@ -9,6 +9,64 @@ export function childPricing(value: unknown): { childPrice?: number; infantPrice
   return value && typeof value === "object" ? value : {};
 }
 
+export const DEFAULT_CHILD_FARE_NGN = 1_200_000;
+
+function presentPricingValue(
+  obj: { childPrice?: number; infantPrice?: number } | Record<string, unknown> | null | undefined,
+  key: "childPrice" | "infantPrice",
+): unknown {
+  if (!obj) return undefined;
+  const value = (obj as Record<string, unknown>)[key];
+  return value === undefined || value === null || value === "" ? undefined : value;
+}
+
+/**
+ * Child and infant prices are FULL FARES ("a child pays exactly this"), identical across website
+ * checkout, admin/agent registration, WhatsApp/Telegram, and package upgrades.
+ */
+export function resolveChildFare(
+  overrides?: { childPrice?: number; infantPrice?: number } | Record<string, unknown> | string | null,
+  defaults?: { childPrice?: number; infantPrice?: number } | Record<string, unknown> | string | null,
+  type: "child" | "infant" = "child",
+): number {
+  const key = type === "infant" ? "infantPrice" : "childPrice";
+  const parsedOverrides = childPricing(overrides);
+  const parsedDefaults = childPricing(defaults);
+  const raw = presentPricingValue(parsedOverrides, key) ?? presentPricingValue(parsedDefaults, key);
+  if (raw === undefined) return DEFAULT_CHILD_FARE_NGN;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_CHILD_FARE_NGN;
+}
+
+/** Full base fare (before agency discounts and add-ons) for any traveller type. */
+export function resolveTravellerFare(
+  packagePrice: number,
+  overrides?: { childPrice?: number; infantPrice?: number } | Record<string, unknown> | string | null,
+  defaults?: { childPrice?: number; infantPrice?: number } | Record<string, unknown> | string | null,
+  type?: "adult" | "child" | "infant",
+): number {
+  if (type === "child" || type === "infant") {
+    return resolveChildFare(overrides, defaults, type);
+  }
+  return Number.isFinite(packagePrice) ? packagePrice : 0;
+}
+
+/**
+ * Legacy helper returning the delta from packagePrice so `packagePrice + delta === fullFare`.
+ * Prefer `resolveChildFare` / `resolveTravellerFare` in new code.
+ */
+export function childFareSupplements(
+  packagePrice: number,
+  overrides?: { childPrice?: number; infantPrice?: number } | null,
+  defaults?: { childPrice?: number; infantPrice?: number } | null,
+): { childPrice: number; infantPrice: number } {
+  const base = Number.isFinite(packagePrice) ? packagePrice : 0;
+  return {
+    childPrice: resolveChildFare(overrides, defaults, "child") - base,
+    infantPrice: resolveChildFare(overrides, defaults, "infant") - base,
+  };
+}
+
 // Use the same calendar birthdays as the package checkout, including the
 // entire eleventh year and the days before a traveller's second birthday.
 export function detectPilgrimType(dob?: string, today = new Date().toISOString().slice(0, 10)) {

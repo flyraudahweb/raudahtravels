@@ -16,6 +16,7 @@ import {
   parseSpecialRequestAddons,
   type SpecialRequestAddonConfig,
 } from "@/lib/specialRequests";
+import { childPricing, DEFAULT_CHILD_FARE_NGN, resolveChildFare } from "@/lib/package-registration";
 
 const DEFAULT_ADDON_IDS = new Set(DEFAULT_SPECIAL_REQUEST_ADDONS.map((a) => a.id));
 
@@ -207,7 +208,10 @@ export default function AdminSettings() {
     { name: "Amina Musa Bello",      role: "Operations Manager",       photoUrl: "", initials: "AB" },
   ]);
 
-  const [childInfantPricing, setChildInfantPricing] = useState({ childPrice: 0, infantPrice: 0 });
+  const [childInfantPricing, setChildInfantPricing] = useState({
+    childPrice: DEFAULT_CHILD_FARE_NGN,
+    infantPrice: DEFAULT_CHILD_FARE_NGN,
+  });
   const [specialRequestAddons, setSpecialRequestAddons] = useState<SpecialRequestAddonConfig[]>(() =>
     DEFAULT_SPECIAL_REQUEST_ADDONS.map((item) => ({ ...item }))
   );
@@ -237,7 +241,13 @@ export default function AdminSettings() {
     if (settings.smtp_from_name) setSmtp(s => ({ ...s, fromName: settings.smtp_from_name as string }));
     if (settings.smtp_from_email) setSmtp(s => ({ ...s, fromEmail: settings.smtp_from_email as string }));
     if (settings.smtp_secure !== undefined) setSmtp(s => ({ ...s, secure: !!settings.smtp_secure }));
-    if (settings.child_infant_pricing) setChildInfantPricing(settings.child_infant_pricing as any);
+    if (settings.child_infant_pricing) {
+      const parsed = childPricing(settings.child_infant_pricing);
+      setChildInfantPricing({
+        childPrice: resolveChildFare(null, parsed, "child"),
+        infantPrice: resolveChildFare(null, parsed, "infant"),
+      });
+    }
     if (data) {
       setSpecialRequestAddons(parseSpecialRequestAddons(settings.special_request_addons));
       setDraftAddonIds(new Set());
@@ -924,30 +934,32 @@ export default function AdminSettings() {
       <Section id="settings-pricing" title="Pricing Configuration" icon={Coins}>
         <div className="space-y-6">
           <div>
-            <p className="font-bold text-[#0F172A] text-sm mb-1">Child / Infant Pricing (₦)</p>
+            <p className="font-bold text-[#0F172A] text-sm mb-1">Child / Infant Fare (₦)</p>
             <p className="text-xs text-[#64748B] mb-4">
-              Extra charge applied to a booking if the pilgrim is a child (2-11) or infant (0-1).
+              The full fare a child (2-11) or infant (0-1) pays — not an extra on top of the package price. Used everywhere: website, admin, agent, WhatsApp and Telegram bookings, and package upgrades. A package can override it in Packages.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-md">
               <div>
                 <Label className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">
-                  Child Price
+                  Child Fare
                 </Label>
                 <Input
                   type="number"
+                  min={0}
                   value={childInfantPricing.childPrice}
-                  onChange={e => setChildInfantPricing(s => ({ ...s, childPrice: Number(e.target.value) || 0 }))}
+                  onChange={e => setChildInfantPricing(s => ({ ...s, childPrice: Math.max(0, Number(e.target.value) || 0) }))}
                   className="rounded-xl text-sm"
                 />
               </div>
               <div>
                 <Label className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-wider mb-1">
-                  Infant Price
+                  Infant Fare
                 </Label>
                 <Input
                   type="number"
+                  min={0}
                   value={childInfantPricing.infantPrice}
-                  onChange={e => setChildInfantPricing(s => ({ ...s, infantPrice: Number(e.target.value) || 0 }))}
+                  onChange={e => setChildInfantPricing(s => ({ ...s, infantPrice: Math.max(0, Number(e.target.value) || 0) }))}
                   className="rounded-xl text-sm"
                 />
               </div>
@@ -955,7 +967,7 @@ export default function AdminSettings() {
             <div className="pt-3">
               <Button onClick={() => save.mutate({ key: "child_infant_pricing", value: childInfantPricing })} disabled={save.isPending} className="bg-[#2D3199] hover:bg-[#1C1F66] text-white rounded-xl gap-2">
                 {saved === "child_infant_pricing" ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-                {saved === "child_infant_pricing" ? "Saved!" : "Save Child/Infant Prices"}
+                {saved === "child_infant_pricing" ? "Saved!" : "Save Child/Infant Fares"}
               </Button>
             </div>
           </div>

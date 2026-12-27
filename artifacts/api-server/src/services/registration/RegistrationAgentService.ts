@@ -29,6 +29,7 @@ import { extractPassport } from "../passport/PassportExtractionService";
 import { detectDuplicate } from "./DuplicateDetectionService";
 import { answerCompanyQuestion, isCompanyQuestion } from "./CompanyAssistantService";
 import { channelQuote, createBooking, RegistrationError } from "./RegistrationService";
+import { assistedPrice, detectPilgrimTypeFromDob } from "./pricing";
 import {
   getSpecialRequestAddons,
   parseBookingSpecialRequestSnapshots,
@@ -371,6 +372,11 @@ async function notifyAssistanceStaff(
 function formatNaira(price: string | number | null | undefined): string {
   const n = Number(price || 0);
   return Number.isFinite(n) && n > 0 ? `₦${n.toLocaleString("en-NG")}` : "Price on request";
+}
+
+function formatBookingAmount(price: string | number | null | undefined): string {
+  const n = Number(price ?? 0);
+  return Number.isFinite(n) && n >= 0 ? `₦${n.toLocaleString("en-NG")}` : "Price on request";
 }
 
 function formatAddonLabel(addon: { name: string; price: number }): string {
@@ -860,6 +866,9 @@ function schedulePostCommitPaystackLink(
   session: { id: string; channel: AiChannel; channelUserId: string },
   packageName?: string | null,
 ) {
+  const initialBalance = Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100);
+  if (!Number.isFinite(initialBalance) || initialBalance <= 0) return;
+
   const run = async (attempt = 0) => {
     try {
       // Wait for the outer registrationTransaction to commit so rootDb sees the booking row
@@ -3391,16 +3400,16 @@ async function handleAgentSelfWalletPaymentAction(
       ? [
           `✅ Booking ${refLabel} was already paid in full from your Agent Wallet.`,
           ...(result.walletBalanceAfter !== null
-            ? [`• Current Wallet Balance: ${formatNaira(result.walletBalanceAfter)}`]
+            ? [`• Current Wallet Balance: ${formatBookingAmount(result.walletBalanceAfter)}`]
             : []),
         ]
       : [
           "🎉 Agent Wallet Payment Successful!",
           `• Booking Ref: ${refLabel}`,
           `• Pilgrim: ${result.booking.fullName || "Pilgrim"}`,
-          `• Amount Debited: ${formatNaira(result.amount)}`,
+          `• Amount Debited: ${formatBookingAmount(result.amount)}`,
           ...(result.walletBalanceAfter !== null
-            ? [`• Remaining Wallet Balance: ${formatNaira(result.walletBalanceAfter)}`]
+            ? [`• Remaining Wallet Balance: ${formatBookingAmount(result.walletBalanceAfter)}`]
             : []),
           "• Status: Confirmed & Paid in Full",
           "",
@@ -3631,7 +3640,7 @@ async function renderAgentWalletReviewPrompt(
   const walletBal = walletRow ? Number(walletRow.balance || 0) : 0;
   const lowBalNote =
     walletBal < balanceNgn
-      ? `⚠️ Note: Your current wallet balance (${formatNaira(walletBal)}) is below ${formatNaira(balanceNgn)}. Please fund your wallet before staff charges.`
+      ? `⚠️ Note: Your current wallet balance (${formatBookingAmount(walletBal)}) is below ${formatBookingAmount(balanceNgn)}. Please fund your wallet before staff charges.`
       : "";
 
   const isMidDraft = hasStartedDraft(session);
@@ -3672,8 +3681,8 @@ async function renderAgentWalletReviewPrompt(
         ...(reviewAddonLine ? [reviewAddonLine] : []),
         ...(reviewSpecialNote ? [`• Special Request: ${reviewSpecialNote}`] : []),
         ...(staffRow?.fullName ? [`• Registered by Staff: ${staffRow.fullName}`] : []),
-        `• Full Amount to Debit: ${formatNaira(balanceNgn)}`,
-        `• Current Wallet Balance: ${formatNaira(walletBal)}`,
+        `• Full Amount to Debit: ${formatBookingAmount(balanceNgn)}`,
+        `• Current Wallet Balance: ${formatBookingAmount(walletBal)}`,
         ...(lowBalNote ? ["", lowBalNote] : []),
         "",
         session.channel === "telegram"
@@ -4207,7 +4216,7 @@ const STAFF_NO_DEPT_COLLAB_MSG =
 /* ── Optional Special Requests & Upgrades Helpers ─────────────────────────── */
 
 interface EligibleSpecialAddonsResult {
-  pkg: { id: string; name: string; price: string | number; type?: string | null } | null;
+  pkg: { id: string; name: string; price: string | number; type?: string | null; pricingOverrides?: unknown } | null;
   addons: SpecialRequestAddonConfig[];
   includesRoom: boolean;
 }
@@ -4218,12 +4227,12 @@ async function getEligibleSpecialAddons(
   if (!packageId || packageId === "staff_assign") {
     return { pkg: null, addons: [], includesRoom: false };
   }
-  let pkg: { id: string; name: string; price: string | number; type?: string | null } | undefined =
+  let pkg: { id: string; name: string; price: string | number; type?: string | null; pricingOverrides?: unknown } | undefined =
     (await availablePackages()).find((p) => p.id === packageId);
   if (!pkg) {
     const row = await db.query.packagesTable.findFirst({
       where: eq(packagesTable.id, packageId),
-      columns: { id: true, name: true, price: true, type: true },
+      columns: { id: true, name: true, price: true, type: true, pricingOverrides: true },
     });
     if (row) pkg = row;
   }
@@ -4961,11 +4970,13 @@ async function renderStaffBookingHubCard(
   const canFinance = staffHasDepartment(actor, "finance");
 
   const payLabel =
-    card.balanceNgn <= 0 && card.totalPrice > 0
-      ? `Paid in Full ✅ (${formatNaira(card.amountPaid)})`
-      : card.amountPaid > 0
-        ? `Partial (${formatNaira(card.amountPaid)} paid · Bal: ${formatNaira(card.balanceNgn)})`
-        : `Unpaid (Bal: ${formatNaira(card.balanceNgn)})`;
+    card.totalPrice <= 0
+      ? "No Payment Due (₦0)"
+      : card.balanceNgn <= 0
+        ? `Paid in Full ✅ (${formatBookingAmount(card.amountPaid)})`
+        : card.amountPaid > 0
+          ? `Partial (${formatBookingAmount(card.amountPaid)} paid · Bal: ${formatBookingAmount(card.balanceNgn)})`
+          : `Unpaid (Bal: ${formatBookingAmount(card.balanceNgn)})`;
 
   const actions: Array<{ id: string; label: string }> = [];
   if (!card.isArchived) {
@@ -5901,10 +5912,12 @@ async function handleStaffInstantBook(
   );
 
   const submissionId = randomUUID();
+  const pilgrimType = detectPilgrimTypeFromDob(fields.dateOfBirth);
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
+      pilgrimType,
       packageId: fields.packageId!,
       packageDateId: fields.packageDateId || undefined,
       departureCity: fields.departureCity || undefined,
@@ -6009,7 +6022,13 @@ async function handleStaffInstantBook(
 
   // Direct Pilgrim: auto-send Paystack checkout link post-commit (100% backward compatible!)
   if (!selectedAgentId) {
-    schedulePostCommitPaystackLink(booking, approvedSession, pkg?.name ?? null);
+    const staffBalanceNgn = Math.max(
+      0,
+      Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
+    );
+    if (staffBalanceNgn > 0) {
+      schedulePostCommitPaystackLink(booking, approvedSession, pkg?.name ?? null);
+    }
 
     if (bulkData.bulkId && bulkData.bulkIndex < bulkData.bulkSize) {
       const next = await getOrCreateSession(msg.channel, msg.channelUserId, true);
@@ -6030,7 +6049,7 @@ async function handleStaffInstantBook(
             `⚡ Pilgrim ${bulkData.bulkIndex} Booked!`,
             `• Pilgrim: ${booking.fullName || fields.fullName}`,
             `• Booking Ref: ${booking.reference}`,
-            ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(booking.totalPrice)})`] : []),
+            ...(pkg ? [`• Package: ${pkg.name} (${formatBookingAmount(booking.totalPrice)})`] : []),
             ...staffSpecialLines,
             dupNote,
             "",
@@ -6063,14 +6082,16 @@ async function handleStaffInstantBook(
           "⚡ Booking Created Immediately!",
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
-          ...(pkg ? [`• Package: ${pkg.name} (${formatNaira(booking.totalPrice)})`] : []),
+          ...(pkg ? [`• Package: ${pkg.name} (${formatBookingAmount(booking.totalPrice)})`] : []),
           ...staffSpecialLines,
           ...(dupNote ? [dupNote] : []),
           ...(booking.capacityHoldExpiresAt
             ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
             : []),
           "",
-          "If online payment is enabled, a Paystack checkout link will follow right here.",
+          staffBalanceNgn > 0
+            ? "If online payment is enabled, a Paystack checkout link will follow right here."
+            : "No payment is due for this booking.",
         ].join("\n"),
         buttons,
       },
@@ -6082,7 +6103,7 @@ async function handleStaffInstantBook(
     0,
     Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
   );
-  const formattedNet = formatNaira(netAmountNgn);
+  const formattedNet = formatBookingAmount(netAmountNgn);
   const agencyDisplay =
     resolvedAgentLabel ||
     agentLabel(
@@ -6142,7 +6163,7 @@ async function handleStaffInstantBook(
         `All ${batchBookings.length} Booked Pilgrims in Group:`,
         ...batchBookings.map((b, idx) => {
           const bal = Math.max(0, Number(b.totalPrice || 0) - Number(b.amountPaid || 0));
-          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatNaira(bal)})`;
+          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatBookingAmount(bal)})`;
         }),
         actor.canChargeApprovedWallet
           ? "Pay any ref anytime with /pay_link <REF> or /request_wallet <REF>."
@@ -6151,23 +6172,24 @@ async function handleStaffInstantBook(
     }
   }
 
-  const paymentButtons: Array<{ id: string; label: string }> = [
-    {
+  const paymentButtons: Array<{ id: string; label: string }> = [];
+  if (netAmountNgn > 0) {
+    paymentButtons.push({
       id: `pay_paystack:${booking.id}`,
       label:
         session.channel === "whatsapp"
           ? `Send Paystack Link (Full ${formattedNet})`
           : `💳 Send Paystack Link (Full ${formattedNet})`,
-    },
-  ];
-  if (actor.canChargeApprovedWallet) {
-    paymentButtons.push({
-      id: `req_wallet:${booking.id}`,
-      label:
-        session.channel === "whatsapp"
-          ? `Request Agent Wallet Approval (${formattedNet})`
-          : `🏦 Request Agent Wallet Approval (${formattedNet})`,
     });
+    if (actor.canChargeApprovedWallet) {
+      paymentButtons.push({
+        id: `req_wallet:${booking.id}`,
+        label:
+          session.channel === "whatsapp"
+            ? `Request Agent Wallet Approval (${formattedNet})`
+            : `🏦 Request Agent Wallet Approval (${formattedNet})`,
+      });
+    }
   }
   paymentButtons.push({
     id: "/new",
@@ -6194,7 +6216,7 @@ async function handleStaffInstantBook(
         ...(dupNote ? [dupNote] : []),
         ...batchSummaryLines,
         "",
-        "How would you like to collect payment?",
+        netAmountNgn > 0 ? "How would you like to collect payment?" : "No payment is due for this booking.",
       ].join("\n"),
       buttons: paymentButtons,
     },
@@ -6352,10 +6374,12 @@ async function handleAgentInstantBook(
   ];
 
   const submissionId = randomUUID();
+  const pilgrimType = detectPilgrimTypeFromDob(fields.dateOfBirth);
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
+      pilgrimType,
       packageId: fields.packageId!,
       packageDateId: fields.packageDateId || undefined,
       departureCity: fields.departureCity || undefined,
@@ -6448,7 +6472,7 @@ async function handleAgentInstantBook(
     0,
     Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
   );
-  const formattedNet = formatNaira(netAmountNgn);
+  const formattedNet = formatBookingAmount(netAmountNgn);
   const agencyDisplay = agentLabel(agentDisplayName(agentRow), agentRow.agentCode);
   const walletBalance = await runOutsideTransaction(() => getAgentWalletBalance(agentRow.id)).catch(
     () => null,
@@ -6505,29 +6529,33 @@ async function handleAgentInstantBook(
         `All ${batchBookings.length} Booked Pilgrims in Group:`,
         ...batchBookings.map((b, idx) => {
           const bal = Math.max(0, Number(b.totalPrice || 0) - Number(b.amountPaid || 0));
-          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatNaira(bal)})`;
+          return `${idx + 1}. ${b.fullName || "Pilgrim"} — ${b.reference} (${formatBookingAmount(bal)})`;
         }),
         "Pay any ref anytime with /pay_link <REF> or /pay_my_wallet <REF>.",
       ];
     }
   }
 
-  const walletSuffix = walletBalance !== null ? ` (Bal: ${formatNaira(walletBalance)})` : "";
+  const walletSuffix = walletBalance !== null ? ` (Bal: ${formatBookingAmount(walletBalance)})` : "";
   const paymentButtons: Array<{ id: string; label: string }> = [
-    {
-      id: `agent_pay_paystack:${booking.id}`,
-      label:
-        session.channel === "whatsapp"
-          ? `Pay via Paystack Link (${formattedNet})`
-          : `💳 Pay via Paystack Link (${formattedNet})`,
-    },
-    {
-      id: `agent_pay_wallet:${booking.id}`,
-      label:
-        session.channel === "whatsapp"
-          ? `Pay from My Agent Wallet${walletSuffix}`
-          : `🏦 Pay from My Agent Wallet${walletSuffix}`,
-    },
+    ...(netAmountNgn > 0
+      ? [
+          {
+            id: `agent_pay_paystack:${booking.id}`,
+            label:
+              session.channel === "whatsapp"
+                ? `Pay via Paystack Link (${formattedNet})`
+                : `💳 Pay via Paystack Link (${formattedNet})`,
+          },
+          {
+            id: `agent_pay_wallet:${booking.id}`,
+            label:
+              session.channel === "whatsapp"
+                ? `Pay from My Agent Wallet${walletSuffix}`
+                : `🏦 Pay from My Agent Wallet${walletSuffix}`,
+          },
+        ]
+      : []),
     {
       id: "/new",
       label: session.channel === "whatsapp" ? "Register Another" : "➕ Register Another",
@@ -6552,13 +6580,13 @@ async function handleAgentInstantBook(
         ...agentSpecialLines,
         `• Agency: ${agencyDisplay}`,
         `• Agency Net Amount: ${formattedNet}`,
-        ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatNaira(walletBalance)}`] : []),
+        ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatBookingAmount(walletBalance)}`] : []),
         ...(booking.capacityHoldExpiresAt
           ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
           : []),
         ...batchSummaryLines,
         "",
-        "How would you like to pay right now?",
+        netAmountNgn > 0 ? "How would you like to pay right now?" : "No payment is due for this booking.",
       ].join("\n"),
       buttons: paymentButtons,
     },
@@ -6775,10 +6803,12 @@ async function handleNormalUserSmartAutoApprove(
 
   // All guardrails passed! Create pending booking and immediately auto-send full-amount Paystack link
   const submissionId = randomUUID();
+  const pilgrimType = detectPilgrimTypeFromDob(fields.dateOfBirth);
   let booking: any;
   try {
     const created = await createBooking({
       ...fields,
+      pilgrimType,
       packageId: fields.packageId,
       packageDateId: fields.packageDateId || undefined,
       departureCity: fields.departureCity || undefined,
@@ -6856,7 +6886,13 @@ async function handleNormalUserSmartAutoApprove(
     },
   });
 
-  schedulePostCommitPaystackLink(booking, approvedSession, pkgRow.name);
+  const userBalanceNgn = Math.max(
+    0,
+    Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100) / 100,
+  );
+  if (userBalanceNgn > 0) {
+    schedulePostCommitPaystackLink(booking, approvedSession, pkgRow.name);
+  }
 
   const userPkgSummary = await resolveBookingPackageSummary(booking, db).catch(() => null);
   const userPkgInfoLines = buildChatPackageInfoLines(userPkgSummary, { includeInclusions: true });
@@ -6881,10 +6917,12 @@ async function handleNormalUserSmartAutoApprove(
           `✅ Pilgrim ${bulkData.bulkIndex} Confirmed & Booked!`,
           `• Pilgrim: ${booking.fullName || fields.fullName}`,
           `• Booking Ref: ${booking.reference}`,
-          `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+          `• Package: ${pkgRow.name} (${formatBookingAmount(booking.totalPrice)})`,
           ...userPkgInfoLines,
           ...userSpecialLines,
-          "• Your full-amount Paystack payment link is on its way right here. Complete payment within 24 hours to secure this slot.",
+          ...(userBalanceNgn > 0
+            ? ["• Your full-amount Paystack payment link is on its way right here. Complete payment within 24 hours to secure this slot."]
+            : ["• No payment is due for this booking."]),
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
         ].join("\n"),
@@ -6902,12 +6940,16 @@ async function handleNormalUserSmartAutoApprove(
         "✅ Registration Confirmed & Booking Created!",
         `• Pilgrim: ${booking.fullName || fields.fullName}`,
         `• Booking Ref: ${booking.reference}`,
-        `• Package: ${pkgRow.name} (${formatNaira(booking.totalPrice)})`,
+        `• Package: ${pkgRow.name} (${formatBookingAmount(booking.totalPrice)})`,
         ...userPkgInfoLines,
         ...userSpecialLines,
         "",
-        "⏳ Please complete payment within 24 hours to secure your slot (unpaid slots are released automatically after 24 hours).",
-        "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
+        ...(userBalanceNgn > 0
+          ? [
+              "⏳ Please complete payment within 24 hours to secure your slot (unpaid slots are released automatically after 24 hours).",
+              "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
+            ]
+          : ["No payment is due for this booking."]),
       ].join("\n"),
       buttons,
     },
@@ -7091,8 +7133,8 @@ async function buildReplyWithChoices(
             if (quote && quote.netPrice < quote.basePrice) {
               return {
                 pkg: p,
-                displayPrice: `${formatNaira(quote.netPrice)} (Agency rate; std ${formatNaira(quote.basePrice)})`,
-                shortPrice: formatNaira(quote.netPrice),
+                displayPrice: `${formatBookingAmount(quote.netPrice)} (Agency rate; std ${formatBookingAmount(quote.basePrice)})`,
+                shortPrice: formatBookingAmount(quote.netPrice),
               };
             }
           }
@@ -7188,17 +7230,29 @@ async function buildReplyWithChoices(
       if (data.packageId && data.packageId !== "staff_assign") {
         const pkg = specialInfo.pkg ?? (await availablePackages()).find((p) => p.id === data.packageId);
         if (pkg) {
-          const basePrice = Number(pkg.price || 0);
+          const pilgrimType = detectPilgrimTypeFromDob(typeof data.dateOfBirth === "string" ? data.dateOfBirth : undefined);
+          const fareTag = pilgrimType === "infant" ? "Infant fare" : pilgrimType === "child" ? "Child fare" : null;
+          const basePrice =
+            pilgrimType === "child" || pilgrimType === "infant"
+              ? await assistedPrice(db, String(pkg.price ?? 0), pkg.pricingOverrides, pilgrimType)
+              : Number(pkg.price || 0);
           if (effectiveAgentId && Number.isFinite(basePrice) && basePrice > 0) {
             const quote = await quoteAgentPackagePrice(effectiveAgentId, pkg.id, basePrice).catch(() => null);
             quotedBaseOrNet = quote ? quote.netPrice : basePrice;
-            packageDisplay =
-              quote && quote.netPrice < quote.basePrice
-                ? `${pkg.name} — ${formatNaira(quote.netPrice)} (Agency rate; std ${formatNaira(quote.basePrice)})`
+            if (quote && quote.netPrice < quote.basePrice) {
+              packageDisplay = fareTag
+                ? `${pkg.name} — ${formatBookingAmount(quote.netPrice)} (${fareTag}, Agency rate; std ${formatBookingAmount(quote.basePrice)})`
+                : `${pkg.name} — ${formatBookingAmount(quote.netPrice)} (Agency rate; std ${formatBookingAmount(quote.basePrice)})`;
+            } else {
+              packageDisplay = fareTag
+                ? `${pkg.name} — ${formatBookingAmount(basePrice)} (${fareTag})`
                 : `${pkg.name} — ${formatNaira(pkg.price)}`;
+            }
           } else {
-            quotedBaseOrNet = Number.isFinite(basePrice) && basePrice > 0 ? basePrice : null;
-            packageDisplay = `${pkg.name} — ${formatNaira(pkg.price)}`;
+            quotedBaseOrNet = Number.isFinite(basePrice) && basePrice >= 0 ? (basePrice > 0 || fareTag ? basePrice : null) : null;
+            packageDisplay = fareTag
+              ? `${pkg.name} — ${formatBookingAmount(basePrice)} (${fareTag})`
+              : `${pkg.name} — ${formatNaira(pkg.price)}`;
           }
         } else {
           packageDisplay = String(data.packageId);
@@ -7252,7 +7306,7 @@ async function buildReplyWithChoices(
           : []),
         ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
         ...(resolvedSpecial.perPilgrimTotalNgn > 0 && quotedBaseOrNet !== null
-          ? [`• Total Amount Due: ${formatNaira(quotedBaseOrNet + resolvedSpecial.perPilgrimTotalNgn)}`]
+          ? [`• Total Amount Due: ${formatBookingAmount(quotedBaseOrNet + resolvedSpecial.perPilgrimTotalNgn)}`]
           : []),
         ...(data.passportNumber
           ? [`• Passport No.: ${maskedPassport(data.passportNumber)}`]

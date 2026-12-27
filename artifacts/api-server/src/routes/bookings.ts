@@ -1,5 +1,6 @@
 import { notifyJourney } from "../services/registration/journeyProgress";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { childFareNgn } from "../services/registration/pricing";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -375,11 +376,10 @@ router.post("/bookings", async (req, res) => {
         if (age < 0 || age >= 12)
           throw new PackageBookingError("A child or infant date of birth is invalid", 400);
         const type = age < 2 ? "infant" as const : "child" as const;
-        const field = type === "infant" ? "infantPrice" : "childPrice";
         return {
           person: { ...child, dateOfBirth, fullName: child.firstName + " " + child.lastName },
           type,
-          price: moneyKobo(overrides[field] ?? childInfantSetting[field], 120000000),
+          price: Math.round(childFareNgn(overrides, childInfantSetting, type) * 100),
         };
       });
       const childrenTotal = childRecords.reduce((total, child) => total + child.price, 0);

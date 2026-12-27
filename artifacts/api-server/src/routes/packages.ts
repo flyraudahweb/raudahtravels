@@ -4,6 +4,7 @@ import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc, asc, gte, inArray, isNull, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
+import { validatePackagePricingOverrides } from "../services/registration/pricing";
 
 const router = Router();
 
@@ -470,6 +471,8 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
   if (!maxCapacityVal.ok) return res.status(400).json({ error: maxCapacityVal.error });
   const durationDaysVal = validateNonNegativeNumber(durationDays, "durationDays", { integer: true });
   if (!durationDaysVal.ok) return res.status(400).json({ error: durationDaysVal.error });
+  const overridesVal = validatePackagePricingOverrides(pricingOverrides);
+  if (!overridesVal.ok) return res.status(400).json({ error: overridesVal.error });
 
   const cap = capacityVal.value ?? maxCapacityVal.value ?? 0;
   const [pkg] = await db.insert(packagesTable).values({
@@ -488,7 +491,7 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
     countdownEnabled: countdownEnabled ?? false,
     countdownExpiry: countdownExpiry ?? null,
     countdownAction: countdownAction ?? "disable",
-    pricingOverrides: pricingOverrides ? (typeof pricingOverrides === "string" ? (() => { try { return JSON.parse(pricingOverrides); } catch { return {}; } })() : pricingOverrides) : {},
+    pricingOverrides: overridesVal.value,
   }).returning();
   return res.status(201).json(toPackageResponse(pkg));
 });
@@ -570,7 +573,11 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
   if (countdownEnabled !== undefined) updates.countdownEnabled = countdownEnabled;
   if (countdownExpiry !== undefined) updates.countdownExpiry = countdownExpiry || null;
   if (countdownAction !== undefined) updates.countdownAction = countdownAction;
-  if (pricingOverrides !== undefined) updates.pricingOverrides = typeof pricingOverrides === "string" ? (() => { try { return JSON.parse(pricingOverrides); } catch { return {}; } })() : pricingOverrides;
+  if (pricingOverrides !== undefined) {
+    const overridesVal = validatePackagePricingOverrides(pricingOverrides);
+    if (!overridesVal.ok) return res.status(400).json({ error: overridesVal.error });
+    updates.pricingOverrides = overridesVal.value;
+  }
 
   const [pkg] = await db.update(packagesTable)
     .set(updates)

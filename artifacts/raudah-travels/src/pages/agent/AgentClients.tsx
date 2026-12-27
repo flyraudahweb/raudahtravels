@@ -26,7 +26,7 @@ import PassportScanner from "@/components/PassportScanner";
 import BatchPassportUpload, { type BatchPilgrim } from "@/components/BatchPassportUpload";
 import ChannelRegistrationCard from "@/components/ChannelRegistrationCard";
 import { SpecialRequestSelector } from "@/components/booking/SpecialRequestSelector";
-import { batchDetailsIssue, useBookingSchedule, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing } from "@/lib/package-registration";
+import { batchDetailsIssue, useBookingSchedule, onlineRegistration, registrationDepartureCity, detectPilgrimType, childPricing, resolveTravellerFare } from "@/lib/package-registration";
 import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTotal } from "@/lib/specialRequests";
 import { useFormFieldConfig, validateRequiredFields } from "@/hooks/useFormFieldConfig";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -313,12 +313,12 @@ export default function AgentClients() {
   // If a per-package discount exists, only the package discount applies.
   // Commission only reduces the price when there is NO package discount.
   const hasPackageDiscount = !!selectedDiscount;
-  const childInfantPricing = {
-    childPrice: Number(selectedPkg?.pricingOverrides?.childPrice ?? defaultChildPricing.childPrice ?? 0),
-    infantPrice: Number(selectedPkg?.pricingOverrides?.infantPrice ?? defaultChildPricing.infantPrice ?? 0),
-  };
-  function agentPrice(extra: number, addons: number) {
-    let p = Number(selectedPkg?.price ?? 0) + extra;
+  // Child and infant prices are full fares (identical across website, admin, agent, chat, and upgrades).
+  const travellerBaseFare = (type: "adult" | "child" | "infant") =>
+    selectedPkg ? resolveTravellerFare(Number(selectedPkg.price || 0), selectedPkg.pricingOverrides, defaultChildPricing, type) : 0;
+
+  function agentPrice(type: "adult" | "child" | "infant", addons: number) {
+    let p = travellerBaseFare(type);
     // Apply per-package discount first
     if (selectedDiscount) {
       if (selectedDiscount.discountType === "percentage") {
@@ -336,18 +336,17 @@ export default function AgentClients() {
     }
     return Math.round((p + addons) * 100) / 100;
   }
-  const effectivePrice = agentPrice(0, 0);
+  const effectivePrice = agentPrice("adult", 0);
 
-  const singleCiExtra = selectedPkg ? (pilgrimType === "infant" ? (childInfantPricing.infantPrice || 0) : pilgrimType === "child" ? (childInfantPricing.childPrice || 0) : 0) : 0;
+  const singleBaseFare = travellerBaseFare(pilgrimType);
   const singleSpecialRequestsTotal = calculateSpecialRequestsTotal(specialRequestAddons, selectedSingleAddons);
   const singleSelectedAddonObjects = specialRequestAddons.filter(a => a.enabled && selectedSingleAddons.includes(a.id));
-  const singleTotalPrice = agentPrice(singleCiExtra, singleSpecialRequestsTotal);
+  const singleTotalPrice = agentPrice(pilgrimType, singleSpecialRequestsTotal);
 
   const summaryAmount = !batchMode ? singleTotalPrice : !batchPilgrims.length ? effectivePrice :
     batchPilgrims.reduce((sum, person) => {
       const kind = detectPilgrimType(person.dateOfBirth);
-      const extra = kind === "infant" ? childInfantPricing.infantPrice : kind === "child" ? childInfantPricing.childPrice : 0;
-      return sum + agentPrice(extra, calculateSpecialRequestsTotal(specialRequestAddons, person.specialRequestAddonIds || []));
+      return sum + agentPrice(kind, calculateSpecialRequestsTotal(specialRequestAddons, person.specialRequestAddonIds || []));
     }, 0);
   const summaryText = !discountReady ? discountError ? "Pricing unavailable" : "Checking price…" :
     "₦" + summaryAmount.toLocaleString("en-NG", {maximumFractionDigits: 2});
@@ -433,7 +432,8 @@ export default function AgentClients() {
         setRegStep(6);
       };
 
-      if (request.paymentMethod === "paystack" && data.status === "pending") {
+      const savedTotal = Number(data.totalPrice ?? singleTotalPrice);
+      if (request.paymentMethod === "paystack" && data.status === "pending" && savedTotal > 0) {
         setSavedOnlineBooking(data.id);
         finishLocal();
         await resumeOnlinePayment(data.id);
@@ -1035,7 +1035,6 @@ export default function AgentClients() {
                         setBatchPilgrims(prev => prev.map((p, i) => i === batchActiveIndex ? { ...p, ...updates } : p));
 
                       const detType = detectPilgrimType(ap.dateOfBirth);
-                      const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
 
                       return (
                         <div className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-[#FAFBFF]">
@@ -1172,8 +1171,10 @@ export default function AgentClients() {
                             {detType !== "adult" && (
                               <div className="col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
                                 <p className="text-xs font-black text-amber-700 uppercase">{detType === "infant" ? "👶 Infant" : "🧒 Child"} — Separate Booking</p>
-                                {ciExtra > 0 ? <p className="text-xs text-amber-600 font-semibold">Extra charge: +₦{ciExtra.toLocaleString()}</p>
-                                  : <p className="text-xs text-amber-600">No extra {detType} charge configured.</p>}
+                                <p className="text-xs text-amber-700 font-semibold">
+                                  {detType === "infant" ? "Infant" : "Child"} fare: ₦{agentPrice(detType, 0).toLocaleString()}
+                                  {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount)) ? ` (std ₦${travellerBaseFare(detType).toLocaleString()})` : ""}
+                                </p>
                                 <div><label className="text-[10px] font-bold text-[#64748B] uppercase">Link to Parent (optional)</label>
                                   <select className="w-full mt-1 px-3 py-2 rounded-xl border border-[#DCE3F0] text-xs" value={ap.partner} onChange={e => updateAP({ partner: e.target.value })}>
                                     <option value="">None / Add later</option>
@@ -1230,11 +1231,10 @@ export default function AgentClients() {
                     {batchPilgrims.map((p, i) => {
                       const method = batchPayments[i] ?? "paystack";
                       const detType = detectPilgrimType(p.dateOfBirth);
-                      const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                       const batchAddonIds = p.specialRequestAddonIds || [];
                       const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
                       const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
-                      const totalPrice = agentPrice(ciExtra, specialReqTotal);
+                      const totalPrice = agentPrice(detType, specialReqTotal);
                       return (
                         <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
                           <div className="flex items-center gap-3">
@@ -1250,7 +1250,7 @@ export default function AgentClients() {
                             </div>
                             <div className="text-right">
                               <p className="font-black text-[#2D3199]">₦{totalPrice.toLocaleString()}</p>
-                              {ciExtra > 0 && <p className="text-[10px] text-amber-600">+₦{ciExtra.toLocaleString()} {detType}</p>}
+                              {detType !== "adult" && <p className="text-[10px] text-amber-600">{detType === "infant" ? "Infant" : "Child"} fare: ₦{agentPrice(detType, 0).toLocaleString()}</p>}
                               {specialReqTotal > 0 && <p className="text-[10px] font-semibold text-[#F46421]">+₦{specialReqTotal.toLocaleString()} add-ons</p>}
                             </div>
                           </div>
@@ -1299,9 +1299,8 @@ export default function AgentClients() {
                       const totalWalletRequired = batchPilgrims.reduce((acc, p, i) => {
                         if (batchPayments[i] !== "wallet") return acc;
                         const detType = detectPilgrimType(p.dateOfBirth);
-                        const ciExtra = detType === "infant" ? (childInfantPricing.infantPrice || 0) : detType === "child" ? (childInfantPricing.childPrice || 0) : 0;
                         const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []);
-                        return acc + agentPrice(ciExtra, specialReqTotal);
+                        return acc + agentPrice(detType, specialReqTotal);
                       }, 0);
 
                       if (totalWalletRequired > 0 && !batchRegistration.current) {
@@ -1357,7 +1356,7 @@ export default function AgentClients() {
                             departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId, p.departureCity),
                             specialRequestAddonIds: p.specialRequestAddonIds || [],
                             ...(batchPayments[i] === "wallet" ? { paymentMethod: "wallet", expectedWalletAmount: agentPrice(
-                              detType === "infant" ? childInfantPricing.infantPrice : detType === "child" ? childInfantPricing.childPrice : 0,
+                              detType,
                               calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []),
                             ) } : onlineRegistration),
                             checkoutId: checkoutIds.get(p.id),
@@ -1557,7 +1556,7 @@ export default function AgentClients() {
                     </div>
                     {pilgrimType !== "adult" && (
                       <p className="text-[10px] text-amber-600 font-semibold">
-                        ⚠ {pilgrimType === "infant" ? "Infants" : "Children"} will be registered as a separate booking.
+                        ⚠ {pilgrimType === "infant" ? "Infants" : "Children"} will be registered as a separate booking ({pilgrimType === "infant" ? "Infant" : "Child"} fare: ₦{agentPrice(pilgrimType, 0).toLocaleString()}).
                       </p>
                     )}
                   </div>
@@ -1713,11 +1712,11 @@ export default function AgentClients() {
                           </p>
                         </div>
                         <div className="text-right">
-                          {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount)) && (
-                            <p className="text-xs text-[#94A3B8] line-through mb-0.5">₦{selectedPkg.price.toLocaleString()}</p>
+                          {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount)) && singleBaseFare > agentPrice(pilgrimType, 0) && (
+                            <p className="text-xs text-[#94A3B8] line-through mb-0.5">₦{singleBaseFare.toLocaleString()}</p>
                           )}
                           <p className="font-black text-[#2D3199] text-xl">₦{singleTotalPrice.toLocaleString()}</p>
-                          {singleCiExtra > 0 && <p className="text-[10px] text-amber-600">+₦{singleCiExtra.toLocaleString()} {pilgrimType}</p>}
+                          {pilgrimType !== "adult" && <p className="text-[10px] text-amber-600">{pilgrimType === "infant" ? "Infant" : "Child"} fare: ₦{agentPrice(pilgrimType, 0).toLocaleString()}</p>}
                           {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                         </div>
                       </div>

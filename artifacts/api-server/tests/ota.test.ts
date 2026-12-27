@@ -2668,22 +2668,42 @@ describe("package checkout consistency", () => {
     expect(Number(saved.commissionRate)).toBe(5);
   });
 
-  it("uses stored object supplements before agent discounts and honors a zero package override", async () => {
-    const packageId = await packageWithCapacity(4);
+  it("charges the full child fare identically across website, admin, and agent flows before agent discounts and honors a zero package override", async () => {
+    const packageId = await packageWithCapacity(8);
     const agentId = randomUUID();
     await module.db.update(module.packagesTable).set({ pricingOverrides: {} }).where(eq(module.packagesTable.id, packageId));
-    await module.db.insert(module.siteSettingsTable).values({ key: "child_infant_pricing", value: { childPrice: 50000 } });
+    await module.db.insert(module.siteSettingsTable).values({ key: "child_infant_pricing", value: { childPrice: 50000, infantPrice: 25000 } });
     await module.db.insert(module.agentsTable).values({ id: agentId, userId: "user", businessName: "Test agency", status: "active", commissionRate: "10", commissionType: "percentage" });
     await module.db.insert(module.agentWalletsTable).values({ id: randomUUID(), agentId, balance: "500000" });
+    const childDob = new Date(Date.now() - 5 * 365 * 86400000).toISOString().slice(0, 10);
     const body = { packageId, firstName: "Child", lastName: "Guest", pilgrimType: "child" };
+    // Website self-service: adult (200000) + child full fare (50000) = 250000
+    const web = await legacyRequest("/bookings", "user", {
+      packageId, fullName: "Parent Guest", firstName: "Parent", lastName: "Guest",
+      children: [{ firstName: "Child", lastName: "Guest", dateOfBirth: childDob }],
+    });
+    expect(web.status).toBe(201);
+    expect(Number((await web.json()).totalPrice)).toBe(250000);
+    // Admin / staff assisted registration: child pays full fare (50000), not pkg.price + 50000
     const staff = await legacyRequest("/admin/book-pilgrim", "admin", { ...body, paymentMethod: "paystack" });
-    expect(Number((await staff.json()).booking.totalPrice)).toBe(250000);
-    const paid = await legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "wallet", checkoutId: randomUUID(), expectedWalletAmount: 225000 });
+    expect(Number((await staff.json()).booking.totalPrice)).toBe(50000);
+    // Agent wallet registration: 10% commission applied to full child fare (50000 -> 45000)
+    const paid = await legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "wallet", checkoutId: randomUUID(), expectedWalletAmount: 45000 });
     expect(paid.status).toBe(201);
-    expect((await paid.json()).newWalletBalance).toBe(275000);
+    expect((await paid.json()).newWalletBalance).toBe(455000);
+    // Package override childPrice: 0 is honored as a zero full fare everywhere
     await module.db.update(module.packagesTable).set({ pricingOverrides: { childPrice: 0 } }).where(eq(module.packagesTable.id, packageId));
     const online = await legacyRequest("/agent/register-client", "user", { ...body, paymentMethod: "paystack", checkoutId: randomUUID() });
-    expect(Number((await online.json()).totalPrice)).toBe(180000);
+    expect(Number((await online.json()).totalPrice)).toBe(0);
+    const webZero = await legacyRequest("/bookings", "user", {
+      packageId, fullName: "Parent Zero", firstName: "Parent", lastName: "Zero",
+      children: [{ firstName: "Child", lastName: "Zero", dateOfBirth: childDob }],
+    });
+    expect(webZero.status).toBe(201);
+    expect(Number((await webZero.json()).totalPrice)).toBe(200000);
+    // Admin settings endpoint rejects negative/malformed child fare settings
+    expect((await legacyRequest("/admin/settings/child_infant_pricing", "admin", { value: { childPrice: -10 } }, "PUT")).status).toBe(400);
+    expect((await legacyRequest("/admin/settings/child_infant_pricing", "admin", { value: { childPrice: 950000, infantPrice: 0 } }, "PUT")).status).toBe(200);
   });
 
   it("binds an expiring wallet approval to one staff member, agent, booking and amount", async () => {

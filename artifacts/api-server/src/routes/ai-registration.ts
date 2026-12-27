@@ -17,6 +17,7 @@ import {
 import { eq, and, desc, ilike, sql, or, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
+import { detectPilgrimTypeFromDob } from "../services/registration/pricing";
 import { parseBookingSpecialRequestSnapshots } from "../services/specialRequests";
 import { hasStaffGrant } from "../lib/bookingAccess";
 import { detectDuplicate, lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
@@ -2110,6 +2111,7 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       }
       const { booking } = await createBooking({
         ...fields,
+        pilgrimType: detectPilgrimTypeFromDob(fields.dateOfBirth),
         packageId: fields.packageId,
         packageDateId: resolvedPackageDateId,
         departureCity: resolvedDepartureCity,

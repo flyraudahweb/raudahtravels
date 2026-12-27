@@ -8,6 +8,7 @@ import { db } from "@workspace/db";
 import { sendEmail, sendAgentApprovalEmail, sendStaffWelcomeEmail } from "../utils/email.js";
 import { createNotification } from "../utils/notify.js";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
+import { childFareNgn, validateChildInfantPricingSetting } from "../services/registration/pricing";
 import { lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { CONFIG_KEY, getRegistrationConfig, registrationConfigSchema, secretFields, encryptSetting, redactConfig } from "../services/registration/config";
@@ -911,13 +912,8 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
         const settings = await tx.query.siteSettingsTable.findFirst({
           where: eq(siteSettingsTable.key, "child_infant_pricing"),
         });
-        const catalogChildPrice = (type: string) => {
-          const field = type === "infant" ? "infantPrice" : "childPrice";
-          const overrides = (nextPackage.pricingOverrides ?? {}) as Record<string, unknown>;
-          const defaults = (settings?.value ?? {}) as Record<string, unknown>;
-          const amount = Number(overrides[field] ?? defaults[field] ?? 1200000);
-          return Math.round((Number.isFinite(amount) && amount >= 0 ? amount : 1200000) * 100);
-        };
+        const catalogChildPrice = (type: "child" | "infant") =>
+          Math.round(childFareNgn(nextPackage.pricingOverrides, settings?.value, type) * 100);
         let unitPrice = Math.round((Number(nextPackage.price) + Number(booking.roomSurcharge ?? 0)) * 100);
         if (booking.pilgrimType === "child" || booking.pilgrimType === "infant")
           unitPrice = catalogChildPrice(booking.pilgrimType);
@@ -2246,6 +2242,13 @@ router.put("/admin/settings/:key", requireAccountAdmin, async (req, res) => {
       return res.status(400).json({ error: validated.error });
     }
     storedValue = validated.addons;
+  }
+  if (key === "child_infant_pricing") {
+    const validated = validateChildInfantPricingSetting(value);
+    if (!validated.ok) {
+      return res.status(400).json({ error: validated.error });
+    }
+    storedValue = validated.value;
   }
   // Upsert atomically: two administrators saving a new setting must not race
   // through a read-then-insert and fail with a unique-key violation.

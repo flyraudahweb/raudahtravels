@@ -291,6 +291,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     const isChannelUnpaidHold =
       (input.source === "whatsapp_ai" || input.source === "telegram_ai") &&
       !nullify(input.parentBookingId) &&
+      price > 0 &&
       !(markVerified && amountPaidInput >= price) &&
       amountPaidInput <= 0;
 
