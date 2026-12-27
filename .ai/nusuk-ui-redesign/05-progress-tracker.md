@@ -9,8 +9,8 @@
 ## 1. Current Initiative Status
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
-- **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
-- **Current Stage:** Phase 5 Overview notification follow-up, Phase 6 and integrated audit checks complete locally on `integration/admin-refresh-audit`. Physical-device validation pending before release.
+- **Live Production Baseline:** `main` @ `45db70a` (Railway ready, public UI and registration CI passed)
+- **Current Stage:** Phases 0–6 deployed, including the Overview notification follow-up. Physical phone keyboard checks still outstanding.
 - **Active Lock / Claimed By:** None
 - **Last Updated:** `2026-12-27`
 
@@ -28,8 +28,8 @@ Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` 
 | **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DEPLOYED` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
-| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, illustrated header and color-coded metrics + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls, role-scoped counters and seven detail panels | `DONE_LOCAL` | `a0eb2f6`, `8f674b1`, `c89ee9b`, `3c2a362`, `56556ba`, `6a6b924`, `0a8efca` | Typechecks, build, UI 22/22 (178 tests), integrated API 40/40 (514 tests) | Latest admin Chrome 54/54 and Edge 21/21. Earlier cross-portal Chrome 159/159 | Overview and toolbar share authorized counts. Physical-device check remains before release. |
-| **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `DONE_LOCAL` | `cf59003` | Typecheck, build, 22/22 UI suites (178 tests) | 138/138 Chrome checks | Simulated keyboard, local messages only |
+| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, illustrated header and color-coded metrics + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls, role-scoped counters and seven detail panels | `DEPLOYED` | `a0eb2f6`, `8f674b1`, `c89ee9b`, `3c2a362`, `56556ba`, `6a6b924`, `0a8efca`, `45db70a` | Typechecks, build, UI 22/22 (178 tests), integrated API 40/40 (514 tests) | Latest admin Chrome 54/54 and Edge 21/21. Earlier cross-portal Chrome 159/159 | Overview and toolbar share authorized counts. Physical phone QA pending. |
+| **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `DEPLOYED` | `cf59003`, `45db70a` | Typecheck, build, 22/22 UI suites (178 tests) | 138/138 Chrome checks | Simulated keyboard, local messages only |
 
 ---
 
@@ -82,6 +82,19 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-27 — Package booking slips · b62c3b2
+
+- Shared A4 renderer for verified package payments. WhatsApp uses the existing expiring Paystack media link. Online checkout provides PDF downloads, personal payment history and an email attachment where a receipt email is sent. A signed QR checks the current payment with no name or passport on the check page. Only the last three passport characters appear on the PDF.
+- Typecheck and API/frontend builds passed. Pilgrim Chrome fixtures passed 24/24 at 1440, 390 and 375 px, including both payment confirmation paths. Checked one-page and two-page examples for clipping, links, page numbers and QR readability. Sample uses fictional data and a test key.
+- The shared workspace also had separate child-fare edits. Initial combined run had one pricing mismatch, a commission timeout and a wrapped NGN price. Kept currency and amount together and reran all three checks successfully on the isolated receipt changes. No pricing edits included.
+- Isolated b62c3b2 files on 45db70a passed all 514 tests in 40 files including the 22 protected UI suites, with local hook/test timeouts of 300s/120s. Separate ongoing pricing edits were excluded. No live charges, outbound messages, migration, push or deployment.
+
+### 2026-12-27 — Production release 45db70a
+
+- Codex fast-forwarded GitHub main from `8eca510` to [45db70a](https://github.com/flyraudahweb/raudahtravels/commit/45db70a7fdf09d496c2617dbed38dc43c58a2624). Includes Phase 5 and 6, the reconciled audit work and Overview notifications. No new migration. [Railway deployment](https://railway.com/project/d82a28c8-26bc-4042-9032-64eba41fd565/service/ab8ab5b1-43f4-4597-9d3e-91a9ec65dbf1?id=4bf763c5-fab6-401f-9f8e-fe233ac046d5&environmentId=d09b2175-d056-446c-b745-613810f44dd2) succeeded. Previous Railway deployment for rollback is `9b8f704a-11fc-4432-beda-bb15e4ff5f4e`.
+- Local API build passed. The first full run had a beforeEach timeout during a long runner interruption. The unchanged rerun passed all 40 files and 514 tests. [Registration CI](https://github.com/flyraudahweb/raudahtravels/actions/runs/52135717187) passed codegen, typecheck, 514/514 tests and both builds. [Public UI CI](https://github.com/flyraudahweb/raudahtravels/actions/runs/52135717221) passed 165/165 checks. Protected suite and targeted admin checks recorded below.
+- Production smoke test returned HTTP 200 on `/`, `/admin` and `/api/readyz`. The site served `index-TRp77R5Y.js` in place of `index-DBNLzrEe.js`. The skyline matched source and both admin bundles served the new queue labels, pending filters, preview and retry controls. No authenticated live changes, real payments or messages. Browser QA used simulated identities and phone sizes. Physical iPhone and Android keyboard behaviour remains unverified.
 
 ### 2026-12-27 — Phase 5 Overview notifications, pre-deployment check
 
