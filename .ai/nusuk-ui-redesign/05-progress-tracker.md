@@ -10,7 +10,7 @@
 
 - **Initiative:** FlyRaudah Nusuk-Inspired Cross-Portal UI Redesign (Desktop Big-Screen + Native-Feel Mobile)
 - **Live Production Baseline:** `main` @ `c592caf` (live on `https://flyraudah.com.ng`, Railway `/api/readyz` 200, Registration CI green)
-- **Current Stage:** Phase 5 refinements, Phase 6 and integrated audit checks complete locally on `integration/admin-refresh-audit`. Physical-device validation pending before release.
+- **Current Stage:** Phase 5 Overview notification follow-up, Phase 6 and integrated audit checks complete locally on `integration/admin-refresh-audit`. Physical-device validation pending before release.
 - **Active Lock / Claimed By:** None
 - **Last Updated:** `2026-12-27`
 
@@ -28,7 +28,7 @@ Status Legend: `NOT_STARTED` · `IN_PROGRESS` · `QA_VERIFYING` · `DONE_LOCAL` 
 | **Phase 2** | OTA Flights/Hotels & `/app`: Replace custom `"raudah."` logo in `TravelApp.tsx` with `/logo.png`, 5-tab `/app` nav, unified `#F6F8FE` cards & `StickySummaryPanel` | `DEPLOYED` | `e8d2f12` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 63/63, 12/12 extra, 6/6 PDF text matches. Shared workspace travel 27/27 | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 3** | Auth & Pilgrim Portal: `SignIn`/`SignUp` (no `overflow-hidden` clip), `UserDashboard` on `PortalShell` (`Home \| Bookings \| Card \| Pay \| More`), Bento Home + **Digital FlyRaudah Pilgrim Card**, `BookingWizard` `JourneyStepper` + sticky summary | `DEPLOYED` | `70a2e84` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87/87 + 15/15 extra. Shared workspace 24/24. Crop and simulated Paystack passed. | Deployed on `https://flyraudah.com.ng`. |
 | **Phase 4** | Travel Agent Portal: `AgentPortal` on `PortalShell` (`Home \| Clients \| Wallet \| Bookings \| More`, fix exact-route active bug), **`DigitalWalletHero`** (privacy eye mask), prominent `<WalletApprovals owner />`, `AgentClients` responsive grids, `AgentStatementView` mobile cards | `DEPLOYED` | `bce30f8` | Typecheck and production build passed. UI 22/22 suites, 178/178 tests. Full CI green. | Chrome 87 existing + 24 agent rerun passed, 12/12 extra, shared workspace 24/24 | Deployed on `https://flyraudah.com.ng`. |
-| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, illustrated header and color-coded metrics + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls, role-scoped counters and seven detail panels | `DONE_LOCAL` | `a0eb2f6`, `8f674b1`, `c89ee9b`, `3c2a362`, `56556ba`, `6a6b924` | Typechecks, build, UI 22/22 (178 tests), integrated API 40/40 (514 tests) | Chrome 159/159 + 15/15 additional checks, Edge 51/51 | Both review findings addressed. Physical-device check remains before release. |
+| **Phase 5** | Admin & Staff Consoles: `AdminConsole` Masar topbar + collapsible rail + role-aware mobile 5-tab bar, illustrated header and color-coded metrics + "Needs Action Now" queue, mobile card stacks for wide tables, `AdminBookPilgrim` stepper + duplicate sneak-peek, `AdminGroundStaff` 44px controls, role-scoped counters and seven detail panels | `DONE_LOCAL` | `a0eb2f6`, `8f674b1`, `c89ee9b`, `3c2a362`, `56556ba`, `6a6b924`, `0a8efca` | Typechecks, build, UI 22/22 (178 tests), integrated API 40/40 (514 tests) | Latest admin Chrome 54/54 and Edge 21/21. Earlier cross-portal Chrome 159/159 | Overview and toolbar share authorized counts. Physical-device check remains before release. |
 | **Phase 6** | Channel Desk, Live Inbox & Settings: `AdminAiRegistrations`, `ChannelConversationsInbox` (`100dvh` safe-area composer), `AdminSettings` sticky jump-bar/section tabs, `AdminTeamChat` (`100dvh`) | `DONE_LOCAL` | `cf59003` | Typecheck, build, 22/22 UI suites (178 tests) | 138/138 Chrome checks | Simulated keyboard, local messages only |
 
 ---
@@ -82,6 +82,13 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 ---
 
 ## 4. Session Handoff Log
+
+### 2026-12-27 — Phase 5 Overview notifications, pre-deployment check
+
+- **Scope** Codex `0a8efca` on `integration/admin-refresh-audit`. Overview and toolbar share one observer per permitted queue per account. The current page manages its own data. Overview also works on phones and when the overview metrics request fails. Counts refresh every minute while active. Support specialty access retains a link without a personal or global badge. An Overview-only role requests no queue totals.
+- **Fixes** Added pending visas and chats needing assistance to Overview, opened the appropriate filters from all four alerts, and removed conflicting aggregate counts. A failed count shows an unavailable state and independent retry. Booking and payment previews distinguish loading, failure and empty results. A missing preview cannot show all clear while the pending total is positive or unknown. Adjusted the small-screen layout after bottom navigation covered part of a card. Guarded optional booking name data after a typecheck identified a difference from the generated client.
+- **Verification** Workspace and OTA client typechecks, frontend production build and all 22 protected UI suites (178 tests) passed. Existing Vite source-map and chunk-size warnings remain. [Chrome admin run](../../tmp/public-ui/reports/20261227T081714Z-0a8efca29c4a/index.html) 54/54 on 1440×900, 390×844 and 375×667, including link destinations, one request per queue, malformed responses, retries, restricted roles, panel dismissal, ID PDFs and messaging. [Edge follow-up](../../tmp/public-ui/reports/admin-edge-0a8efca/index.html) 21/21 including 320, 768 and 1024 widths and an accelerated 60-second timer with simulated payment counts of 8, 21 and 0. Reviewed desktop, short phone, unavailable and recovered states.
+- **Limits** Synthetic browser sessions and screen sizes. No live Clerk, messages, bookings or payments. No server or DB changes in this follow-up. The 514-test full run below covers the prior integrated backend. Re-run the full suite before pushing main. Physical phone review is still pending. No push or deployment. Revert `0a8efca` to undo this follow-up.
 
 ### 2026-12-27 — Phase 5 refinements and cross-portal regression review
 
