@@ -4,39 +4,25 @@ import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, PieChart, Pie, Cell
 } from "recharts";
-import { DollarSign, Users, Package, Clock, UserCheck, LifeBuoy, TrendingUp, ArrowUpRight, CheckCircle2, BookOpen } from "lucide-react";
+import { DollarSign, Users, Package, Clock, UserCheck, LifeBuoy, ArrowUpRight, CheckCircle2, BookOpen } from "lucide-react";
 import { Link } from "wouter";
 
 const PIE_COLORS = ["#2D3199", "#FF3B00", "#10B981", "#F59E0B"];
 
-function StatCard({ label, value, icon: Icon, gradient, trend }: {
+function StatCard({ label, value, icon: Icon, href, trend }: {
   label: string; value: string | number;
-  icon: typeof DollarSign; gradient: string; trend?: string;
+  icon: typeof DollarSign; href?: string; trend: string;
 }) {
-  const display = String(value);
-  const isLong = display.length > 7;
-  return (
-    <div className={`relative overflow-hidden rounded-2xl p-3.5 sm:p-5 text-white ${gradient}`}>
-      <div className="absolute top-0 right-0 w-32 h-32 rounded-full opacity-10 bg-white -translate-y-8 translate-x-8" />
-      <div className="absolute bottom-0 left-0 w-20 h-20 rounded-full opacity-5 bg-white translate-y-6 -translate-x-6" />
-      <div className="relative">
-        <div className="flex items-start justify-between gap-1 mb-2.5">
-          <p className="text-white/70 text-[10px] sm:text-xs font-semibold uppercase tracking-widest leading-tight min-w-0 break-words">{label}</p>
-          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-            <Icon className="w-4 h-4 text-white" />
-          </div>
-        </div>
-        <p className={`font-black leading-tight break-all ${isLong ? "text-lg sm:text-2xl" : "text-2xl sm:text-3xl"}`}>
-          {display}
-        </p>
-        {trend && (
-          <p className="flex items-center gap-1 text-white/70 text-[10px] sm:text-xs mt-1.5">
-            <ArrowUpRight className="w-3 h-3 shrink-0" /> {trend}
-          </p>
-        )}
-      </div>
+  const content = <>
+    <div className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-600 sm:text-sm">
+      {label}<Icon className="size-8 shrink-0 rounded-xl bg-[#EEF0FF] p-2 text-[#2D3199]" />
     </div>
-  );
+    <p className="mt-2 break-words text-xl font-black tabular-nums tracking-tight text-[#1C1F66] sm:text-2xl">{value}</p>
+    <p className="mt-1 flex items-center justify-between text-xs text-slate-600">{trend}{href && <ArrowUpRight size={16} />}</p>
+  </>;
+  const style = "block min-w-0 rounded-2xl border border-[#DCE3F0] bg-white p-3.5 sm:p-5";
+  return href ? <Link href={href} className={style + " hover:border-[#2D3199] hover:shadow-sm"}>{content}</Link>
+    : <div className={style}>{content}</div>;
 }
 
 const statusStyle: Record<string, string> = {
@@ -49,8 +35,8 @@ const statusStyle: Record<string, string> = {
 import TravelUpdates from "@/components/ota/TravelUpdates";
 import OtaOperationsSummary from "@/components/ota/OtaOperationsSummary";
 
-export default function AdminOverview() {
-  const { data: overview, isLoading } = useGetAdminOverview({ query: { queryKey: getGetAdminOverviewQueryKey(), staleTime: 0, refetchOnMount: true } });
+export default function AdminOverview({ allowedLinks }: { allowedLinks: ReadonlySet<string> }) {
+  const { data: overview, isLoading, isError, refetch } = useGetAdminOverview({ query: { queryKey: getGetAdminOverviewQueryKey(), staleTime: 0, refetchOnMount: true } });
   const { data: bookingsData } = useListBookings({ limit: 5 } as Record<string, unknown>, { query: { queryKey: getListBookingsQueryKey({ limit: 5 } as Record<string, unknown>), staleTime: 0 } });
   const { data: paymentsData } = useListPayments({ status: "pending" } as Record<string, unknown>, { query: { queryKey: getListPaymentsQueryKey({ status: "pending" } as Record<string, unknown>), staleTime: 0 } });
 
@@ -68,14 +54,16 @@ export default function AdminOverview() {
     : "All time";
 
   const stats = [
-    { label: "Total Revenue", value: revenueDisplay, icon: DollarSign, gradient: "bg-gradient-to-br from-[#2D3199] to-[#4C56B8]", trend: revTrend },
-    { label: "Total Pilgrims", value: overview?.totalPilgrims || 0, icon: Users, gradient: "bg-gradient-to-br from-[#059669] to-[#10B981]", trend: "Registered" },
-    { label: "Active Packages", value: overview?.activePackages || 0, icon: Package, gradient: "bg-gradient-to-br from-[#7C3AED] to-[#A78BFA]", trend: "Live now" },
-    { label: "Pending Payments", value: overview?.pendingPayments || 0, icon: Clock, gradient: "bg-gradient-to-br from-[#D97706] to-[#F59E0B]", trend: "Need review" },
-    { label: "Total Agents", value: overview?.totalAgents || 0, icon: UserCheck, gradient: "bg-gradient-to-br from-[#0284C7] to-[#38BDF8]", trend: "Approved" },
-    { label: "Open Tickets", value: overview?.openSupportTickets || 0, icon: LifeBuoy, gradient: "bg-gradient-to-br from-[#DC2626] to-[#F87171]", trend: "Needs attention" },
+    { label: "Total Revenue", value: revenueDisplay, icon: DollarSign, href: "/admin/payments", trend: revTrend },
+    { label: "Total Pilgrims", value: overview?.totalPilgrims || 0, icon: Users, href: "/admin/pilgrims", trend: "Registered" },
+    { label: "Active Packages", value: overview?.activePackages || 0, icon: Package, href: "/admin/packages", trend: "Live now" },
+    { label: "Pending Payments", value: overview?.pendingPayments || 0, icon: Clock, actionable: true, href: "/admin/payments", trend: "Need review" },
+    { label: "Total Agents", value: overview?.totalAgents || 0, icon: UserCheck, href: "/admin/agents", trend: "Approved" },
+    { label: "Open Tickets", value: overview?.openSupportTickets || 0, icon: LifeBuoy, actionable: true, href: "/admin/support", trend: "Needs attention" },
   ];
 
+  const actions = stats.filter(item => item.actionable
+    && allowedLinks.has(item.href) && Number(item.value) > 0);
   const ov = overview as any;
   const hajjVsUmrah = ov?.hajjVsUmrah;
   const bookingTypeData = hajjVsUmrah
@@ -91,44 +79,34 @@ export default function AdminOverview() {
   return (
     <div className="space-y-7" data-testid="page-admin-overview">
 
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-[#2D3199] text-xs font-bold uppercase tracking-widest mb-1">Admin Console</p>
-          <h1 className="text-2xl font-black text-[#0F172A]">Platform Overview</h1>
-          <p className="text-[#64748B] text-sm mt-0.5">Welcome back — here's what's happening today</p>
+      <header className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1C1F66] to-[#2D3199] p-5 text-white sm:p-7">
+        <div aria-hidden className="absolute -right-12 -top-24 size-64 rounded-full border-[28px] border-white/5 ring-[30px] ring-white/5" />
+        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest"><span className="size-2 rounded-full bg-[#FF8149]" />Operations</p>
+        <h1 className="relative mt-2 text-2xl font-black !text-white sm:text-3xl">Platform Overview</h1>
+        <a href="/Raudah_Travels_Staff_Training_Manual.pdf" target="_blank" rel="noopener noreferrer" className="relative mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-semibold md:hidden">
+          <BookOpen size={16} />Staff Training Manual
+        </a>
+      </header>
+      {isError ? <div role="alert" className="rounded-xl bg-white p-4">Overview unavailable. <button onClick={() => void refetch()} className="font-bold text-[#2D3199]">Try again</button></div> : isLoading ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          {stats.map(s => <Skeleton key={s.label} className="h-28 rounded-2xl" />)}
         </div>
-        <div className="flex items-center gap-2.5">
-          <a
-            href="/Raudah_Travels_Staff_Training_Manual.pdf"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#EEF0FF] border border-[#2D3199]/20 text-xs font-bold text-[#2D3199] hover:bg-[#2D3199] hover:text-white transition-all shadow-sm"
-            title="Download Staff Training Manual (PDF)"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Staff Training Manual</span>
-          </a>
-          <div className="hidden md:flex items-center gap-2 px-4 py-2 rounded-2xl bg-white border border-[#DCE3F0] text-sm text-[#64748B]">
-            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            System operational
-          </div>
+      ) : <>
+        {actions.length > 0 && <section aria-label="Needs action now" className="rounded-2xl border border-[#DCE3F0] bg-white p-4 sm:flex sm:items-center sm:gap-4">
+          <h2 className="mb-2 text-base font-bold text-[#1C1F66] sm:mb-0 sm:mr-auto">Needs action now</h2>
+          {actions.map(item => <Link key={item.href} href={item.href} className="flex min-h-11 items-center gap-2 rounded-xl px-2 text-sm font-semibold text-[#2D3199] hover:bg-indigo-50">
+            <span className="rounded-lg bg-orange-50 px-2 py-1 font-bold tabular-nums text-[#A72C00]">{item.value}</span>
+            {item.label}<ArrowUpRight size={16} />
+          </Link>)}
+        </section>}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          {stats.map(s => <StatCard key={s.label} {...s} href={allowedLinks.has(s.href) ? s.href : undefined} />)}
         </div>
-      </div>
-
-      {/* Stat cards */}
+      </>}
       <OtaOperationsSummary />
       <TravelUpdates operations />
-      {isLoading ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          {stats.map(s => <StatCard key={s.label} {...s} />)}
-        </div>
-      )}
 
+      {!isError && <>
       {/* Charts row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
 
@@ -138,9 +116,6 @@ export default function AdminOverview() {
             <div>
               <p className="font-black text-[#0F172A] text-base">Revenue Trend</p>
               <p className="text-[#64748B] text-xs mt-0.5">Monthly revenue performance</p>
-            </div>
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 bg-emerald-50 border border-emerald-100 px-3 py-1.5 rounded-full">
-              <TrendingUp className="w-3.5 h-3.5" /> Growing
             </div>
           </div>
           {overview?.revenueByMonth && overview.revenueByMonth.length > 0 ? (
@@ -193,10 +168,11 @@ export default function AdminOverview() {
         </div>
       </div>
 
+      </>}
       {/* Recent activity */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
 
-        {/* Recent bookings */}
+        {allowedLinks.has("/admin/bookings") && (
         <div className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.06)]">
           <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[#F1F5F9]">
             <p className="font-black text-[#0F172A] text-base">Recent Bookings</p>
@@ -230,9 +206,9 @@ export default function AdminOverview() {
               </div>
             ))}
           </div>
-        </div>
+        </div>)}
 
-        {/* Pending payments */}
+        {allowedLinks.has("/admin/payments") && (
         <div className="bg-white rounded-2xl border border-[#DCE3F0] shadow-[0_2px_16px_rgba(45,49,153,0.06)]">
           <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[#F1F5F9]">
             <p className="font-black text-[#0F172A] text-base">Pending Payments</p>
@@ -261,7 +237,7 @@ export default function AdminOverview() {
               </div>
             ))}
           </div>
-        </div>
+        </div>)}
       </div>
     </div>
   );

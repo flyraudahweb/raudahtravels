@@ -652,7 +652,7 @@ export default function AdminCommissionPayments() {
 
       {/* Main Module Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="bg-white border border-[#E2E8F0] p-1 rounded-2xl h-auto flex flex-wrap justify-start gap-1">
+        <TabsList className="bg-white border border-[#E2E8F0] p-1 rounded-2xl h-auto flex max-w-full snap-x overflow-x-auto justify-start gap-1 [&>button]:min-h-11 [&>button]:shrink-0 [&>button]:snap-start md:flex-wrap">
           <TabsTrigger
             value="records"
             className="rounded-xl text-xs font-bold data-[state=active]:bg-[#2D3199] data-[state=active]:text-white"
@@ -992,7 +992,7 @@ export default function AdminCommissionPayments() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+                <table className="ops-records w-full text-xs">
                   <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E2E8F0]">
                     <tr>
                       {access.canRecord && <th className="py-3 px-3 w-8" />}
@@ -1020,7 +1020,7 @@ export default function AdminCommissionPayments() {
                           className={`hover:bg-[#FAFBFF] transition-colors ${isChecked ? "bg-indigo-50/40" : ""}`}
                         >
                           {access.canRecord && (
-                            <td className="py-3 px-3">
+                            <td data-field="Select" className="py-3 px-3">
                               <Checkbox
                                 disabled={!payable}
                                 checked={isChecked}
@@ -1028,7 +1028,7 @@ export default function AdminCommissionPayments() {
                               />
                             </td>
                           )}
-                          <td className="py-3 px-3">
+                          <td data-field="Commission / Booking" className="py-3 px-3">
                             <p className="font-mono font-bold text-[#1C1F66]">
                               {rec.commissionReference}
                             </p>
@@ -1036,7 +1036,7 @@ export default function AdminCommissionPayments() {
                               {rec.bookingReference} · {fmtDate(rec.earnedAt)}
                             </p>
                           </td>
-                          <td className="py-3 px-3">
+                          <td data-field="Agent" className="py-3 px-3">
                             <button
                               onClick={() => openAgentStatement(rec.agentId)}
                               className="font-bold text-[#2D3199] hover:underline text-left"
@@ -1049,7 +1049,7 @@ export default function AdminCommissionPayments() {
                               </p>
                             )}
                           </td>
-                          <td className="py-3 px-3">
+                          <td data-field="Customer" className="py-3 px-3">
                             <p className="font-medium text-[#0F172A] max-w-[160px] truncate">
                               {rec.customerName || "—"}
                             </p>
@@ -1057,10 +1057,10 @@ export default function AdminCommissionPayments() {
                               {rec.packageOrService || "—"}
                             </p>
                           </td>
-                          <td className="py-3 px-3">
+                          <td data-field="Type" className="py-3 px-3">
                             <BookingTypeBadge type={rec.bookingType} />
                           </td>
-                          <td className="py-3 px-3 text-right font-bold text-[#1C1F66] tabular-nums">
+                          <td data-field="Earned" className="py-3 px-3 text-right font-bold text-[#1C1F66] tabular-nums">
                             {fmtNaira(rec.commissionAmount)}
                             <p className="text-[10px] font-normal text-[#94A3B8]">
                               Book: {fmtNaira(rec.bookingAmount)}
@@ -1068,7 +1068,7 @@ export default function AdminCommissionPayments() {
                             {rec.bookingCancelled ? <span className="text-xs text-rose-700">Booking cancelled</span>
                               : rec.possibleDiscount && rec.availableToPay > 0 && <span className="text-xs text-amber-700">Check agent discount</span>}
                           </td>
-                          <td className="py-3 px-3 text-right font-bold text-emerald-700 tabular-nums">
+                          <td data-field="Paid" className="py-3 px-3 text-right font-bold text-emerald-700 tabular-nums">
                             {fmtNaira(rec.amountPaid)}
                             {rec.pendingVerificationAmount > 0 && (
                               <p className="text-[10px] text-amber-700">
@@ -1076,13 +1076,13 @@ export default function AdminCommissionPayments() {
                               </p>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-right font-black text-rose-700 tabular-nums">
+                          <td data-field="Balance" className="py-3 px-3 text-right font-black text-rose-700 tabular-nums">
                             {fmtNaira(rec.outstandingBalance)}
                           </td>
-                          <td className="py-3 px-3">
+                          <td data-field="Status" className="py-3 px-3">
                             <CommissionRecordStatusBadge status={rec.status} />
                           </td>
-                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <td data-field="Actions" className="py-3 px-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
                               <Button
                                 size="sm"
@@ -1312,7 +1312,7 @@ export default function AdminCommissionPayments() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+                <table className="ops-records w-full text-xs">
                   <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E2E8F0]">
                     <tr>
                       <th className="text-left py-3 px-4 font-bold">
@@ -1339,7 +1339,7 @@ export default function AdminCommissionPayments() {
                         p.processedBy !== actor?.id;
                       return (
                         <tr key={p.id} className="hover:bg-[#FAFBFF]">
-                          <td className="py-3 px-4">
+                          <td data-field="Payment & date" className="py-3 px-4">
                             <p className="font-mono font-bold text-[#1C1F66]">
                               {p.paymentNumber}
                             </p>
@@ -1347,7 +1347,7 @@ export default function AdminCommissionPayments() {
                               {fmtDateTime(p.paymentDate)}
                             </p>
                           </td>
-                          <td className="py-3 px-4">
+                          <td data-field="Agent & bookings" className="py-3 px-4">
                             <button
                               onClick={() => openAgentStatement(p.agentId)}
                               className="font-bold text-[#2D3199] hover:underline"
@@ -1365,7 +1365,7 @@ export default function AdminCommissionPayments() {
                               ))}
                             </div>
                           </td>
-                          <td className="py-3 px-4">
+                          <td data-field="Method & reference" className="py-3 px-4">
                             <p className="font-bold text-[#0F172A]">
                               {methodLabel(p.paymentMethod, p.paymentMethodLabel)}
                             </p>
@@ -1384,7 +1384,7 @@ export default function AdminCommissionPayments() {
                               </a>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-[11px] text-[#475569] space-y-0.5">
+                          <td data-field="Staff & approval" className="py-3 px-4 text-[11px] text-[#475569] space-y-0.5">
                             <p>
                               <strong>By:</strong> {p.processedByName || "—"}
                             </p>
@@ -1399,10 +1399,10 @@ export default function AdminCommissionPayments() {
                               </span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-right font-black text-sm text-[#1C1F66] tabular-nums">
+                          <td data-field="Amount" className="py-3 px-4 text-right font-black text-sm text-[#1C1F66] tabular-nums">
                             {fmtNaira(p.totalAmount)}
                           </td>
-                          <td className="py-3 px-4">
+                          <td data-field="Status" className="py-3 px-4">
                             <div className="space-y-1">
                               <CommissionPaymentStatusBadge status={p.status} />
                               {p.cancellationReason && (
@@ -1412,7 +1412,7 @@ export default function AdminCommissionPayments() {
                               )}
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <td data-field="Actions" className="py-3 px-4 text-right whitespace-nowrap">
                             {access.canApprove && (
                               <div className="inline-flex items-center gap-1">
                                 {p.status === "pending_verification" && (
@@ -1522,7 +1522,7 @@ export default function AdminCommissionPayments() {
 
               <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
+                  <table className="ops-records w-full text-xs">
                     <thead className="bg-[#F8FAFC] text-[#64748B] border-b border-[#E2E8F0]">
                       <tr>
                         <th className="text-left py-3 px-4 font-bold">Agent</th>
@@ -1544,7 +1544,7 @@ export default function AdminCommissionPayments() {
                     <tbody className="divide-y divide-[#F1F5F9]">
                       {filteredAgents.map((a) => (
                         <tr key={a.agentId} className="hover:bg-[#FAFBFF]">
-                          <td className="py-3 px-4">
+                          <td data-field="Agent" className="py-3 px-4">
                             <p className="font-bold text-[#1C1F66]">
                               {a.businessName}
                             </p>
@@ -1553,7 +1553,7 @@ export default function AdminCommissionPayments() {
                               {a.contactPerson || a.email || "—"}
                             </p>
                           </td>
-                          <td className="py-3 px-4 text-center">
+                          <td data-field="Online / Offline" className="py-3 px-4 text-center">
                             <span className="px-2 py-0.5 rounded bg-indigo-50 text-[#2D3199] font-bold mr-1">
                               {a.onlineRecords} Online
                             </span>
@@ -1561,16 +1561,16 @@ export default function AdminCommissionPayments() {
                               {a.offlineRecords} Offline
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
+                          <td data-field="Total earned" className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
                             {fmtNaira(a.totalEarned)}
                           </td>
-                          <td className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">
+                          <td data-field="Paid" className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">
                             {fmtNaira(a.totalPaid)}
                           </td>
-                          <td className="py-3 px-4 text-right font-black text-rose-700 tabular-nums">
+                          <td data-field="Outstanding" className="py-3 px-4 text-right font-black text-rose-700 tabular-nums">
                             {fmtNaira(a.outstandingBalance)}
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td data-field="Statement" className="py-3 px-4 text-right">
                             <Button
                               size="sm"
                               variant="outline"

@@ -1216,7 +1216,7 @@ function Workspace({
               <span className="font-semibold">View</span>
               <select
                 aria-label="Document layout"
-                className="min-h-10 rounded-md bg-transparent pr-1 text-sm text-slate-800"
+                className="min-h-11 rounded-md bg-transparent pr-1 text-sm text-slate-800"
                 value={layout}
                 onChange={(event) =>
                   setLayout(event.currentTarget.value as LibraryLayout)

@@ -1,0 +1,50 @@
+/* Keep the same row, inputs and handlers at every width. Print uses the table. */
+@media screen and (width < 48rem) {
+  .ops-records, .ops-records tbody, .ops-records tr { display: block; }
+  .ops-records thead { display: none; }
+  .ops-records thead:has(input) { display: block; }
+  .ops-records th:has(input) {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .ops-records th:not(:has(input)) { display: none; }
+  .ops-records tbody tr {
+    margin: .75rem;
+    padding: .5rem .875rem;
+    border: 1px solid #dce3f0;
+    border-radius: 1rem;
+  }
+  .ops-records td[data-field] {
+    display: block;
+    max-width: 100%;
+    padding: .45rem 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .ops-records td[data-field]::before {
+    content: attr(data-field);
+    display: block;
+    margin-bottom: .2rem;
+    font-weight: 600; font-size: .75rem; line-height: 1.4;
+    color: #52627a;
+  }
+  .ops-records td[data-field] > div.flex { flex-wrap: wrap; justify-content: flex-start; }
+  .ops-records button { min-height: 44px; }
+  .ops-records input[type="checkbox"] { width: 1.4rem; height: 1.4rem; }
+}
+
+/* Keep filters in reach on tall desktops without crowding short screens. */
+@media screen and (min-width: 80rem) and (min-height: 52rem) {
+  .ops-filters {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: white;
+    border-radius: 1rem;
+    padding: .875rem;
+    box-shadow: 0 4px 16px rgb(28 31 102 / 6%);
+  }
+}

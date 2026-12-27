@@ -307,7 +307,7 @@ export default function AdminBookings() {
       </div>
 
       {/* Search + Sort + Filter row */}
-      <div className="flex gap-3 flex-wrap items-center">
+      <div className="ops-filters flex gap-3 flex-wrap items-center">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />
           <input

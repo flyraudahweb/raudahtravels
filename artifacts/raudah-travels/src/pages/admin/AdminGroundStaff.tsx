@@ -32,7 +32,7 @@ function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: bo
     onReady((!rule.attention && !total && !sharing) || (complete && (!rule.review || confirmed)));
   }
   return <details className="mt-3 border-t border-slate-200 pt-3">
-    <summary className="cursor-pointer text-sm font-bold text-[#2D3199]">Check a proposed room</summary>
+    <summary className="min-h-11 cursor-pointer py-3 text-sm font-bold text-[#2D3199]">Check a proposed room</summary>
     <div className="mt-3 grid gap-3 sm:grid-cols-2">
       <label className="space-y-1 text-xs font-semibold">Total people in the room
         <input className={field} type="number" min={1} inputMode="numeric" value={occupancy}
@@ -61,7 +61,7 @@ function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request">
   return <>
     {person.addons.length > 0 && <div className="flex flex-wrap gap-1.5">
       {person.addons.map(service => <span key={service.id || service.name}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-900">
+        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-900">
         {service.id === "speed_train" ? <TrainFront size={15} className="shrink-0" />
           : service.category === "transport" && <CarFront size={15} className="shrink-0" />}{service.name}
       </span>)}
@@ -99,7 +99,7 @@ function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
         {rule.hasRoom && <>
           {rule.separate && <p className="mt-2 text-sm font-bold text-rose-800">Do not mix with other bookings.</p>}
           {rule.review && <p className="mt-1 text-xs leading-5">Verify room details and requests with the booking team before placement.</p>}
-          {rule.upgraded && <p className="mt-1 text-sm font-bold">Room upgrade · {rule.maximum} max</p>}
+          {rule.upgraded && <p className="mt-2 inline-flex rounded-full bg-[#1C1F66] px-3 py-1 text-sm font-bold text-white">Room upgrade · {rule.maximum} max</p>}
           <p className="mt-2 text-xs">{rule.upgraded || rule.separate ? "Original choice (verify)" : "Room choice"} · <span className="capitalize">{row.room || "Unspecified"}</span></p>
         </>}
       </div>
@@ -176,16 +176,16 @@ export default function AdminGroundStaff() {
   }
 
   return <div className="space-y-4 text-slate-800">
-    <header className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1">
+    <header className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 rounded-3xl bg-gradient-to-br from-[#1C1F66] to-[#2D3199] p-5">
       <div>
-        <p className="text-xs font-bold uppercase tracking-widest text-[#2D3199]">Saudi Arabia</p>
-        <h1 className="mt-1 text-2xl font-black text-slate-900">Ground Staff</h1>
+        <p className="text-xs font-bold uppercase tracking-widest text-indigo-100">Saudi Arabia</p>
+        <h1 className="mt-1 text-2xl font-black !text-white">Ground Staff</h1>
       </div>
       <button type="button" onClick={() => void roster.refetch()} disabled={roster.isFetching}
         className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-white px-4 text-sm font-bold text-[#2D3199]">
         <RefreshCw size={16} className={roster.isFetching ? "animate-spin" : ""} />Refresh
       </button>
-      <p className="col-span-2 text-sm text-slate-600">Confirmed package bookings · Check rooms and requests before check-in.</p>
+      <p className="col-span-2 text-sm text-indigo-100">Confirmed package bookings · Check rooms and requests before check-in.</p>
     </header>
     {roster.isError ? <p role="alert" className="rounded-xl bg-rose-50 p-4 text-rose-900">{roster.error.message}</p>
       : !roster.isSuccess ? <p role="status">Loading confirmed bookings…</p> : <>
@@ -251,7 +251,7 @@ export default function AdminGroundStaff() {
       </section>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600">
         <p aria-live="polite">{visible.length} records · Updated {new Date(roster.dataUpdatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Riyadh", hour: "2-digit", minute: "2-digit" })} KSA</p>
-        <button type="button" className="py-1 font-bold text-[#2D3199]" onClick={reset}>Clear filters</button>
+        <button type="button" className="min-h-11 px-2 font-bold text-[#2D3199]" onClick={reset}>Clear filters</button>
       </div>
       {visible.length === 0 && <p className="rounded-xl bg-white p-6 text-center">{entries.length ? "No bookings match these filters." : "No confirmed package bookings yet."}</p>}
       {visible.slice(0, limit).map(item => <RosterCard key={task + item.row.id + item.row.checks[task].version} task={task} {...item} />)}

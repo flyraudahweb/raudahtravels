@@ -654,7 +654,7 @@ export default function AdminAnalytics() {
                   )}
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="ops-records w-full text-sm">
                     <thead>
                       <tr className="bg-[#F8FAFF] text-[#64748B] text-xs uppercase tracking-wider">
                         <th className="px-5 py-3 text-left font-bold">#</th>
@@ -671,22 +671,22 @@ export default function AdminAnalytics() {
                         const globalIdx = start + i;
                         return (
                           <tr key={globalIdx} className="hover:bg-[#F8FAFF] transition-colors">
-                            <td className="px-5 py-3.5 text-xs font-black text-[#CBD5E1] tabular-nums">{globalIdx + 1}</td>
-                            <td className="px-5 py-3.5 font-medium text-[#0F172A] max-w-xs">
+                            <td data-field="#" className="px-5 py-3.5 text-xs font-black text-[#CBD5E1] tabular-nums">{globalIdx + 1}</td>
+                            <td data-field="Package" className="px-5 py-3.5 font-medium text-[#0F172A] max-w-xs">
                               <div className="flex items-center gap-2">
                                 <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: COLORS[globalIdx % COLORS.length] }} />
                                 <span className="truncate" title={p.name}>{p.name}</span>
                               </div>
                             </td>
-                            <td className="px-4 py-3.5 text-center">
+                            <td data-field="Type" className="px-4 py-3.5 text-center">
                               <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase ${p.type === "hajj" ? "bg-[#EEF0FF] text-[#2D3199]" : "bg-orange-50 text-orange-700"}`}>
                                 {p.type}
                               </span>
                             </td>
-                            <td className="px-4 py-3.5 text-right font-bold text-[#0F172A]">{p.bookings}</td>
-                            <td className="px-4 py-3.5 text-right font-bold text-emerald-700">{fmt(p.revenue)}</td>
-                            <td className="px-4 py-3.5 text-right text-[#64748B]">{p.capacity}</td>
-                            <td className="px-4 py-3.5">
+                            <td data-field="Bookings" className="px-4 py-3.5 text-right font-bold text-[#0F172A]">{p.bookings}</td>
+                            <td data-field="Revenue" className="px-4 py-3.5 text-right font-bold text-emerald-700">{fmt(p.revenue)}</td>
+                            <td data-field="Capacity" className="px-4 py-3.5 text-right text-[#64748B]">{p.capacity}</td>
+                            <td data-field="Fill rate" className="px-4 py-3.5">
                               <div className="flex items-center gap-2 justify-end">
                                 <div className="w-16 h-1.5 bg-[#F1F5F9] rounded-full overflow-hidden">
                                   <div className="h-full rounded-full" style={{ width: `${Math.min(p.fillRate, 100)}%`, background: p.fillRate > 75 ? "#EF4444" : p.fillRate > 40 ? "#F59E0B" : "#10B981" }} />

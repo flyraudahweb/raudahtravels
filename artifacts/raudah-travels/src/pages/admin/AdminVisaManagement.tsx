@@ -378,11 +378,11 @@ export default function AdminVisaManagement() {
           {/* Table */}
           <div className="bg-white rounded-xl border overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="ops-records w-full text-sm">
                 <thead>
                   <tr className="border-b bg-gray-50 text-left">
                     <th className="w-10 px-4 py-3">
-                      <input type="checkbox" disabled={!selectable.length || isError || search !== debouncedSearch} checked={allPageSelected} onChange={e => togglePage(e.target.checked)}
+                      <span className="md:hidden">Select eligible on page </span><input aria-label="Select eligible on page" type="checkbox" disabled={!selectable.length || isError || search !== debouncedSearch} checked={allPageSelected} onChange={e => togglePage(e.target.checked)}
                         className="w-4 h-4 rounded accent-[#2D3199]" />
                     </th>
                     <th className="px-4 py-3 text-xs font-black text-gray-500 uppercase tracking-wide">#</th>
@@ -411,8 +411,8 @@ export default function AdminVisaManagement() {
                   ) : visas.map((visa, i) => (
                     <tr key={visa.id}
                       className={`border-b transition-colors hover:bg-gray-50/70 ${selectedMap.has(visa.id) ? "bg-blue-50/40" : ""}`}>
-                      <td className="px-4 py-3">
-                        <input type="checkbox" disabled={!eligible(visa) || search !== debouncedSearch} checked={selectedMap.has(visa.id)}
+                      <td data-field="Select" className="px-4 py-3">
+                        <input aria-label="Select application" type="checkbox" disabled={!eligible(visa) || search !== debouncedSearch} checked={selectedMap.has(visa.id)}
                           onChange={e => {
                             selectionRequest.current++;
                             const checked = e.target.checked;
@@ -424,8 +424,8 @@ export default function AdminVisaManagement() {
                           }}
                           className="w-4 h-4 rounded accent-[#2D3199]" />
                       </td>
-                      <td className="px-4 py-3 text-gray-400 text-xs tabular-nums">{(page - 1) * 100 + i + 1}</td>
-                      <td className="px-4 py-3">
+                      <td data-field="#" className="px-4 py-3 text-gray-400 text-xs tabular-nums">{(page - 1) * 100 + i + 1}</td>
+                      <td data-field="Pilgrim" className="px-4 py-3">
                         <p className="font-semibold text-gray-900 leading-tight">
                           {visa.booking?.fullName || visa.pilgrimName || "—"}
                         </p>
@@ -433,19 +433,19 @@ export default function AdminVisaManagement() {
                           {visa.booking?.passportNumber || visa.passportNumber || ""}
                         </p>
                       </td>
-                      <td className="px-4 py-3 text-xs text-gray-500 max-w-[130px] truncate">
+                      <td data-field="Package" className="px-4 py-3 text-xs text-gray-500 max-w-[130px] truncate">
                         {visa.packageName || "—"}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-gray-400">
+                      <td data-field="Booking ref" className="px-4 py-3 font-mono text-xs text-gray-400">
                         {visa.booking?.reference || "—"}
                       </td>
-                      <td className="px-4 py-3"><StatusBadge status={visa.status} />
+                      <td data-field="Status" className="px-4 py-3"><StatusBadge status={visa.status} />
                         {visa.providerId && <p className="mt-1 text-xs text-slate-600">{providers.find(p => p.id === visa.providerId)?.name || "Assigned provider"}</p>}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-gray-600">
+                      <td data-field="Visa #" className="px-4 py-3 font-mono text-xs text-gray-600">
                         {visa.visaNumber || <span className="text-gray-300">—</span>}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-field="Docs" className="px-4 py-3">
                         <div className="flex items-center gap-1">
                           {visa.visaDocumentUrl && (
                             <a href={visa.visaDocumentUrl} target="_blank" rel="noreferrer"
@@ -464,7 +464,7 @@ export default function AdminVisaManagement() {
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-field="Action" className="px-4 py-3">
                         <button onClick={() => openUpdate(visa)}
                           className="px-2.5 py-1 text-xs font-bold rounded-lg bg-[#2D3199]/8 text-[#2D3199] hover:bg-[#2D3199]/15 transition-colors">
                           Update

@@ -1414,7 +1414,7 @@ export default function AdminAgents() {
 
       {/* Tabs and Search */}
       <div className="flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
-        <div className="flex gap-1 bg-[#F1F5F9] rounded-xl p-1 overflow-x-auto w-full sm:w-auto">
+        <div className="flex min-w-0 snap-x gap-1 bg-[#F1F5F9] rounded-xl p-1 overflow-x-auto w-full sm:w-auto [&>button]:min-h-11 [&>button]:snap-start">
           {TABS.map(tab => (
             <button key={tab} onClick={() => setActiveTab(tab)}
               className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors capitalize whitespace-nowrap ${
@@ -1455,7 +1455,7 @@ export default function AdminAgents() {
           ) : (
             <div className="bg-white rounded-2xl border border-[#DCE3F0] overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full">
+                <table className="ops-records w-full">
                   <thead>
                     <tr className="border-b border-[#F1F5F9]">
                       {["Business", "Contact", "Email", "Phone", "Date", "Status", "Actions"].map(h => (
@@ -1466,18 +1466,18 @@ export default function AdminAgents() {
                   <tbody className="divide-y divide-[#F8FAFC]">
                     {pending.map(app => (
                       <tr key={app.id} className="hover:bg-[#F8FAFC] transition-colors">
-                        <td className="px-4 py-3">
+                        <td data-field="Business" className="px-4 py-3">
                           <p className="font-bold text-[#0F172A] text-sm">{app.businessName}</p>
                           {app.city && <p className="text-xs text-[#94A3B8]">{[app.city, app.state].filter(Boolean).join(", ")}</p>}
                         </td>
-                        <td className="px-4 py-3 text-sm font-medium text-[#334155]">{app.contactPerson}</td>
-                        <td className="px-4 py-3 text-sm text-[#64748B]">{app.email}</td>
-                        <td className="px-4 py-3 text-sm text-[#64748B]">{app.phone}</td>
-                        <td className="px-4 py-3 text-xs text-[#94A3B8] whitespace-nowrap">{fmt(app.createdAt)}</td>
-                        <td className="px-4 py-3">
+                        <td data-field="Contact" className="px-4 py-3 text-sm font-medium text-[#334155]">{app.contactPerson}</td>
+                        <td data-field="Email" className="px-4 py-3 text-sm text-[#64748B]">{app.email}</td>
+                        <td data-field="Phone" className="px-4 py-3 text-sm text-[#64748B]">{app.phone}</td>
+                        <td data-field="Date" className="px-4 py-3 text-xs text-[#94A3B8] whitespace-nowrap">{fmt(app.createdAt)}</td>
+                        <td data-field="Status" className="px-4 py-3">
                           <span className="px-2 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700">pending</span>
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-field="Actions" className="px-4 py-3">
                           <div className="flex items-center gap-2">
                             <button onClick={() => setDialog({ type: "approve-app", app })}
                               className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors">
@@ -1695,7 +1695,7 @@ export default function AdminAgents() {
           ) : (
             <div className="bg-white rounded-2xl border border-[#DCE3F0] overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full">
+                <table className="ops-records w-full">
                   <thead>
                     <tr className="border-b border-[#F1F5F9]">
                       {["Business", "Contact", "Email", "Phone", "Date", "Reason", ""].map(h => (
@@ -1706,13 +1706,13 @@ export default function AdminAgents() {
                   <tbody className="divide-y divide-[#F8FAFC]">
                     {rejectedApps.map(app => (
                       <tr key={app.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-4 py-3 font-bold text-[#0F172A] text-sm">{app.businessName}</td>
-                        <td className="px-4 py-3 text-sm text-[#334155]">{app.contactPerson}</td>
-                        <td className="px-4 py-3 text-sm text-[#64748B]">{app.email}</td>
-                        <td className="px-4 py-3 text-sm text-[#64748B]">{app.phone}</td>
-                        <td className="px-4 py-3 text-xs text-[#94A3B8]">{fmt(app.createdAt)}</td>
-                        <td className="px-4 py-3 text-xs text-[#94A3B8]">{app.rejectionReason || "—"}</td>
-                        <td className="px-4 py-3">
+                        <td data-field="Business" className="px-4 py-3 font-bold text-[#0F172A] text-sm">{app.businessName}</td>
+                        <td data-field="Contact" className="px-4 py-3 text-sm text-[#334155]">{app.contactPerson}</td>
+                        <td data-field="Email" className="px-4 py-3 text-sm text-[#64748B]">{app.email}</td>
+                        <td data-field="Phone" className="px-4 py-3 text-sm text-[#64748B]">{app.phone}</td>
+                        <td data-field="Date" className="px-4 py-3 text-xs text-[#94A3B8]">{fmt(app.createdAt)}</td>
+                        <td data-field="Reason" className="px-4 py-3 text-xs text-[#94A3B8]">{app.rejectionReason || "—"}</td>
+                        <td data-field="Actions" className="px-4 py-3">
                           <button onClick={() => setDialog({ type: "confirm-delete-app", app })}
                             className="flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-red-50 text-red-400 hover:text-red-600 text-xs font-bold rounded-lg border border-[#E2E8F0] transition-colors">
                             <Trash2 className="w-3 h-3" />

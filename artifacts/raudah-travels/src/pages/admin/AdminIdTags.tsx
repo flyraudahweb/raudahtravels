@@ -616,7 +616,7 @@ export default function AdminIdTags() {
           <h1 className="text-2xl font-black text-[#0F172A]">ID Tags Generator</h1>
           <p className="text-[#64748B] text-sm mt-0.5">Generate printable landscape &amp; portrait ID cards for confirmed bookings</p>
         </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:[&>button]:min-h-11">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 [&>button]:min-h-11">
           <Button variant="outline" onClick={() => setPreviewMode(v => !v)} className="rounded-xl border-[#DCE3F0] gap-2">
             <Tag className="w-4 h-4" /> {previewMode ? "List View" : "Preview Cards"}
           </Button>

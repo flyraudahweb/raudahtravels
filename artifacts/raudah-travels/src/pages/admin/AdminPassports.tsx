@@ -481,7 +481,7 @@ export default function AdminPassports() {
       </div>
 
       {/* Filters */}
-      <div className="bg-white rounded-2xl border border-[#DCE3F0] shadow-sm p-4 space-y-3">
+      <div className="ops-filters bg-white rounded-2xl border border-[#DCE3F0] shadow-sm p-4 space-y-3">
         <div className="flex gap-3 flex-wrap">
           <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />

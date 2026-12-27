@@ -36,3 +36,7 @@ Use `--baseline-only` only for capturing pre-redesign references with the older 
 2. Reproduce with the standard command. Add an assertion for any missed issue and rerun the full checks after fixing it.
 3. Before release, also run the workspace typecheck, frontend production build, 22 protected suites and full API test suite described in the redesign tracker. Check real mobile browsers and test-mode auth/payment journeys separately.
 4. If an issue reaches production, restore the previous known-good Railway image and verify the affected route. For the code fix, revert just the UI phase commit on a clean branch or fix the affected component. Preserve unrelated work. No data migration is required by this UI phase.
+
+## Admin and staff
+
+Use `python qa/public-ui/check.py --admin-only` for focused checks. The full run includes the same scenarios. These synthetic roles cover overview shortcuts, mobile navigation, direct-link denial, the registration entry screen, ground staff tasks, standalone EHajj exit, visa selection and two-page ID card download. The fixtures cannot verify real staff permission grants or live data.

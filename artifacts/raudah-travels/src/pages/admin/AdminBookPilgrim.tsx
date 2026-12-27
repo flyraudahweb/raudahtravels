@@ -1,3 +1,4 @@
+import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
 import AgentPicker, { type BookingAgent } from "@/components/booking/AgentPicker";
@@ -114,35 +115,6 @@ async function submitPilgrim(data: any, scans: Map<string, Promise<unknown>>): P
 }
 
 
-
-function StepIndicator({ current }: { current: number }) {
-  return (
-    <div className="flex items-center justify-center gap-1 mb-8 flex-wrap">
-      {STEPS.map((s, i) => {
-        const Icon = s.icon;
-        const done   = current > s.id;
-        const active = current === s.id;
-        return (
-          <div key={s.id} className="flex items-center gap-1">
-            <div className="flex flex-col items-center gap-1">
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all ${done ? "bg-emerald-500" : active ? "bg-[#2D3199]" : "bg-[#F1F5F9]"}`}>
-                {done
-                  ? <CheckCircle2 className="w-4 h-4 text-white" />
-                  : <Icon className={`w-4 h-4 ${active ? "text-white" : "text-[#94A3B8]"}`} />}
-              </div>
-              <span className={`text-[10px] font-bold whitespace-nowrap ${active ? "text-[#2D3199]" : done ? "text-emerald-500" : "text-[#94A3B8]"}`}>
-                {s.label}
-              </span>
-            </div>
-            {i < STEPS.length - 1 && (
-              <div className={`w-8 h-0.5 mb-4 rounded-full ${done ? "bg-emerald-400" : "bg-[#F1F5F9]"}`} />
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 function FileUploadBox({
   label, accept, value, onChange, previewType = "image", folder = "documents",
@@ -1047,7 +1019,19 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
           </div>
         )}
         {step === 1 && canTakePayment && <div className="mb-5"><WalletApprovals /></div>}
-        <StepIndicator current={step} />
+        <div className="mb-5">
+          <div className="hidden lg:block">
+            <JourneyStepper steps={STEPS} current={step - 1} />
+          </div>
+          <div className="lg:hidden" aria-label="Registration progress">
+            <p className="mb-2 text-sm font-bold text-[#1C1F66]">Step {step} of {STEPS.length} · {STEPS[step - 1]?.label}</p>
+            <div className="flex gap-1.5">{STEPS.map(s => <span key={s.id} className={"h-1.5 flex-1 rounded-full " + (s.id <= step ? "bg-[#2D3199]" : "bg-slate-200")} />)}</div>
+          </div>
+        </div>
+        {selectedPkg && step > 1 && !batchMode && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm font-semibold text-[#1C1F66] lg:sticky lg:top-2 lg:z-10">
+          <span className="truncate" title={selectedPkg.name}>{selectedPkg.name}</span>
+          <span className="shrink-0 tabular-nums">₦{singleTotalPrice.toLocaleString()}</span>
+        </div>}
         {packageError && <div role="alert" className="my-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
           Packages could not be loaded. <Button variant="link" onClick={() => void retryPackages()}>Try again</Button>
         </div>}
@@ -1079,7 +1063,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                 {/* Tabs + Search row */}
                 <div className="flex flex-col sm:flex-row gap-3">
                   {/* Tabs */}
-                  <div className="flex rounded-xl bg-[#F1F5F9] p-1 gap-1 shrink-0">
+                  <div className="flex max-w-full snap-x overflow-x-auto rounded-xl bg-[#F1F5F9] p-1 gap-1 [&>button]:min-h-11 [&>button]:shrink-0 [&>button]:snap-start">
                     {([
                       { key: "all",   label: "All",   count: packages.length },
                       { key: "hajj",  label: "Hajj",  count: hajjCount  },
@@ -1122,17 +1106,18 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                         setTravel(t => ({ ...t, departureCity: "" }));
                       }}
                         className={`cursor-pointer rounded-2xl border-2 p-4 transition-all ${packageId === pkg.id ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] hover:border-[#2D3199]/30"}`}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 mb-1">
-                              <span className="font-black text-[#0F172A] truncate">{pkg.name}</span>
+                              <span className="font-black text-[#0F172A] break-words min-w-0">{pkg.name}</span>
                               <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${pkg.type === "hajj" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700"}`}>{pkg.type}</span>
                             </div>
                             <p className="text-xs text-[#64748B]">
-                              {pkg.type === "umrah" && pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate} · {pkg.capacity - pkg.currentBookings} slots left
+                              {pkg.type === "umrah" && pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate}
+                              {Number.isFinite(pkg.capacity) && Number.isFinite(pkg.currentBookings) && <> · {pkg.capacity - pkg.currentBookings} slots left</>}
                             </p>
                           </div>
-                          <div className="text-right shrink-0 ml-3">
+                          <div className="flex items-center justify-between sm:block sm:text-right shrink-0">
                             <p className="font-black text-[#2D3199] text-lg">₦{Number(pkg.price).toLocaleString()}</p>
                             {packageId === pkg.id && <CheckCircle2 className="w-5 h-5 text-[#2D3199] ml-auto mt-1" />}
                           </div>

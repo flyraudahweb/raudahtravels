@@ -203,7 +203,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
             </div>
           ) : (
             <div className="bg-white rounded-2xl border border-[#E2E8F0] overflow-hidden">
-              <table className="w-full text-sm text-left">
+              <table className="ops-records w-full text-sm text-left">
                 <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-xs font-black text-[#64748B] uppercase tracking-wider">
                   <tr>
                     <th className="px-5 py-3">Departure</th>
@@ -215,20 +215,20 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                 <tbody className="divide-y divide-[#E2E8F0]">
                   {[...dates].sort((a: any, b: any) => new Date(a.outbound).getTime() - new Date(b.outbound).getTime()).map((d: any) => (
                     <tr key={d.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="px-5 py-3">
+                      <td data-field="Departure" className="px-5 py-3">
                         <div className="font-bold text-[#0F172A]">{new Date(d.outbound).toLocaleDateString('en-GB')}</div>
                         <div className="text-xs text-[#64748B]">{d.outboundRoute}</div>
                         {d.islamicDate && <div className="text-[10px] text-amber-600 bg-amber-50 inline-block px-1.5 rounded mt-0.5">{d.islamicDate}</div>}
                       </td>
-                      <td className="px-5 py-3">
+                      <td data-field="Return" className="px-5 py-3">
                         <div className="font-bold text-[#0F172A]">{d.returnDate ? new Date(d.returnDate).toLocaleDateString('en-GB') : '-'}</div>
                         <div className="text-xs text-[#64748B]">{d.returnRoute}</div>
                         {d.islamicReturnDate && <div className="text-[10px] text-amber-600 bg-amber-50 inline-block px-1.5 rounded mt-0.5">{d.islamicReturnDate}</div>}
                       </td>
-                      <td className="px-5 py-3 font-semibold text-[#334155]">
+                      <td data-field="Airline" className="px-5 py-3 font-semibold text-[#334155]">
                         {d.airline || '-'}
                       </td>
-                      <td className="px-5 py-3">
+                      <td data-field="Actions" className="px-5 py-3">
                         <div className="flex justify-end gap-2">
                           <button onClick={() => setForm({
                             id: d.id,

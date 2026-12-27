@@ -2437,7 +2437,7 @@ export default function AdminPilgrims() {
       </div>
 
       {/* Search + filters */}
-      <div className="bg-white rounded-2xl border border-[#DCE3F0] shadow-sm p-4 space-y-3">
+      <div className="ops-filters bg-white rounded-2xl border border-[#DCE3F0] shadow-sm p-4 space-y-3">
         {/* Search bar */}
         <div className="flex items-center gap-2 bg-[#F8F9FF] border border-[#DCE3F0] rounded-xl px-3.5 py-2.5">
           <Search className="w-4 h-4 text-[#94A3B8] shrink-0" />

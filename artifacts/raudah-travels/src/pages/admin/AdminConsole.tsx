@@ -1,3 +1,4 @@
+import "./adminRecords.css";
 import { lazy, Suspense, useEffect } from "react";
 import { deskDraft } from "@/lib/deskDraft";
 import { Redirect, Switch, Route, useRoute, useLocation } from "wouter";
@@ -19,7 +20,7 @@ import {
   HardDrive, UsersRound, Code2, Banknote, BedDouble,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 
 const AdminOverview = lazy(() => import("./AdminOverview"));
 const AdminPackages = lazy(() => import("./AdminPackages"));
@@ -137,12 +138,14 @@ function NavItem({ href, label, icon: Icon, exact }: {
   return (
     <Link
       href={href}
+      aria-current={isActive ? "page" : undefined}
+      aria-label={label}
       title={collapsed ? label : undefined}
       className={`group relative flex items-center gap-3 rounded-xl transition-all duration-200 text-sm font-medium
         ${collapsed ? "justify-center px-0 py-2.5 mx-1" : "px-4 py-2.5"}
         ${isActive
           ? "bg-white text-[#2D3199] shadow-[0_2px_12px_rgba(255,255,255,0.15)]"
-          : "text-white/60 hover:bg-white/8 hover:text-white"
+          : "text-white/80 hover:bg-white/8 hover:text-white"
         }`}
     >
       {isActive && !collapsed && (
@@ -151,7 +154,7 @@ function NavItem({ href, label, icon: Icon, exact }: {
       {isActive && collapsed && (
         <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-5 bg-[#FF3B00] rounded-r-full" />
       )}
-      <Icon className={`w-4 h-4 shrink-0 ${isActive ? "text-[#2D3199]" : "text-white/50 group-hover:text-white"}`} />
+      <Icon className={`w-4 h-4 shrink-0 ${isActive ? "text-[#2D3199]" : "text-white/75 group-hover:text-white"}`} />
       {!collapsed && <span className="flex-1 truncate">{label}</span>}
       {!collapsed && isActive && <ChevronRight className="w-3 h-3 text-[#2D3199]/50 shrink-0" />}
     </Link>
@@ -166,13 +169,14 @@ function NavGroup({ group }: { group: NavGroupDef }) {
     <div>
       {!collapsed ? (
         <button
+          aria-expanded={!sectionCollapsed}
           onClick={() => setSectionCollapsed(c => !c)}
           className="w-full flex items-center justify-between px-4 mb-1 group"
         >
-          <p className="text-[9px] font-black text-white/25 uppercase tracking-[0.18em]">{group.label}</p>
+          <p className="text-[10px] font-bold text-white/75 uppercase tracking-[0.18em]">{group.label}</p>
           {sectionCollapsed
-            ? <ChevronDown className="w-3 h-3 text-white/20 group-hover:text-white/40" />
-            : <ChevronUp className="w-3 h-3 text-white/20 group-hover:text-white/40" />}
+            ? <ChevronDown className="w-3 h-3 text-white/70 group-hover:text-white" />
+            : <ChevronUp className="w-3 h-3 text-white/70 group-hover:text-white" />}
         </button>
       ) : (
         <div className="flex justify-center mb-1 mt-1">
@@ -204,13 +208,13 @@ function MobileNavItem({ href, label, icon: Icon, exact }: {
   const isActive = exact ? isExact : (isExact || isNested);
 
   return (
-    <Link href={href} className="flex-1 flex flex-col items-center justify-center gap-1 py-2">
+    <Link href={href} aria-current={isActive ? "page" : undefined} className="flex-1 flex flex-col items-center justify-center gap-1 py-2">
       <div className={`w-12 h-7 rounded-full flex items-center justify-center transition-all duration-200 ${
         isActive ? "bg-[#2D3199]" : ""
       }`}>
-        <Icon className={`w-[18px] h-[18px] transition-colors ${isActive ? "text-white" : "text-[#94A3B8]"}`} />
+        <Icon className={`w-[18px] h-[18px] transition-colors ${isActive ? "text-white" : "text-[#52627A]"}`} />
       </div>
-      <span className={`text-[10px] font-bold transition-colors ${isActive ? "text-[#2D3199]" : "text-[#94A3B8]"}`}>
+      <span className={`text-[10px] font-bold transition-colors ${isActive ? "text-[#2D3199]" : "text-[#52627A]"}`}>
         {label}
       </span>
     </Link>
@@ -224,8 +228,8 @@ function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open
         <div className="flex flex-col overflow-hidden rounded-t-3xl" style={{ maxHeight: "80dvh" }}>
           <div className="flex items-center justify-between px-5 pt-5 pb-3 border-b border-[#F1F5F9] shrink-0">
             <div>
-              <p className="text-[10px] font-black text-[#94A3B8] uppercase tracking-widest mb-0.5">Admin Portal</p>
-              <h2 className="text-base font-black text-[#0F172A]">All Sections</h2>
+              <p className="text-[10px] font-black text-[#52627A] uppercase tracking-widest mb-0.5">Workspace</p>
+              <SheetTitle className="text-base font-black text-[#0F172A]">All Sections</SheetTitle>
             </div>
           </div>
           <div className="overflow-y-auto px-4 py-4 pb-[calc(2rem+var(--raudah-safe-bottom))] space-y-5">
@@ -234,7 +238,7 @@ function AdminMoreSheet({ open, onClose, navGroups, mobileNav, signOut }: { open
               if (items.length === 0) return null;
               return (
                 <div key={group.label}>
-                  <p className="text-[10px] font-black text-[#94A3B8] uppercase tracking-[0.18em] mb-2 px-1">{group.label}</p>
+                  <p className="text-[10px] font-black text-[#52627A] uppercase tracking-[0.18em] mb-2 px-1">{group.label}</p>
                   <div className="space-y-0.5">
                     {items.map(item => {
                       const Icon = item.icon;
@@ -333,7 +337,11 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
 
   const allowedLinks = new Set(NAV_GROUPS.flatMap(group => group.items.map(item => item.href)));
   const mobileNav = isStaffOnly
-    ? [{ href: "/admin/ground-staff", label: "Ground Staff", icon: BedDouble }, ...MOBILE_NAV]
+    ? [{ href: "/admin/ground-staff", label: "Ground Staff", icon: BedDouble }, ...MOBILE_NAV,
+        { href: "/admin/book-pilgrim", label: "Register", icon: UserPlus },
+        { href: "/admin/visa-management", label: "Visas", icon: ShieldCheck },
+        { href: "/admin/ai-registrations", label: "Channels", icon: MessageCircle },
+        { href: "/admin/support", label: "Support", icon: MessageSquare }]
         .filter(item => allowedLinks.has(item.href)).slice(0, 4)
     : MOBILE_NAV;
   const currentPage = location.replace(/\/+$/, "");
@@ -352,21 +360,23 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
   }
   // Document Library checks its own department grants. For console pages use
   // the same assignment for direct links as for the sidebar and mobile tabs.
+  const section = NAV_GROUPS.find(group => group.items.some(item => item.href === currentPage));
+  const pageLabel = section?.items.find(item => item.href === currentPage)?.label;
   const unassigned = isStaffOnly && currentPage !== "/admin/document-library" && !allowedLinks.has(currentPage);
 
   return (
     <SidebarCtx.Provider value={collapsed}>
-      <div className="flex min-h-screen bg-[#F0F2FF]">
+      <div className="flex min-h-screen bg-[#F6F8FE]">
 
         {/* ── Mobile top header ── */}
         <header className="raudah-safe-header md:hidden fixed top-0 left-0 right-0 h-14 z-30 flex items-center justify-between px-4 print:hidden"
           style={{ background: "linear-gradient(135deg, #12145C 0%, #1E2270 100%)" }}>
           <Link href="/" className="flex items-center gap-2.5">
             <img src="/logo.png" alt="Raudah" className="h-7 w-auto object-contain" style={{ filter: "brightness(0) invert(1)" }} />
-            <span className="text-white/40 text-[9px] uppercase tracking-[0.15em] font-semibold">Admin</span>
+
           </Link>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] bg-[#FF3B00]/20 text-[#FF3B00] px-2 py-0.5 rounded-full font-bold capitalize">
+            <span className="text-[10px] bg-[#FF3B00]/20 text-[#FFB693] px-2 py-0.5 rounded-full font-bold capitalize">
               {profile?.role?.replace(/_/g, " ")}
             </span>
             <Avatar className="h-8 w-8 ring-2 ring-white/20">
@@ -391,16 +401,17 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
             {!collapsed && (
               <Link href="/" className="flex items-center gap-2 min-w-0">
                 <img src="/logo.png" alt="Raudah" className="h-8 w-auto object-contain shrink-0" style={{ filter: "brightness(0) invert(1)" }} />
-                <span className="text-white/35 text-[9px] uppercase tracking-[0.15em] font-semibold whitespace-nowrap">Admin</span>
+                <span className="text-white/80 text-[10px] uppercase tracking-[0.15em] font-semibold whitespace-nowrap">{isStaffOnly ? "Staff" : "Admin"}</span>
               </Link>
             )}
 
             {/* Toggle button */}
             <button
+              aria-expanded={!collapsed}
               onClick={toggleCollapsed}
               title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               className={`relative flex items-center justify-center rounded-xl transition-all duration-200
-                text-white/40 hover:text-white hover:bg-white/10 w-8 h-8 shrink-0
+                text-white/80 hover:text-white hover:bg-white/10 w-8 h-8 shrink-0
                 ${collapsed ? "" : "ml-2"}`}
             >
               {collapsed
@@ -423,7 +434,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
                 </Avatar>
                 <div className="flex-1 min-w-0">
                   <p className="font-bold text-white text-xs truncate">{profile?.fullName || user?.fullName}</p>
-                  <span className="text-[9px] bg-[#FF3B00]/20 text-[#FF3B00] px-1.5 py-0.5 rounded-full font-bold capitalize tracking-wide">
+                  <span className="text-[9px] bg-[#FF3B00]/20 text-[#FFB693] px-1.5 py-0.5 rounded-full font-bold capitalize tracking-wide">
                     {profile?.role?.replace(/_/g, " ")}
                   </span>
                 </div>
@@ -452,27 +463,27 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
             {!collapsed ? (
               <>
                 <Link href="/"
-                  className="flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm text-white/50 hover:bg-white/8 hover:text-white transition-all font-medium">
+                  className="flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm text-white/75 hover:bg-white/8 hover:text-white transition-all font-medium">
                   <Home className="w-4 h-4 shrink-0" /> Main Website
                 </Link>
                 <button
                   onClick={() => signOut({ redirectUrl: basePath || "/" })}
                   data-testid="button-admin-signout"
-                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm text-white/50 hover:bg-[#FF3B00]/15 hover:text-[#FF3B00] transition-all font-medium group">
+                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm text-white/75 hover:bg-[#FF3B00]/15 hover:text-[#FF3B00] transition-all font-medium group">
                   <LogOut className="w-4 h-4 shrink-0 group-hover:text-[#FF3B00]" /> Sign Out
                 </button>
               </>
             ) : (
               <>
                 <Link href="/" title="Main Website"
-                  className="flex justify-center items-center py-2.5 rounded-xl text-white/50 hover:bg-white/8 hover:text-white transition-all">
+                  className="flex justify-center items-center py-2.5 rounded-xl text-white/75 hover:bg-white/8 hover:text-white transition-all">
                   <Home className="w-4 h-4" />
                 </Link>
                 <button
                   onClick={() => signOut({ redirectUrl: basePath || "/" })}
                   title="Sign Out"
                   data-testid="button-admin-signout"
-                  className="w-full flex justify-center items-center py-2.5 rounded-xl text-white/50 hover:bg-[#FF3B00]/15 hover:text-[#FF3B00] transition-all group">
+                  className="w-full flex justify-center items-center py-2.5 rounded-xl text-white/75 hover:bg-[#FF3B00]/15 hover:text-[#FF3B00] transition-all group">
                   <LogOut className="w-4 h-4" />
                 </button>
               </>
@@ -482,7 +493,26 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
 
         {/* ── Content ── */}
         <main className={`flex-1 ${location.replace(/\/+$/, "") === "/admin/ota-api" ? "overflow-visible min-w-0" : "overflow-auto"} raudah-safe-main pb-24 md:pb-0 pt-14 md:pt-0 print:!ml-0 min-h-screen transition-[margin] duration-300 ease-in-out ${mainMl}`}>
-          <div className="max-w-6xl mx-auto px-4 md:px-8 py-8">
+          {pageLabel && <header className="hidden border-b border-[#DCE3F0] bg-white md:block print:!hidden">
+            <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-8 text-sm">
+              <div className="flex items-center gap-2 font-semibold text-slate-600">
+                {section?.label}<ChevronRight size={16} aria-hidden /><strong className="text-[#1C1F66]">{pageLabel}</strong>
+              </div>
+              <div className="flex items-center gap-4 font-semibold text-[#2D3199]">
+                {NAV_GROUPS.flatMap(group => group.items).filter(item =>
+                  item.href !== currentPage && ["/admin/payments", "/admin/visa-management", "/admin/ai-registrations", "/admin/support"].includes(item.href)
+                ).map(({ href, label, icon: Icon }) => (
+                  <Link key={href} href={href} title={label} aria-label={label} className="hidden size-11 items-center justify-center rounded-xl hover:bg-indigo-50 lg:flex">
+                    <Icon size={19} />
+                  </Link>
+                ))}
+                <a href="/Raudah_Travels_Staff_Training_Manual.pdf" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#EEF0FF] px-4 text-xs">
+                  <BookOpen size={16} />Staff Training Manual
+                </a>
+              </div>
+            </div>
+          </header>}
+          <div className="max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-7">
             {unassigned ? (
               <p className="rounded-xl bg-white p-5 text-sm text-slate-700">
                 {currentPage === "/admin" ? "Choose an assigned page from the menu." : "Ask an administrator for access to this page."}
@@ -494,7 +524,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/ota-follow-ups" component={AdminOtaFollowups} />
               <Route path="/admin/ota-reservations" component={AdminOtaReservations} />
               <Route path="/admin/ota-api" component={AdminOtaApi} />
-              <Route path="/admin"              component={AdminOverview} />
+              <Route path="/admin"              ><AdminOverview allowedLinks={allowedLinks} /></Route>
               <Route path="/admin/ground-staff" component={AdminGroundStaff} />
               <Route path="/admin/packages"     component={AdminPackages} />
               <Route path="/admin/bookings"     component={AdminBookings} />
@@ -538,9 +568,9 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <button onClick={() => setMoreOpen(true)}
                 className="flex-1 flex flex-col items-center justify-center gap-1 py-2">
                 <div className={`w-12 h-7 rounded-full flex items-center justify-center transition-all duration-200 ${moreOpen ? "bg-[#2D3199]" : ""}`}>
-                  <LayoutGrid className={`w-[18px] h-[18px] transition-colors ${moreOpen ? "text-white" : "text-[#94A3B8]"}`} />
+                  <LayoutGrid className={`w-[18px] h-[18px] transition-colors ${moreOpen ? "text-white" : "text-[#52627A]"}`} />
                 </div>
-                <span className={`text-[10px] font-bold transition-colors ${moreOpen ? "text-[#2D3199]" : "text-[#94A3B8]"}`}>More</span>
+                <span className={`text-[10px] font-bold transition-colors ${moreOpen ? "text-[#2D3199]" : "text-[#52627A]"}`}>More</span>
               </button>
             </div>
           </div>
