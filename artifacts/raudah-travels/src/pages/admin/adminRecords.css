@@ -82,5 +82,6 @@
 /* Keep profile tabs and controls reachable on short phones and at high zoom. */
 @media screen and (max-height: 46rem) {
   .ops-panel:has(> .ops-profile-banner) { display: block; }
+  .ops-panel:has(> .ops-profile-banner) > .ops-panel-close { position: fixed; }
   .ops-panel > .ops-profile-banner + .ops-panel-body { overflow-y: visible; }
 }

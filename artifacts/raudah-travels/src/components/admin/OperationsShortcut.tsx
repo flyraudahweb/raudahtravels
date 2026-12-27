@@ -33,14 +33,14 @@ function subscribe(notify: () => void) {
   return () => media.removeEventListener("change", notify);
 }
 
-export function OperationsShortcut({ href, label, icon: Icon, accountId }: {
-  href: string; label: string; icon: LucideIcon; accountId: string;
+export function OperationsShortcut({ href, label, icon: Icon, accountId, canCount }: {
+  href: string; label: string; icon: LucideIcon; accountId: string; canCount: boolean;
 }) {
   const visible = useSyncExternalStore(subscribe, () => window.matchMedia(desktop).matches, () => false);
   const queue = queues[href];
   const query = useQuery({
     queryKey: ["operations-count", accountId, href],
-    enabled: visible && !!accountId && !!queue,
+    enabled: canCount && visible && !!accountId && !!queue,
     queryFn: async ({ signal }) => {
       const response = await fetch(queue.path, { credentials: "include", cache: "no-store", signal });
       if (!response.ok) throw new Error("Queue unavailable");
@@ -52,10 +52,10 @@ export function OperationsShortcut({ href, label, icon: Icon, accountId }: {
     },
     retry: false,
     staleTime: 15000,
-    refetchInterval: visible ? 60000 : false,
+    refetchInterval: canCount && visible ? 60000 : false,
     gcTime: 0,
   });
-  const count = query.isSuccess ? query.data : undefined;
+  const count = canCount && query.isSuccess ? query.data : undefined;
   const title = count === undefined ? label : `${label} · ${count} ${queue.description}`;
   return (
     <Link href={href === "/admin/ai-registrations" ? href + "?tab=conversations" : href}

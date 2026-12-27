@@ -10,6 +10,7 @@ CASES = {
     **CHANNEL_CASES,
     "ops": "Admin overview and shortcuts",
     "summaryonly": "Overview-only role, no other department requests",
+    "specialty": "Specialty navigation without a personal ticket count",
     "bookingpanel": "Booking details, status editor, list position",
     "commissionpanel": "Read-only commission breakdown",
     "cashbook": "Payment history",
@@ -56,9 +57,11 @@ def response(case, path, package):
         hajj = dict(package, id="hajj-scheduled", name="Hajj from Kano", type="hajj",
                     capacity=30, packageDates=[flight])
         return dict(packages=[package, hajj])
+    if case == "specialty" and path == "/api/admin/staff/my-permissions":
+        return dict(permissions=["overview"], specialties=["visa"])
     if case == "summaryonly" and path == "/api/admin/staff/my-permissions":
         return dict(permissions=["overview"], specialties=[])
-    staff = case in ("field", "desk", "summaryonly")
+    staff = case in ("field", "desk", "summaryonly", "specialty")
     booking = dict(id="qa", fullName="Aminah Sample", reference="QA001", package=package,
                    status="confirmed", phone="08000000000", totalPrice=2400000, amountPaid=400000,
                    balance=2000000, pilgrimCount=1, createdAt="2026-12-23T08:00:00Z",
@@ -135,7 +138,13 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.keyboard.press("Escape")
         expect(page.locator(".ops-panel")).to_have_count(0)
 
-    if case == "summaryonly":
+    if case == "specialty":
+        visit("/admin", '[data-testid="page-admin-overview"]')
+        if page.viewport_size["width"] >= 1024:
+            expect(page.locator('main header a[href="/admin/support"]')).to_have_accessible_name("Support")
+        snap("specialty")
+        assert "/api/support/tickets" not in calls
+    elif case == "summaryonly":
         visit("/admin", '[data-testid="page-admin-overview"]')
         expect(page.get_by_text("Payments & support", exact=True)).to_be_visible()
         for route in ["payments", "bookings", "book-pilgrim", "support", "agents", "pilgrims", "packages"]:
@@ -178,7 +187,15 @@ def exercise(case, page, visit, snap, calls, mobile):
         visit("/admin/pilgrims", '[data-testid="row-pilgrim-qa"]')
         page.get_by_test_id("row-pilgrim-qa").click()
         panel("Pilgrim Profile", "pilgrim")
-        dismiss()
+        profile = page.locator(".ops-panel")
+        profile.evaluate("el => { el.scrollTop = el.scrollHeight; const body = el.querySelector('.ops-panel-body'); body.scrollTop = body.scrollHeight }")
+        close = profile.get_by_role("button", name="Close details")
+        snap("scrolled")
+        expect(close).to_be_in_viewport(ratio=1)
+        if mobile:
+            assert close.bounding_box()["y"] >= 44
+        close.click()
+        expect(profile).to_have_count(0)
         visit("/admin/agents", "button:has-text('Active Agents')")
         page.get_by_role("button", name="Active Agents").click()
         page.get_by_role("button", name="View Details & Clients").first.click(timeout=5000)

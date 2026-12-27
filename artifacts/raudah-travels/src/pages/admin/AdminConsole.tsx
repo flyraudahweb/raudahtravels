@@ -512,7 +512,9 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
                 {NAV_GROUPS.flatMap(group => group.items).filter(item =>
                   item.href !== currentPage && ["/admin/payments", "/admin/visa-management", "/admin/ai-registrations", "/admin/support"].includes(item.href)
                 ).map(({ href, label, icon: Icon }) => (
-                  <OperationsShortcut key={href} href={href} label={label} icon={Icon} accountId={profile.id} />
+                  <OperationsShortcut key={href} href={href} label={label} icon={Icon} accountId={profile.id}
+                    // Specialty access enables navigation, but only the full grant returns a department total.
+                    canCount={href !== "/admin/support" || !isStaffOnly || !!myPerms?.permissions?.includes("support_tickets")} />
                 ))}
                 <a href="/Raudah_Travels_Staff_Training_Manual.pdf" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#EEF0FF] px-4 text-xs">
                   <BookOpen size={16} />Staff Training Manual
