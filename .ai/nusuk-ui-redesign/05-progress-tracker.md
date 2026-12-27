@@ -83,6 +83,13 @@ Get-ChildItem "artifacts\raudah-travels\dist\public\assets" | Sort-Object Length
 
 ## 4. Session Handoff Log
 
+### 2026-12-27 — Slip typography and contact details · a0f7456
+
+- Ticket header, contact@flyraudah.com.ng in header and linked footer, shared WhatsApp and online PDF. Site-wide contact configuration unchanged.
+- API typecheck and build passed. All 49 focused receipt and WhatsApp tests passed in isolation, including signed status checks, archived/refunded payments and access checks. ZXing decoded both one- and two-page PDF examples at five scales each. These are simulated scans and test payments. Earlier dashboard QA unchanged, no frontend changes in this revision.
+- Local only. Separate child fare work remains outside this commit. Remote main was 45db70a at review.
+
+
 ### 2026-12-27 — Package booking slips · b62c3b2
 
 - Shared A4 renderer for verified package payments. WhatsApp uses the existing expiring Paystack media link. Online checkout provides PDF downloads, personal payment history and an email attachment where a receipt email is sent. A signed QR checks the current payment with no name or passport on the check page. Only the last three passport characters appear on the PDF.
