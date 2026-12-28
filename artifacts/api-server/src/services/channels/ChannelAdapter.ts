@@ -26,6 +26,9 @@ export interface NormalizedInboundMessage {
 }
 
 export interface OutboundReply {
+  schedulePreview?: boolean;
+  scheduleAirline?: string;
+  holdReminder?: { id: string; key: string; checkout: string | null; binding: string | null };
   paystackReceiptId?: string;
   journeyUpdate?: { reference: string; summary: string };
   template?: { name: string; language: string; parameters: string[] };

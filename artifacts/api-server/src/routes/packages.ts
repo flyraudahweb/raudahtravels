@@ -1,3 +1,4 @@
+import { scheduleAvailability } from "../services/registration/scheduleAvailability";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { db, packagesTable, packageDatesTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
@@ -206,6 +207,7 @@ router.get("/packages", async (req, res) => {
         })
       : [];
 
+    const withPlaces = await scheduleAvailability(db, openDates);
     const globalDates = openDates.filter((d) => d.packageId === null);
     const specificByPackage = new Map<string, (typeof packageDatesTable.$inferSelect)[]>();
     for (const d of openDates) {
@@ -220,7 +222,7 @@ router.get("/packages", async (req, res) => {
       const combined = p.type === "umrah" ? [...specific, ...globalDates] : specific;
       return toPackageResponse({
         ...p,
-        packageDates: sortOpenDates(combined),
+        packageDates: sortOpenDates(combined).map(date => withPlaces(p, date)),
       });
     });
 
@@ -263,9 +265,10 @@ router.get("/packages/:id", async (req, res) => {
     orderBy: asc(packageDatesTable.outbound),
   });
 
+  const withPlaces = await scheduleAvailability(db, openDates);
   return res.json(toPackageResponse({
     ...pkg,
-    packageDates: sortOpenDates(openDates),
+    packageDates: sortOpenDates(openDates).map(date => withPlaces(pkg, date)),
   }));
 });
 

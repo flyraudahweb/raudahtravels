@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("@workspace/db", () => ({
   db: {},
+  bookingsTable: {},
   otaBookingsTable: {},
   otaEventsTable: {},
   siteSettingsTable: {},
@@ -43,4 +44,23 @@ it("keeps independent OTA stages running while another stage is blocked or fails
   }
   await vi.advanceTimersByTimeAsync(60000);
   expect(notifications).toHaveBeenCalledTimes(2);
+});
+
+it("keeps expiring package holds while a reminder email is blocked", async () => {
+  vi.useFakeTimers();
+  const holds = await import("../src/services/payments/packageHolds");
+  let release!: () => void;
+  const reminder = vi.spyOn(holds, "maintainReminders").mockImplementation(() =>
+    new Promise<void>(resolve => { release = resolve; }));
+  const expiry = vi.spyOn(holds, "maintainPackageHolds").mockResolvedValue();
+  const stop = startOtaMaintenance();
+  try {
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(reminder).toHaveBeenCalledTimes(1);
+    expect(expiry).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    release?.();
+    vi.restoreAllMocks();
+  }
 });

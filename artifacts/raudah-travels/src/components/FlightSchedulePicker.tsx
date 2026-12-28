@@ -1,3 +1,4 @@
+import { aircraft } from "../../../api-server/src/lib/aircraft";
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, PlaneLanding, PlaneTakeoff } from "lucide-react";
 import { flightOrigin } from "@/lib/package-registration";
@@ -9,6 +10,8 @@ type Flight = {
   returnDate?: string | null;
   returnRoute?: string | null;
   airline?: string | null;
+  placesLeft?: number;
+  placesScope?: string;
 };
 
 const dateLabel = new Intl.DateTimeFormat("en-GB", {
@@ -54,30 +57,52 @@ function Itinerary({ flight, selected }: { flight: Flight; selected?: boolean })
   const start = calendarDate(flight.outbound);
   const end = calendarDate(flight.returnDate);
   const nights = start && end ? (end.getTime() - start.getTime()) / 86400000 : 0;
+  const [failed, setFailed] = useState("");
+  const photo = aircraft(flight.airline);
+  const places = flight.placesLeft;
+  const showPlaces = Number.isInteger(places) && places! >= 0 &&
+    (flight.placesScope === "departure" || flight.placesScope === "package");
   return (
-    <span className="@container block min-w-0 text-left [overflow-wrap:anywhere]">
-      <span className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700">
-        <span className="flex flex-wrap items-center gap-2">
-          {flight.airline?.trim() || "Flight schedule"}
-          {nights > 0 && <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">{nights} {nights === 1 ? "night" : "nights"}</span>}
+    <span className="@container block min-w-0 overflow-hidden rounded-[inherit] text-left [overflow-wrap:anywhere]">
+      <span className="relative isolate flex min-h-20 items-center overflow-hidden bg-gradient-to-r from-[#1C1F66] to-[#2D3199] px-3 py-3 text-white">
+        {failed !== photo && <img src={import.meta.env.BASE_URL + "schedules/" + photo + ".jpg"} alt="" loading="lazy" decoding="async"
+          onError={() => setFailed(photo)} className="absolute inset-y-0 right-0 -z-20 h-full w-[52%] object-cover object-center [mask-image:linear-gradient(to_right,transparent,black_55%)]" />}
+        <span aria-hidden className="absolute inset-0 -z-10 bg-[linear-gradient(90deg,#1C1F66_0%,#1C1F66_48%,transparent_84%)]" />
+        <span className="w-[57%] space-y-1">
+          <span className="block text-[11px] font-bold uppercase tracking-wider text-indigo-100">
+            {flight.outboundRoute ? "From " + routeLabel(flightOrigin(flight)) : "Flight schedule"}
+          </span>
+          <span className="block text-base font-bold leading-tight">{flight.airline?.trim() || "Airline pending"}</span>
+          {nights > 0 && <span className="block text-xs text-indigo-100">{nights} {nights === 1 ? "night" : "nights"}</span>}
         </span>
-        {selected ? (
-          <span className="flex items-center gap-1 text-emerald-800"><CheckCircle2 aria-hidden className="h-4 w-4" />Selected</span>
-        ) : <span className="rounded-lg bg-[#EEF0FF] px-3 py-1.5 font-bold text-[#2D3199] group-hover:bg-[#2D3199] group-hover:text-white">Select</span>}
       </span>
-      <span className="grid grid-cols-2 gap-2 divide-x divide-slate-200 [&>*:last-child]:pl-2">
+      <span className="grid grid-cols-2 gap-2 divide-x divide-indigo-100 px-3 py-3.5 [&>*:last-child]:pl-3">
         <Leg route={flight.outboundRoute} date={start} />
         <Leg returning route={flight.returnRoute} date={end} />
+      </span>
+      <span className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-indigo-200 px-3 py-2 text-xs font-semibold text-slate-600">
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {showPlaces && <span className="text-[#1C1F66]">{places} {flight.placesScope} {places === 1 ? "place" : "places"} left</span>}
+        </span>
+        {selected ? (
+          <span className="flex items-center gap-1 rounded-lg bg-indigo-100 px-3 py-2 font-bold text-[#1C1F66]"><CheckCircle2 aria-hidden className="h-4 w-4" />Selected</span>
+        ) : <span className="rounded-lg bg-[#EEF0FF] px-3 py-2 font-bold text-[#2D3199] group-hover:bg-[#2D3199] group-hover:text-white">Select</span>}
       </span>
     </span>
   );
 }
 
+function Credits() {
+  return <a className="block py-1 text-right text-xs text-slate-600 underline" target="_blank" rel="noopener noreferrer"
+    href={import.meta.env.BASE_URL + "schedules/credits.html"}>Aircraft photos &amp; credits</a>;
+}
+
 export function FlightSummary({ flight }: { flight?: Flight }) {
   if (!flight) return null;
   return (
-    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3">
+    <div className="rounded-2xl border border-[#2D3199] bg-white ring-2 ring-indigo-100">
       <Itinerary flight={flight} selected />
+      {aircraft(flight.airline) !== "aircraft" && <div className="px-3 pb-1"><Credits /></div>}
     </div>
   );
 }
@@ -124,10 +149,11 @@ function FlightChoices({ dates, choose }: { dates: Flight[]; choose: (id: string
       )}
       {options.slice(0, limit).map(flight => (
         <button key={flight.id} type="button" onClick={() => choose(flight.id)}
-          className="group block w-full rounded-xl border border-slate-300 bg-white p-3 transition-colors hover:border-[#2D3199] focus-visible:outline-2 focus-visible:outline-indigo-600">
+          className="group block w-full rounded-2xl border border-slate-200 bg-white shadow-sm transition-colors hover:border-[#2D3199] focus-visible:outline-2 focus-visible:outline-indigo-600">
           <Itinerary flight={flight} />
         </button>
       ))}
+      {options.slice(0, limit).some(f => aircraft(f.airline) !== "aircraft") && <Credits />}
       {options.length > limit && (
         <button type="button" onClick={() => setLimit(limit + pageSize)}
           className="flex min-h-11 w-full items-center justify-center gap-1 text-sm font-semibold text-[#2D3199]">
@@ -149,7 +175,7 @@ type PickerProps = {
 export default function FlightSchedulePicker({ unavailableCities, ...props }: PickerProps) {
   return (
     <div className="min-w-0">
-      <ScheduleOptions {...props} />
+      <ScheduleOptions {...props} dates={props.dates.filter(d => d.placesLeft !== 0)} />
       {!!props.dates.length && !!unavailableCities?.length && (
         <p className="mt-2 text-xs text-slate-600">
           {unavailableCities.map(routeLabel).join(", ")} · No upcoming flights

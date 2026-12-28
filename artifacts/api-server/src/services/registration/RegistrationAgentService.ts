@@ -1,6 +1,13 @@
+import { interpretCommand } from "./chatCommands";
+import { aircraft } from "../../lib/aircraft";
+import { scheduleAvailability } from "./scheduleAvailability";
+import { holdNotice } from "../payments/holdTiming";
 import { maskedPassport } from "./normalizers";
+import { botText } from "../channels/messageStyle";
+import { textCheck, inspectMedia } from "../payments/slipReader";
+import { checkPayment } from "../payments/channelChecks";
 import { registrationDb as db, runOutsideTransaction } from "./database";
-import { getRegistrationConfig } from "./config";
+import { getRegistrationConfig, getPublicTelegramUsername } from "./config";
 import { availablePackages } from "./packages";
 import { extractionFields, reviewFieldsSchema } from "./validation";
 import { imageMime } from "../channels/media";
@@ -156,22 +163,22 @@ const SELECT_AGENT_CB_RE = /^select_agent:([A-Za-z0-9_-]+)$/i;
 const PAY_PAYSTACK_CB_RE = /^pay_paystack:([A-Za-z0-9_-]+)$/i;
 const AGENT_PAY_PAYSTACK_CB_RE = /^agent_pay_paystack:([A-Za-z0-9_-]+)$/i;
 const AGENT_PAY_WALLET_CB_RE = /^agent_pay_wallet:([A-Za-z0-9_-]+)$/i;
-const PAY_MY_WALLET_CMD_RE = /^\/?pay_my_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const PAY_MY_WALLET_CMD_RE = /^\/pay_my_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const PAY_LINK_CMD_RE = /^\/?pay_link(?:\s+([A-Za-z0-9_-]+))?$/i;
 const REQ_WALLET_CB_RE = /^req_wallet:([A-Za-z0-9_-]+)$/i;
-const REQ_WALLET_CMD_RE = /^\/?request_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const REQ_WALLET_CMD_RE = /^\/request_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const WA_APP_CB_RE = /^wa_app:([A-Za-z0-9_-]+)(?::([0-9a-f]{16}))?$/i;
-const APPROVE_WALLET_CMD_RE = /^\/?approve_wallet(?:\s+([A-Za-z0-9_-]+))?(?:\s+(15m|1h|6h|24h))?$/i;
+const APPROVE_WALLET_CMD_RE = /^\/approve_wallet(?:\s+([A-Za-z0-9_-]+))?(?:\s+(15m|1h|6h|24h))?$/i;
 const WA_DEC_CB_RE = /^wa_dec:([A-Za-z0-9_-]+)$/i;
-const DECLINE_WALLET_CMD_RE = /^\/?decline_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
-const REVOKE_WALLET_CMD_RE = /^\/?revoke_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const DECLINE_WALLET_CMD_RE = /^\/decline_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const REVOKE_WALLET_CMD_RE = /^\/revoke_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const PAY_WAL_CB_RE = /^pay_wal:([A-Za-z0-9_-]+)$/i;
-const PAY_WALLET_CMD_RE = /^\/?pay_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
+const PAY_WALLET_CMD_RE = /^\/pay_wallet(?:\s+([A-Za-z0-9_-]+))?$/i;
 const APPROVALS_CMD_RE = /^\/?approvals$/i;
 
 const MENU_CMD_RE = /^\/?menu$/i;
 const HUMAN_HELP_CMD_RE =
-  /^(?:\/(?:human|support|help_human)|talk\s+to\s+(?:a\s+)?human|speak\s+(?:to|with)\s+(?:a\s+)?(?:staff|human|agent)|need\s+human\s+help)$/i;
+  /^(?:\/(?:human|support|help_human|payment_help|booking_help)|talk\s+to\s+(?:a\s+)?human|speak\s+(?:to|with)\s+(?:a\s+)?(?:staff|human|agent)|need\s+human\s+help)$/i;
 const BOT_RESUME_CMD_RE = /^\/?(bot|resume_bot)$/i;
 
 const BOOKING_CMD_RE = /^\/booking(?:\s+([A-Za-z0-9_-]+))?$/i;
@@ -790,6 +797,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor, channel: AiChannel): st
       : "4. Send the passport photo if prompted. Review the summary and tap 'Yes, submit'.",
     "",
     "Quick commands:",
+    "Try new, /new or @new. If you mistype a command, send the suggested spelling to use it.",
     "• /menu — Show the main menu anytime (keeps your active draft)",
     "• /new or /start — Start a new pilgrim registration (register as many as you need)",
     "• /bulk 3 — Register a group (2–20 pilgrims)",
@@ -826,10 +834,13 @@ function buildHelpGuideText(actor: ResolvedChannelActor, channel: AiChannel): st
         ]
       : []),
     "• /my — View recent registrations and references",
+    ...(process.env.CHANNEL_PAYMENT_CHECKS !== "false" ? ["• /verify — Check a payment by receipt photo, PDF or RDH reference"] : []),
     channel === "whatsapp" && actor.actorRole === "user"
       ? "• /track — Check payment, visa and ticket progress for your WhatsApp bookings"
       : "• /track — Show recent registration statuses and references",
     "• /ask — Ask any question about FlyRaudah packages, prices, office, or visas",
+    "• /booking_help — Ask staff for help completing your booking",
+    "• /payment_help — Request a staff payment check",
     "• /human — Pause bot & request live assistance from a FlyRaudah team member",
     "• /bot — Resume the automated assistant after human support",
     "• /status — See what details you've entered so far",
@@ -987,6 +998,30 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     effectiveCmd = await resolveTerminalFallbackQuickChoice(session, rawText);
   }
 
+  // Resolve exact menu choices first. Suggestions never run a command or
+  // replace pending quick choices, and never interpret uploaded media IDs.
+  const typed = msg.type === "text" && effectiveCmd === rawText;
+  const botName = typed && msg.channel === "telegram" && /^[/@]\w+@/.test(rawText)
+    ? getPublicTelegramUsername(await getRegistrationConfig()) : undefined;
+  const parsedCommand = typed ? interpretCommand(rawText, {
+    staff: isLinkedStaff(actor), hub: canUseBookingHub(actor),
+    agent: actor.actorRole === "agent", wallet: actor.canChargeApprovedWallet,
+    whatsapp: msg.channel === "whatsapp", botName, paused: session.humanTakeover,
+    expired: session.status === "expired",
+    freeText: sessionDataPre.awaitingDeptInput === "note" ||
+      Boolean(sessionDataPre.awaitingSpecialRequest || sessionDataPre.awaitingAgentSelect),
+  }) : undefined;
+  if (parsedCommand?.hint && !session.humanTakeover) {
+    const {created} = await recordMessage({
+      sessionId: session.id, direction:"inbound", type:"text",
+      channelMessageId: `${msg.channel}:${msg.channelMessageId}`, body: msg.text,
+    });
+    return { session, deduped: !created, reply: created ? {text: parsedCommand.hint} : undefined };
+  }
+  if (parsedCommand && !parsedCommand.hint) effectiveCmd = parsedCommand.command;
+  // The reminder worker reads the canonical opt-in/out command from message history.
+  const reminder = msg.type === "text" && /^(stop|\/stop_reminders|\/resume_reminders)$/i.test(effectiveCmd);
+
   const isBareStaffBookingRef =
     (msg.type === "text" || msg.type === "button") &&
     canUseBookingHub(actor) &&
@@ -1041,7 +1076,15 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         /^\/?(cancel|back)$/i.test(effectiveCmd)),
   );
 
-  const isIdentityOrMetaCommand =
+  // Classify before starting a fresh registration or saving anything as a passport.
+  const mediaCheck = (msg.type === "image" || msg.type === "document") && msg.mediaBase64;
+  const passportRetry = !session.humanTakeover && msg.type === "text" && effectiveCmd === "/passport_photo";
+  const detected = session.humanTakeover || process.env.CHANNEL_PAYMENT_CHECKS === "false" ? null
+    : mediaCheck ? await inspectMedia(Buffer.from(mediaCheck, "base64")).catch(() =>
+        msg.mediaMimeType === "application/pdf" || mediaCheck.startsWith("JVBERi0") ? {help:true as const} : "unclear" as const)
+    : !isBareStaffBookingRef && !isAwaitingDeptNote && msg.type === "text" ? textCheck(effectiveCmd) : null;
+  const slip = detected === "unclear" && Number(sessionDataPre.passportRetryUntil) > Date.now() ? null : detected;
+  const isIdentityOrMetaCommand = reminder || passportRetry || !!slip ||
     (msg.type === "text" || msg.type === "button") &&
     (LINK_CODE_RE.test(effectiveCmd) ||
       AGENT_CMD_RE.test(effectiveCmd) ||
@@ -1138,7 +1181,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     direction: "inbound",
     type: msg.type,
     channelMessageId: `${msg.channel}:${msg.channelMessageId}`,
-    body: msg.type === "text" || msg.type === "button" ? msg.text : undefined,
+    body: reminder ? effectiveCmd : msg.type === "text" || msg.type === "button" ? msg.text : undefined,
   });
   if (!created) {
     return { session, deduped: true };
@@ -1227,14 +1270,37 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     return { session, deduped: false, reply: built.reply };
   }
 
+  if (reminder) {
+    return { session, deduped: false, reply: { text: effectiveCmd.toLowerCase() === "/resume_reminders"
+      ? "Payment reminders resumed for this chat."
+      : "Payment reminders paused for this chat. Send /resume_reminders to turn them back on." } };
+  }
   const trimmedCmd = effectiveCmd;
+
+  if (passportRetry) {
+    session = await patchTransientSessionData(session,{passportRetryUntil:Date.now()+300_000});
+    return {session,deduped:false,reply:{text:"Please resend your passport photo within five minutes. Send /human if you need help."}};
+  }
+  if (mediaCheck && sessionDataPre.passportRetryUntil) {
+    session = await patchTransientSessionData(session,{passportRetryUntil:undefined});
+  }
+  if (slip === "unclear") {
+    return {session,deduped:false,reply:{text:"I couldn’t read that image. For a payment, send your booking or transaction reference. For a passport, send /passport_photo and upload it again. Send /human for staff help."}};
+  }
+  if (slip) {
+    const text = await checkPayment(slip, actor, msg);
+    return {session, deduped:false, reply:{text}};
+  }
 
   /* ── 1. Identity & Deep-Link Commands (ALWAYS checked before step answers!) ── */
 
   if (msg.type === "text" || msg.type === "button") {
     // 1a0. Human handoff request (/human, /support, /help_human, "talk to human", "speak to staff", "need human help")
     if (HUMAN_HELP_CMD_RE.test(trimmedCmd)) {
-      session = await flagSessionAssistance(session.id, "user_requested_human", {
+      const paymentReview = trimmedCmd.toLowerCase() === "/payment_help";
+      const reason = paymentReview ? "payment_review" :
+        trimmedCmd.toLowerCase() === "/booking_help" ? "booking_help" : "user_requested_human";
+      session = await flagSessionAssistance(session.id, reason, {
         humanTakeover: true,
       });
       const displayLabel =
@@ -1244,6 +1310,9 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         session.phone ||
         session.channelUserId;
       await notifyAssistanceStaff(session, displayLabel);
+      if (paymentReview) return {session, deduped:false, reply:{
+        text:"A staff member has been notified. Send your booking reference here for review. Please don’t pay again or share a PIN, password or card details. Send /bot to resume automated help. Your payment check will stay open.",
+      }};
       return {
         session,
         deduped: false,
@@ -1596,13 +1665,15 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
       const built = await buildReplyWithChoices(session, actor);
       session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
-      const soleDateLine = soleDate ? `\n✈️ Flight Schedule: ${formatFlightScheduleLine(soleDate)}` : "";
+      const soleDateLine = soleDate ? `\n✈️ Flight Schedule: ${selectedItinerary(soleDate)}` : "";
       return {
         session,
         deduped: false,
         reply: {
           text: `Selected Package: ${pkg.name} (${formatNaira(pkg.price)})${soleDateLine}\n\n${built.reply?.text || "Send a clear photo of the passport data page or type the pilgrim's full name."}`,
           buttons: built.reply?.buttons,
+          schedulePreview: !!soleDate,
+          scheduleAirline: soleDate?.airline ?? undefined,
           suppressButtonMenu: built.reply?.suppressButtonMenu,
         },
       };
@@ -2442,6 +2513,11 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
     }
     current = await handlePassportImage(current, msg.mediaBase64, msg.mediaMimeType, msg.channelMessageId);
+  } else if (trimmedCmd.toLowerCase() === "/manual_review" && session.passportImageR2Key &&
+      session.currentStep === "awaiting_passport_image" &&
+      (session.collectedData as Record<string,unknown>)?.scanNeedsHelp) {
+    await flagSessionAssistance(session.id, "ocr_failed");
+    current = await mergeCollectedData(session.id, {manualReview:true, confirmed:false, scanNeedsHelp:undefined});
   } else if ((msg.type === "text" || msg.type === "button") && trimmedCmd) {
     const curData = (current.collectedData as Record<string, any>) || {};
     if (curData.activeBookingId || curData.activeBookingAction || curData.awaitingDeptInput) {
@@ -2717,6 +2793,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           return { session: saved, deduped: false, reply: built.reply };
         }
       }
+    }
+
+    // An old interactive button can still be pressed after the user replaces a passport.
+    if (current.currentStep === "awaiting_confirmation" &&
+        (current.collectedData as Record<string,unknown>)?.manualReview &&
+        /^(?:agent_)?instant_book$/i.test(trimmedCmd)) {
+      return {session:current,deduped:false,reply:{text:"This passport needs a staff check. Send confirm to submit for review, or upload a clearer passport photo."}};
     }
 
     // Verified Staff Instant Direct Booking action at confirmation step
@@ -4521,6 +4604,8 @@ async function handleSpecialRequestInput(
 /* ── Flight Schedule Selection (package_dates) ─────────────────────────────── */
 
 interface OpenFlightDateRow {
+  placesLeft?: number;
+  placesScope?: string;
   id: string;
   outbound: string;
   returnDate: string;
@@ -4566,7 +4651,18 @@ function formatFlightScheduleLine(d: OpenFlightDateRow): string {
     `${d.outbound} – ${d.returnDate}`;
   const route = formatFlightRoute(d.outboundRoute);
   const airline = d.airline?.trim() || null;
-  return [windowLabel, route, airline].filter(Boolean).join(" · ");
+  const places = d.placesLeft == null ? null :
+    `${d.placesLeft} ${d.placesScope} ${d.placesLeft === 1 ? "place" : "places"} left`;
+  return [windowLabel, route, airline, places].filter(Boolean).join(" · ");
+}
+
+const FLIGHT_SELECTED = "✈️ Flight schedule selected:";
+
+function selectedItinerary(d: OpenFlightDateRow) {
+  const route = formatFlightRoute(d.returnRoute);
+  const photo = aircraft(d.airline);
+  const credit = photo === "aircraft" ? "" : "\nPhoto credits: https://flyraudah.com.ng/schedules/credits.html#" + photo;
+  return formatFlightScheduleLine(d) + (route ? "\nReturn: " + route : "") + credit;
 }
 
 function flightDateAction(dateId: string): string {
@@ -4594,7 +4690,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined): Pr
   }
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, packageId),
-    columns: { id: true, name: true, type: true },
+    columns: { id: true, name: true, type: true, capacity: true, currentBookings: true, isActive: true, status: true },
   });
   if (!pkg) return { pkg: null, dates: [] };
 
@@ -4603,6 +4699,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined): Pr
   const rows = await db
     .select({
       id: packageDatesTable.id,
+      capacity: packageDatesTable.capacity,
       outbound: packageDatesTable.outbound,
       returnDate: packageDatesTable.returnDate,
       outboundRoute: packageDatesTable.outboundRoute,
@@ -4628,7 +4725,8 @@ async function getAvailableFlightDates(packageId: string | null | undefined): Pr
       asc(packageDatesTable.createdAt),
     );
 
-  return { pkg, dates: rows };
+  const withPlaces = await scheduleAvailability(db, rows);
+  return { pkg, dates: rows.map(row => withPlaces(pkg, row)).filter(d => !("placesLeft" in d) || d.placesLeft !== 0) };
 }
 
 async function resolvePackageDatePatch(packageId: string): Promise<{
@@ -4657,7 +4755,8 @@ async function resolvePackageDatePatch(packageId: string): Promise<{
         awaitingFlightDate: undefined,
         flightDatePage: undefined,
         flightDateMenu: undefined,
-        lastFeedback: `✈️ Flight schedule selected: ${formatFlightScheduleLine(sole)}`,
+        scheduleAirline: sole.airline ?? null,
+        lastFeedback: `${FLIGHT_SELECTED} ${selectedItinerary(sole)}`,
       },
     };
   }
@@ -4944,7 +5043,8 @@ async function handleFlightDateInput(
     agentPage: undefined,
     confirmed: false,
     quickChoices: undefined,
-    lastFeedback: `✈️ Flight schedule selected: ${formatFlightScheduleLine(chosen)}`,
+    scheduleAirline: chosen.airline ?? null,
+    lastFeedback: `${FLIGHT_SELECTED} ${selectedItinerary(chosen)}`,
   });
   const built = await buildReplyWithChoices(updated, actor);
   const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
@@ -5042,6 +5142,7 @@ async function renderStaffBookingHubCard(
       ? [
           "",
           "Quick commands:",
+    "Try new, /new or @new. If you mistype a command, send the suggested spelling to use it.",
           ...(canVisa ? [`• /visa ${card.reference} approved`] : []),
           ...(canPassport ? [`• /passport ${card.reference} verified`] : []),
           `• /handoff ${card.reference} visa`,
@@ -6085,9 +6186,7 @@ async function handleStaffInstantBook(
           ...(pkg ? [`• Package: ${pkg.name} (${formatBookingAmount(booking.totalPrice)})`] : []),
           ...staffSpecialLines,
           ...(dupNote ? [dupNote] : []),
-          ...(booking.capacityHoldExpiresAt
-            ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
-            : []),
+          ...holdNotice(booking.capacityHoldExpiresAt),
           "",
           staffBalanceNgn > 0
             ? "If online payment is enabled, a Paystack checkout link will follow right here."
@@ -6581,9 +6680,7 @@ async function handleAgentInstantBook(
         `• Agency: ${agencyDisplay}`,
         `• Agency Net Amount: ${formattedNet}`,
         ...(walletBalance !== null ? [`• Your Agent Wallet Balance: ${formatBookingAmount(walletBalance)}`] : []),
-        ...(booking.capacityHoldExpiresAt
-          ? ["• Payment Hold: Complete payment within 24 hours so the reserved slot is not automatically released."]
-          : []),
+        ...holdNotice(booking.capacityHoldExpiresAt),
         ...batchSummaryLines,
         "",
         netAmountNgn > 0 ? "How would you like to pay right now?" : "No payment is due for this booking.",
@@ -6921,7 +7018,7 @@ async function handleNormalUserSmartAutoApprove(
           ...userPkgInfoLines,
           ...userSpecialLines,
           ...(userBalanceNgn > 0
-            ? ["• Your full-amount Paystack payment link is on its way right here. Complete payment within 24 hours to secure this slot."]
+            ? ["• Your full-amount Paystack payment link is on its way right here.", ...holdNotice(booking.capacityHoldExpiresAt)]
             : ["• No payment is due for this booking."]),
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
@@ -6946,7 +7043,7 @@ async function handleNormalUserSmartAutoApprove(
         "",
         ...(userBalanceNgn > 0
           ? [
-              "⏳ Please complete payment within 24 hours to secure your slot (unpaid slots are released automatically after 24 hours).",
+              ...holdNotice(booking.capacityHoldExpiresAt),
               "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
             ]
           : ["No payment is due for this booking."]),
@@ -6959,6 +7056,21 @@ async function handleNormalUserSmartAutoApprove(
 /* ── Reply Builder (with numbered quick-choices metadata) ─────────────────── */
 
 async function buildReplyWithChoices(
+  session: AiRegistrationSession,
+  actor: ResolvedChannelActor,
+  showWelcomeGuide = false,
+) {
+  const built = await buildReplyContent(session, actor, showWelcomeGuide);
+  if (built.reply?.text.includes(FLIGHT_SELECTED) &&
+      (built.sessionPatch?.packageDateId || (session.collectedData as Record<string, unknown> | null)?.packageDateId)) {
+    built.reply.schedulePreview = true;
+    const source = built.sessionPatch?.packageDateId ? built.sessionPatch : session.collectedData as Record<string, unknown> | null;
+    if (typeof source?.scheduleAirline === "string") built.reply.scheduleAirline = source.scheduleAirline;
+  }
+  return built;
+}
+
+async function buildReplyContent(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
   showWelcomeGuide = false,
@@ -7019,12 +7131,13 @@ async function buildReplyWithChoices(
         if (depCity) data.departureCity = depCity;
         sessionPatch = {
           packageDateId: sole.id,
+          scheduleAirline: sole.airline ?? null,
           departureCity: depCity,
           awaitingFlightDate: undefined,
           flightDatePage: undefined,
           flightDateMenu: undefined,
         };
-        feedbackPrefix = `${feedbackPrefix}✈️ Flight schedule selected: ${formatFlightScheduleLine(sole)}\n\n`;
+        feedbackPrefix = `${feedbackPrefix}${FLIGHT_SELECTED} ${selectedItinerary(sole)}\n\n`;
       } else if (pkg && dates.length > 0 && (data.awaitingFlightDate || dates.length >= 2)) {
         const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
         const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
@@ -7213,7 +7326,8 @@ async function buildReplyWithChoices(
       const warnPrefix = feedbackPrefix ? `⚠️ ${feedbackPrefix}` : "";
       return {
         reply: {
-          text: `${warnPrefix}Step 4 of 4${bulkTag} — Please send a clear photo of the passport's data page (good lighting, all 4 corners visible, no glare).`,
+          text: `${warnPrefix}Step 4 of 4${bulkTag} — Please send a clear photo of the passport's data page (good lighting, all 4 corners visible, no glare).` +
+            (data.scanNeedsHelp ? "\n\nOr send /manual_review to have staff check the uploaded page. Send /human for help." : ""),
         },
         hadFeedback,
         ...(sessionPatch ? { sessionPatch } : {}),
@@ -7289,7 +7403,11 @@ async function buildReplyWithChoices(
 
       const summaryLines = [
         ...(feedbackPrefix ? [feedbackPrefix.trim(), ""] : []),
-        `Final Check${bulkTag} — Please review and confirm:`,
+        ...(data.manualReview ? [
+          botText(session.channel, "Passport review needed"),
+          "Send confirm for a staff check, upload a clearer photo, or send /human for help. Please keep passport details out of chat.", "",
+        ] : []),
+        `${botText(session.channel, "Final Check")}${bulkTag} — ${botText(session.channel, "Please review and confirm:")}`,
         `• Name: ${data.fullName || "—"}`,
         `• Phone: ${data.phone || "—"}`,
         `• Package: ${packageDisplay}`,
@@ -7350,7 +7468,11 @@ async function buildReplyWithChoices(
         label: hasAnySpecial ? "✨ Edit Special Request" : "✨ Add Special Request",
       };
 
-      const buttons = actor.canDirectBook
+      const buttons = data.manualReview ? [
+        {id:"confirm",label:"Submit for review"},
+        {id:"/human",label:"Ask staff"},
+        session.channel === "whatsapp" ? specialBtnWa : specialBtnTg,
+      ] : actor.canDirectBook
         ? session.channel === "whatsapp"
           ? [
               { id: "instant_book", label: "Confirm & Book Now" },
@@ -7684,7 +7806,18 @@ async function handlePassportImage(
 
   let current = await attachPassportImage(session.id, { r2Key, hash });
 
+  // A replacement page must never inherit the previous document's identity.
+  const oldFields: Record<string, unknown> = {};
+  if (session.extractionResult) {
+    const previous = extractionFields(session.extractionResult as Record<string, unknown>);
+    const saved = session.collectedData as Record<string, unknown>;
+    for (const [key, value] of Object.entries(previous)) {
+      if (key !== "fullName" && typeof value === "string" && saved?.[key] === value.trim()) oldFields[key] = undefined;
+    }
+  }
   current = await mergeCollectedData(session.id, {
+    ...oldFields,
+    scanNeedsHelp: undefined,
     passportExtracted: false,
     manualReview: false,
     confirmed: false,
@@ -7692,9 +7825,12 @@ async function handlePassportImage(
     lastFeedback: undefined,
   });
 
-  const outcome = await extractPassport(mediaBase64, mime);
+  const outcome: Awaited<ReturnType<typeof extractPassport>> =
+    await extractPassport(mediaBase64, mime).catch(() => ({ok:false, fallbackTriggered:true}));
 
-  if (!outcome.ok || !outcome.data) {
+  if (!outcome.ok || !outcome.data || typeof outcome.data.isAcceptableQuality !== "boolean" || (outcome.data.isAcceptableQuality &&
+      ![outcome.data.firstName, outcome.data.lastName, outcome.data.documentNumber,
+        outcome.data.dateOfBirth, outcome.data.dateOfExpiry].every(v => typeof v === "string" && v.trim()))) {
     await recordAudit(session.id, undefined, "extraction_failed", "system", {
       fallbackTriggered: outcome.fallbackTriggered,
       reason: outcome.fallbackReason ?? outcome.error?.message,
@@ -7705,14 +7841,14 @@ async function handlePassportImage(
         extractionResult: null,
         extractionProvider: null,
         fallbackTriggered: outcome.fallbackTriggered,
-        fallbackReason: "Providers unavailable",
+        fallbackReason: "Passport extraction unavailable or incomplete",
         extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1`,
       })
       .where(eq(aiRegistrationSessionsTable.id, session.id));
     await flagSessionAssistance(session.id, "ocr_failed");
     return mergeCollectedData(session.id, {
       manualReview: true,
-      lastFeedback: "Passport photo received! Our team will verify the details manually.",
+      lastFeedback: "Your passport photo was saved. We couldn’t read all the details.",
     });
   }
 
@@ -7726,6 +7862,8 @@ async function handlePassportImage(
     const [bumped] = await db
       .update(aiRegistrationSessionsTable)
       .set({
+        extractionResult: null,
+        extractionProvider: null,
         extractionAttempts: sql`${aiRegistrationSessionsTable.extractionAttempts} + 1`,
         updatedAt: new Date(),
       })
@@ -7734,7 +7872,7 @@ async function handlePassportImage(
     if ((bumped?.extractionAttempts ?? current.extractionAttempts + 1) >= 2) {
       await flagSessionAssistance(current.id, "ocr_failed");
     }
-    return mergeCollectedData(current.id, { lastFeedback: reason }, "system");
+    return mergeCollectedData(current.id, { lastFeedback: reason, scanNeedsHelp:true }, "system");
   }
 
   current = await recordExtractionResult(session.id, {
@@ -7743,6 +7881,9 @@ async function handlePassportImage(
     fallbackTriggered: outcome.fallbackTriggered,
     fallbackReason: outcome.fallbackReason,
   });
+  if (current.assistanceReason === "ocr_failed" && !current.humanTakeover) {
+    await clearSessionAssistance(session.id);
+  }
 
   const rawExtracted = extractionFields(outcome.data as unknown as Record<string, unknown>);
   const cleanExtracted: Record<string, unknown> = { lastFeedback: undefined };

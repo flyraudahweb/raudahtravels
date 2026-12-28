@@ -1,3 +1,4 @@
+import { accountPhone, rolloutStart } from "../../lib/accountPhone";
 import { agentCommission } from "../commissions/rates";
 import { departureAvailable, unavailableDeparture } from "./departure";
 import { assistedPrice } from "./pricing";
@@ -111,6 +112,10 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
         return;
       }
     }
+    const contactPhone = accountPhone(input.phone);
+    if (rolloutStart() !== null && !input.parentBookingId && !input.userId && !contactPhone && (input.source ?? "direct") === "direct") {
+      throw new RegistrationError("Enter the pilgrim’s phone number with country code.", 400);
+    }
     let parentRoom: string | null = null;
     if (input.parentBookingId) {
       const [parent] = await tx.select({ room: bookingsTable.roomPreference }).from(bookingsTable)
@@ -210,6 +215,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
         clerkUserId: `walkin-${walkinUuid}`,
         email: `walkin-${walkinUuid}@raudah.internal`,
         fullName: input.fullName || "Walk-in Pilgrim",
+        phone: contactPhone,
         role: "user",
       }).returning();
       userId = newProfile.id;

@@ -1,3 +1,5 @@
+import makkahSmall from "@/assets/images/hero-kaaba-640.webp";
+import madinahSmall from "@/assets/images/medina-mosque-640.webp";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronRight, Clock } from "lucide-react";
 import { Link } from "wouter";
@@ -89,6 +91,8 @@ export default function FeaturedHotelDestinations() {
             >
               <img
                 src={image}
+                srcSet={`${city === 0 ? makkahSmall : madinahSmall} 640w, ${image} 1408w`}
+                sizes="(max-width: 1280px) 48vw, 610px"
                 alt=""
                 loading="lazy"
                 decoding="async"

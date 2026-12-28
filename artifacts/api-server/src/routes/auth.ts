@@ -1,3 +1,4 @@
+import { enrolled, accountPhone } from "../lib/accountPhone";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { profilesTable } from "@workspace/db";
@@ -61,6 +62,7 @@ router.get("/auth/profile", async (req, res) => {
     email: profile.email,
     fullName: profile.fullName,
     phone: profile.phone,
+    needsPhone: enrolled(profile) && !accountPhone(profile.phone),
     avatarUrl: profile.avatarUrl,
     role: profile.role,
     accountStatus: profile.accountStatus,
@@ -86,11 +88,16 @@ router.put("/auth/profile", async (req, res) => {
     return res.status(400).json({ error: avatarCheck.error });
   }
 
+  const current = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, userId) });
+  const normalized = accountPhone(phone);
+  if (current && enrolled(current) && phone !== undefined && !normalized) {
+    return res.status(400).json({ error: "Enter a valid phone number including the country code." });
+  }
   const [updated] = await db
     .update(profilesTable)
     .set({
       fullName: fullName === undefined ? undefined : trimmedName,
-      phone,
+      phone: current && enrolled(current) ? normalized ?? undefined : phone,
       avatarUrl: avatarCheck.value,
       ninNumber,
       passportNumber,
@@ -135,10 +142,14 @@ router.post("/auth/profile/sync", async (req, res) => {
 
   // Prefer the authoritative Clerk-verified email server-side when Clerk is configured.
   // Never allow client-supplied email to overwrite an existing profile's email.
+  let verifiedPhone: string | null = null;
   let verifiedClerkEmail: string | null = null;
   if (process.env.CLERK_SECRET_KEY) {
     try {
       const clerkUser = await clerkClient.users.getUser(userId);
+      if (clerkUser?.primaryPhoneNumber?.verification?.status === "verified") {
+        verifiedPhone = accountPhone(clerkUser.primaryPhoneNumber.phoneNumber);
+      }
       const primary = clerkUser?.primaryEmailAddress;
       if (primary?.emailAddress && primary.verification?.status === "verified") {
         verifiedClerkEmail = primary.emailAddress.trim();
@@ -177,6 +188,7 @@ router.post("/auth/profile/sync", async (req, res) => {
       id: randomUUID(),
       clerkUserId: userId,
       email: insertEmail,
+      phone: verifiedPhone,
       fullName: initialName,
       avatarUrl: avatarCheck.value ?? null,
       role: "user",
@@ -202,6 +214,7 @@ router.post("/auth/profile/sync", async (req, res) => {
     email: profile.email,
     fullName: profile.fullName,
     phone: profile.phone,
+    needsPhone: enrolled(profile) && !accountPhone(profile.phone),
     avatarUrl: profile.avatarUrl,
     role: profile.role,
     accountStatus: profile.accountStatus,

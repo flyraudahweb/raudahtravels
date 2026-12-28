@@ -4,6 +4,8 @@ from PIL import Image
 from playwright.sync_api import expect
 
 CASES = {
+    "signupcallback": "Signup · visitor callback",
+    "phonecompletion": "Account completion · automatic country code",
     "pilgrimprofile": "Profile settings",
     "entry": "SignInPage, SignUpPage, ForgotPasswordPage",
     "pilgrim": "UserDashboard, UserDashboardIndex, PortalShell",
@@ -14,7 +16,7 @@ CASES = {
     "balance": "DashboardPayExisting · inline payment",
     "return": "DashboardPayExisting · payment return",
 }
-MEMBERS = set(CASES) - {"entry"}
+MEMBERS = set(CASES) - {"entry", "signupcallback"}
 INIT = "/api/payments/paystack/initialize"
 VERIFY = "/api/payments/paystack/verify"
 PAY = "/dashboard/bookings/sample/pay"
@@ -31,12 +33,17 @@ def response(case, method, path, calls, package):
         trips.append({**trip, "id": "another", "reference": "QA-000", "fullName": "Test Traveller",
                       "packageDate": dict(outbound="2031-03-12", returnDate="2031-03-21")})
     calls.append((method, path))
+    if case == "signupcallback":
+        if path == "/api/package-followups/config":
+            return dict(enabled=True)
+        if path == "/api/package-followups/callback" and method == "POST":
+            return dict(ok=True)
     if method == "GET":
         if path == "/api/files/passports/blocked.jpg":
             return {}
         return {
             "/api/auth/profile": dict(id="fixture", fullName="Amina Test", role="user",
-                                      accountStatus="active", clerkUserId="fixture-user"),
+                                      accountStatus="active", needsPhone=case=="phonecompletion", clerkUserId="fixture-user"),
             "/api/config": dict(paystackEnabled=True),
             "/api/notifications": dict(notifications=[], unreadCount=0),
             "/api/ota/updates": dict(updates=[]),
@@ -75,6 +82,25 @@ def response(case, method, path, calls, package):
 
 
 def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
+    if case == "signupcallback":
+        visit("/sign-up", "summary")
+        page.get_by_text("Need help creating an account?").click()
+        page.locator('input[type="tel"]').fill("+2348035550001")
+        assert ("POST", "/api/package-followups/callback") not in calls
+        page.get_by_role("button", name="Request a call").click()
+        expect(page.get_by_text("Callback requested", exact=True)).to_be_visible()
+        assert calls.count(("POST", "/api/package-followups/callback")) == 1
+        snap("callback")
+        return
+    if case == "phonecompletion":
+        visit("/dashboard", 'input[type="tel"]')
+        expect(page.get_by_role("checkbox")).to_have_count(0)
+        for number, prefix in [("00966501234567", "+966"), ("966501234567", "+966"),
+                               ("+2348035550001", "+234"), ("08035550001", "+234")]:
+            page.locator('input[type="tel"]').fill(number)
+            expect(page.locator('span[aria-live="polite"]')).to_contain_text(prefix)
+        snap("account")
+        return
     if case == "pilgrimprofile":
         visit("/dashboard/profile", '[data-testid="page-dashboard-profile"]')
         snap("details")
@@ -195,6 +221,20 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             on_screen(confirm)
             confirm.click()
             expect(page.locator("#passportNumber")).to_have_value("QA100")
+            # Re-scan with a rejected image. Keep the edited field and crop available.
+            page.locator("#passportNumber").fill("QA123")
+            page.route("**/api/passport/extract", lambda route: route.fulfill(
+                json={"isAcceptableQuality": False, "rejectionReason": "Glare"}), times=1)
+            page.locator('input[type=file][accept="image/*"]').first.set_input_files(
+                dict(name="fixture.png", mimeType="image/png", buffer=sample.getvalue()))
+            expect(crop).to_be_visible()
+            confirm.scroll_into_view_if_needed()
+            on_screen(confirm)
+            confirm.click()
+            expect(page.get_by_text("Enter passport details manually", exact=True)).to_be_visible()
+            expect(page.locator("#passportNumber")).to_have_value("QA123")
+            snap("manual-passport")
+            page.locator("#passportNumber").fill("QA100")
             next_step = page.get_by_role("button", name="Continue", exact=True)
             next_step.click()
             expect(page.locator("#firstName")).to_have_value("Amina")

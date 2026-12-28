@@ -107,85 +107,100 @@ export async function processNextJob(): Promise<boolean> {
         )
         ORDER BY (COALESCE(j.dedupe_key, '') LIKE 'broadcast:%') ASC, j.sequence ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
       if (!job) return false;
-      const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
-      if (job.direction === "inbound") {
-        let msg = job.payload;
-        if (job.channel === "telegram" && msg.callbackQueryId) {
-          telegramCallbackQueryId = msg.callbackQueryId;
-        }
-        try {
-          if ((msg.type === "image" || msg.type === "document") && msg.text) {
-            const media = await adapter.fetchMedia({ mediaId: msg.text });
-            msg = { ...msg, mediaBase64: media.base64, mediaMimeType: media.mimeType };
+      // Retain the row lock while reversing partial work and scheduling a retry.
+      // Otherwise another worker could claim this job between rollback and backoff.
+      await db.execute(sql`SAVEPOINT channel_attempt`);
+      try {
+        const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
+        if (job.direction === "inbound") {
+          let msg = job.payload;
+          if (job.channel === "telegram" && msg.callbackQueryId) {
+            telegramCallbackQueryId = msg.callbackQueryId;
           }
-          const result = await handleInboundMessage(msg);
-          if (!result.deduped && result.reply) await enqueueReply(job.channel, job.channel_user_id, result.reply, `reply:${job.id}`, result.session.id);
-          await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${result.session.id} WHERE id = ${job.id}`);
-        } catch (err) {
-          if (!(err instanceof UnsupportedMediaError)) throw err;
-          const [latestSession] = rowsOf<{ id: string; human_takeover: boolean }>(
-            await db.execute(sql`
-              SELECT id, human_takeover
-              FROM ai_registration_sessions
-              WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
-              ORDER BY human_takeover DESC, created_at DESC
-              LIMIT 1
-            `),
-          );
-          if (latestSession?.human_takeover) {
-            await recordMessage({
-              sessionId: latestSession.id,
-              direction: "inbound",
-              type: msg.type === "document" ? "document" : "image",
-              channelMessageId: `${job.channel}:${msg.channelMessageId}`,
-              body: "[Unsupported file/media sent]",
-              metadata: { unsupportedMedia: true },
-            });
-            await db.execute(sql`
-              UPDATE ai_registration_sessions
-              SET needs_assistance = true,
-                  last_message_at = now(),
-                  updated_at = now()
-              WHERE id = ${latestSession.id}
-            `);
-            await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
-          } else {
-            await enqueueReply(
-              job.channel,
-              job.channel_user_id,
-              { text: "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB." },
-              `reply:${job.id}`,
-              latestSession?.id,
+          try {
+            if ((msg.type === "image" || msg.type === "document") && msg.text) {
+              const media = await adapter.fetchMedia({ mediaId: msg.text });
+              msg = { ...msg, mediaBase64: media.base64, mediaMimeType: media.mimeType };
+            }
+            const result = await handleInboundMessage(msg);
+            if (!result.deduped && result.reply) await enqueueReply(job.channel, job.channel_user_id, result.reply, `reply:${job.id}`, result.session.id);
+            await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${result.session.id} WHERE id = ${job.id}`);
+          } catch (err) {
+            if (!(err instanceof UnsupportedMediaError)) throw err;
+            const [latestSession] = rowsOf<{ id: string; human_takeover: boolean }>(
+              await db.execute(sql`
+                SELECT id, human_takeover
+                FROM ai_registration_sessions
+                WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
+                ORDER BY human_takeover DESC, created_at DESC
+                LIMIT 1
+              `),
             );
-            if (latestSession?.id) {
+            if (latestSession?.human_takeover) {
+              await recordMessage({
+                sessionId: latestSession.id,
+                direction: "inbound",
+                type: msg.type === "document" ? "document" : "image",
+                channelMessageId: `${job.channel}:${msg.channelMessageId}`,
+                body: "[Unsupported file/media sent]",
+                metadata: { unsupportedMedia: true },
+              });
+              await db.execute(sql`
+                UPDATE ai_registration_sessions
+                SET needs_assistance = true,
+                    last_message_at = now(),
+                    updated_at = now()
+                WHERE id = ${latestSession.id}
+              `);
               await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
+            } else {
+              await enqueueReply(
+                job.channel,
+                job.channel_user_id,
+                { text: process.env.CHANNEL_PAYMENT_CHECKS === "false"
+                  ? "Please send a JPEG, PNG, or WebP passport image, maximum 8 MB."
+                  : "Send a JPEG, PNG or WebP photo, or a payment receipt PDF, up to 8 MB. For payments you can also type your RDH reference." },
+                `reply:${job.id}`,
+                latestSession?.id,
+              );
+              if (latestSession?.id) {
+                await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${latestSession.id} WHERE id = ${job.id}`);
+              }
             }
           }
+        } else {
+          if (job.dedupe_key.startsWith("unpaid_reminder:")) {
+            const { prepareReminder } = await import("../payments/packageHolds");
+            if (!await prepareReminder(db, job.channel, job.channel_user_id, job.payload)) {
+              await db.execute(sql`UPDATE ai_registration_jobs SET status = 'completed', payload = '{}'::jsonb, completed_at = now(), last_error = NULL WHERE id = ${job.id}`);
+              return true;
+            }
+          }
+          await adapter.sendReply(job.channel_user_id, job.payload);
+          if (job.session_id) {
+            await recordMessage({
+              sessionId: job.session_id,
+              direction: "outbound",
+              channelMessageId: `out:${job.id}`,
+              body: job.payload.text,
+              metadata: { sender: "bot" },
+            });
+          }
         }
-      } else {
-        await adapter.sendReply(job.channel_user_id, job.payload);
-        if (job.session_id) {
-          await recordMessage({
-            sessionId: job.session_id,
-            direction: "outbound",
-            channelMessageId: `out:${job.id}`,
-            body: job.payload.text,
-            metadata: { sender: "bot" },
-          });
-        }
+        await db.execute(sql`UPDATE ai_registration_jobs SET status = 'completed', payload = '{}'::jsonb, completed_at = now(), last_error = NULL WHERE id = ${job.id}`);
+        return true;
+      } catch (error) {
+        await db.execute(sql`ROLLBACK TO SAVEPOINT channel_attempt`);
+        return recordFailure(job, error);
       }
-      await db.execute(sql`UPDATE ai_registration_jobs SET status = 'completed', payload = '{}'::jsonb, completed_at = now(), last_error = NULL WHERE id = ${job.id}`);
-      return true;
     });
-    if (telegramCallbackQueryId) {
-      void answerTelegramCallbackQuery(telegramCallbackQueryId);
-    }
     return processed;
-  } catch (err) {
-    if (telegramCallbackQueryId) {
-      void answerTelegramCallbackQuery(telegramCallbackQueryId);
-    }
-    if (!job) throw new Error("Channel queue unavailable");
+  } finally {
+    if (telegramCallbackQueryId) void answerTelegramCallbackQuery(telegramCallbackQueryId);
+  }
+}
+
+async function recordFailure(job: Job, err: unknown) {
     const dedupeKey = typeof job.dedupe_key === "string" ? job.dedupe_key : "";
     const isBroadcast = dedupeKey.startsWith("broadcast:");
     const isHoldNotice =
@@ -218,6 +233,7 @@ export async function processNextJob(): Promise<boolean> {
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
     if (failed && !isBroadcast) {
+      await db.execute(sql`SAVEPOINT flag_failure`);
       try {
         // A delayed failure belongs to the original conversation, even after a restart.
         const target = job.session_id ?? sql`(
@@ -234,25 +250,42 @@ export async function processNextJob(): Promise<boolean> {
             AND (needs_assistance IS NOT TRUE OR assistance_reason IS NULL)
         `);
       } catch {
-        // Non-fatal: never mask primary queue failure handling
+        await db.execute(sql`ROLLBACK TO SAVEPOINT flag_failure`);
       }
     }
     logger.warn({ jobId: job.id, failed, error: safeError }, "Channel job failed; see admin queue metrics");
     return true;
-  }
+}
+
+// Each worker owns a transaction. Reserve pool connections for requests and
+// services that need a second connection. Keep serial processing as the default.
+export function channelConcurrency(raw = process.env.CHANNEL_WORKERS) {
+  return raw === "2" ? 2 : 1;
 }
 
 export function startChannelWorker() {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try { if (!(await getRegistrationConfig()).enabled) return; for (let i = 0; i < 10 && await processNextJob(); i++); }
-    catch { logger.error("AI registration queue is unavailable; check database migrations"); }
-    finally { running = false; }
+  let stopped = false;
+  const run = async () => {
+    try {
+      if (!(await getRegistrationConfig()).enabled) return;
+      for (let i = 0; !stopped && i < 10; i++) {
+        if (!await processNextJob()) break;
+      }
+    } catch {
+      logger.error("AI registration queue is unavailable; check database migrations");
+    }
   };
-  const timer = setInterval(tick, 1000);
-  timer.unref();
-  void tick();
-  return () => clearInterval(timer);
+  const timers = Array.from({ length: channelConcurrency() }, () => {
+    let running = false;
+    const tick = async () => {
+      if (running || stopped) return;
+      running = true;
+      try { await run(); } finally { running = false; }
+    };
+    const timer = setInterval(tick, 1000);
+    timer.unref();
+    void tick();
+    return timer;
+  });
+  return () => { stopped = true; timers.forEach(timer => clearInterval(timer)); };
 }

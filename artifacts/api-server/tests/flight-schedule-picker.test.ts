@@ -128,3 +128,23 @@ it("allows removing a selection only on an optional package change", async () =>
   await render("first");
   expect(document.body.textContent).not.toContain("Clear selection");
 });
+
+it("keeps schedule details and selection usable if the photo fails", async () => {
+  const flight = { ...dates[0], placesLeft: 1, placesScope: "package" };
+  await render("", [flight]);
+  await act(async () => { document.querySelector("img")!.dispatchEvent(new Event("error")); });
+  expect(document.querySelector("img")).toBeNull();
+  expect(document.body.textContent).toContain("1 package place left");
+  await click("January");
+  expect(onChange).toHaveBeenCalledWith("later");
+});
+
+it("never selects or offers a full flight even when it is the last date", async () => {
+  const full = { ...dates[0], placesLeft: 0 };
+  const selection = bookingSchedule({packageDates:[full]});
+  expect(selection.required).toBe(true);
+  expect(selection.available).toHaveLength(0);
+  expect(selection.valid(full.id)).toBe(false);
+  await render("", [full]);
+  expect(onChange).not.toHaveBeenCalled();
+});

@@ -28,7 +28,7 @@ export function getPackageImage(id: string, imageUrl?: string | null) {
   const index =
     id.split("").reduce((total, char) => total + char.charCodeAt(0), 0) %
     packageImages.length;
-  return invalid ? packageImages[index] : imageUrl!;
+  return invalid ? packageImages[index] + "?auto=compress&fit=crop&w=1200&q=80" : imageUrl!;
 }
 
 export function packageBookingHref(id: string, signedIn: boolean) {

@@ -1,3 +1,4 @@
+import { CompletePhone } from "./BookingHelp";
 import { useEffect, useState, type ReactNode, type ComponentType } from "react";
 import { useClerk, useUser } from "@clerk/react";
 import { Redirect } from "wouter";
@@ -90,5 +91,7 @@ export default function AccountGate({ portal, component: Page }: {
   const destination = portalFor(profile.role);
   if (!destination) return <AccountStatus problem="Your dashboard access needs to be checked. Please contact support." />;
   if (!Page || destination !== portal) return <><Redirect to={destination} replace /><AccountStatus /></>;
+  if (portal === "/dashboard" && (profile as UserProfile & {needsPhone?:boolean}).needsPhone
+    && !/\/(pay|payments|return|callback)\/?$/.test(window.location.pathname)) return <CompletePhone />;
   return <Page key={user.id} profile={profile} />;
 }

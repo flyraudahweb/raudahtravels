@@ -1,5 +1,6 @@
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
-import { useRef, useState } from "react";
+import { protectEdits, readPassport } from "@/lib/passportScan";
+import { useEffect, useRef, useState } from "react";
 import { ScanLine, Loader2, CheckCircle2, AlertTriangle, X, PenLine, RefreshCw, Crop as CropIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
@@ -27,6 +28,7 @@ export interface PassportScanResult {
 }
 
 interface Props {
+  values?: object;
   onExtracted: (data: PassportScanResult) => void;
   onProfilePhoto?: (dataUrl: string) => void;
   compact?: boolean;
@@ -186,7 +188,14 @@ function dataUrlToFile(dataUrl: string, filename: string): File {
   return new File([bytes], filename, { type: mime });
 }
 
-export default function PassportScanner({ onExtracted, onProfilePhoto, compact, requirePrivateUpload = false }: Props) {
+export default function PassportScanner({ values = {}, onExtracted, onProfilePhoto, compact, requirePrivateUpload = false }: Props) {
+  const latest = useRef({ values, onExtracted, onProfilePhoto });
+  latest.current = { values, onExtracted, onProfilePhoto };
+  const start = useRef(values);
+  const revision = useRef(0);
+  useEffect(() => () => { revision.current++; }, []);
+  const applyScan = (result: PassportScanResult) =>
+    latest.current.onExtracted(protectEdits(result, start.current, latest.current.values));
   const inputRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [errorInfo, setErrorInfo] = useState<ErrorInfo | null>(null);
@@ -241,6 +250,9 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const scan = ++revision.current;
+    start.current = values;
+    e.target.value = "";
     setStatus("loading");
     setPassportUploadError(false);
     setErrorInfo(null);
@@ -262,6 +274,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
 
       // Save the image data URL for the crop dialog
       const passportDataUrl = `data:${file.type};base64,${base64}`;
+      if (scan !== revision.current) return;
       setLastPassportImage(passportDataUrl);
 
       // Upload passport image to R2 FIRST — we need it regardless of AI success
@@ -275,33 +288,10 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
         if (requirePrivateUpload) setPassportUploadError(true);
       }
 
-      // Try AI extraction (non-blocking — failure still proceeds with crop)
-      let aiResult: any = null;
-      let aiFailed = false;
-      let aiError: ErrorInfo | null = null;
-
-      try {
-        const res = await fetch("/api/passport/extract", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
-        });
-        const data = await res.json();
-
-        if (!res.ok) {
-          aiFailed = true;
-          aiError = classifyError(data.error || "Extraction failed");
-        } else if (!data.isAcceptableQuality) {
-          aiFailed = true;
-          aiError = classifyError(data.rejectionReason || "Image quality too low");
-        } else {
-          aiResult = data;
-        }
-      } catch (aiErr: any) {
-        aiFailed = true;
-        aiError = classifyError(aiErr.message || "Unknown error");
-      }
+      if (scan !== revision.current) return;
+      const aiResult = await readPassport(base64, file.type);
+      if (scan !== revision.current) return;
+      const aiFailed = !aiResult;
 
       // Build result — always includes passport URL, AI fields only if extraction succeeded
       const result: PassportScanResult = {
@@ -316,10 +306,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
         passportImageDataUrl: passportImageUrl,
       };
 
-      if (aiFailed) {
-        setAiExtractionFailed(true);
-        setErrorInfo(aiError);
-      }
+      setAiExtractionFailed(aiFailed);
 
       // Always show crop dialog if onProfilePhoto is provided — even on AI failure
       if (onProfilePhoto) {
@@ -331,10 +318,10 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
         });
         // onExtracted and status="done" are deferred until crop completes
       } else {
-        onExtracted(result);
+        applyScan(result);
         setExtractedName(
           aiFailed
-            ? "Passport uploaded"
+            ? "Enter passport details manually"
             : (`${result.firstName} ${result.lastName}`.trim() || "Passport scanned")
         );
         setStatus("done");
@@ -393,7 +380,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
           )}
           {requirePrivateUpload && (
             <Button type="button" variant="outline" disabled={isUploadingCrop} onClick={() => {
-              if (cropOrigin === "ai" && pendingCrop) onExtracted(pendingCrop.result);
+              if (cropOrigin === "ai" && pendingCrop) applyScan(pendingCrop.result);
               setStatus(cropOrigin === "error" ? "idle" : "done");
               setPhotoUploadError(false);
               setPendingCrop(null);
@@ -422,7 +409,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
                   }
                   
                   setProfilePicUrl(url);
-                  onProfilePhoto?.(url);
+                  latest.current.onProfilePhoto?.(url);
                 } catch (err) {
                   console.error("Crop/upload error", err);
                   if (requirePrivateUpload) {
@@ -432,10 +419,10 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
                 } finally {
                   setIsUploadingCrop(false);
                   if (!keepCropOpen && cropOrigin === 'ai') {
-                    onExtracted(pendingCrop.result);
+                    applyScan(pendingCrop.result);
                     setExtractedName(
                       aiExtractionFailed
-                        ? "Passport uploaded"
+                        ? "Enter passport details manually"
                         : (`${pendingCrop.result.firstName} ${pendingCrop.result.lastName}`.trim() || "Passport scanned")
                     );
                     setStatus("done");
@@ -468,7 +455,12 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
       <div className="flex flex-wrap items-center gap-2">
         <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
 
-        {status === "done" ? (
+        {status === "done" && aiExtractionFailed ? (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-900">
+            <AlertTriangle className="h-4 w-4" /> Enter passport details manually.
+            <button type="button" className="font-semibold text-[#2D3199] underline" onClick={() => inputRef.current?.click()}>Scan again</button>
+          </div>
+        ) : status === "done" ? (
           <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-700 font-semibold">
             <CheckCircle2 className="w-3.5 h-3.5" />
             Auto-filled from passport
@@ -549,7 +541,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
             </div>
             <div className="text-left">
               <p className="text-sm font-black text-[#0F172A]">Scan Passport with AI</p>
-              <p className="text-xs text-[#64748B] mt-0.5">Upload passport photo — all fields auto-fill instantly</p>
+              <p className="text-xs text-[#64748B] mt-0.5">Scan a clear passport photo, then check the details.</p>
             </div>
             <div className="ml-auto shrink-0 px-3 py-1.5 bg-[#2D3199] text-white text-xs font-bold rounded-xl">
               Upload
@@ -601,7 +593,7 @@ export default function PassportScanner({ onExtracted, onProfilePhoto, compact, 
             </div>
             <p className="text-xs text-[#64748B] mt-0.5">
               {aiExtractionFailed
-                ? "Passport uploaded. AI extraction was unavailable — please fill in the details manually below."
+                ? "Enter details from the passport below, or scan a clearer photo. Your existing entries have been kept."
                 : <>Fields auto-filled.{profilePicUrl ? " Profile photo cropped from passport." : ""}{" "}Review and correct any details below.</>}
             </p>
           </div>

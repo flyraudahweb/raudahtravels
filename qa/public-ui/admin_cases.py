@@ -7,6 +7,7 @@ CHANNEL_CASES = {
     "preferences": "Settings shortcuts and draft preservation",
 }
 CASES = {
+    "followups": "Support · consented booking callbacks",
     **CHANNEL_CASES,
     "analytics": "Analytics chart and export controls",
     "ops": "Admin overview and shortcuts",
@@ -28,6 +29,11 @@ CASES = {
 
 
 def response(case, path, package):
+    if case == "followups" and path == "/api/package-followups/config":
+        return dict(enabled=True)
+    if case == "followups" and path == "/api/package-followups":
+        return dict(items=[dict(id="case", revision=1, lastActive="2027-01-10T12:00:00Z", mine=True, assigned=True,
+                                phone="+2348035550001", package="Test Umrah", step=3)], more=False)
     if case == "analytics" and path == "/api/admin/analytics":
         return dict(expectedRevenue=10000, collectedRevenue=5000, totalBookings=12, newPilgrims=13,
                     conversionRate=80, bookingsByStatus=dict(confirmed=10, cancelled=1, pending=1, completed=0),
@@ -47,7 +53,7 @@ def response(case, path, package):
             base: dict(submissions=[], total=0, totalPages=1),
             base + "/stats": dict(byStatus={}, conversations={}),
             base + "/jobs": dict(jobs=[]),
-            base + "/conversations": dict(conversations=sessions, counts=dict(all=2, active=2, unread=0, needsAssistance=0, failed=0, humanTakeover=0)),
+            base + "/conversations": dict(conversations=sessions, total=65, health=dict(pending=12, failed=1, oldestSeconds=130, reviewSeconds=2400), counts=dict(all=2, active=2, unread=0, needsAssistance=0, failed=0, humanTakeover=0)),
             "/api/admin/agents-list": dict(agents=[]),
             "/api/admin/settings": dict(settings={}),
             "/api/admin/registration-settings": dict(enabled=True, encryptionReady=True,
@@ -61,7 +67,8 @@ def response(case, path, package):
     if case == "desk" and path == "/api/packages":
         # Exercise schedules outside Umrah, with and without a capacity.
         flight = dict(id="flight-hajj", outbound="2031-01-10", returnDate="2031-01-20",
-                      outboundRoute="KANO-JEDDAH", status="open")
+                      outboundRoute="KANO-JEDDAH", status="open", airline="Saudia",
+                      returnRoute="MADINAH-KANO", placesLeft=8, placesScope="departure")
         hajj = dict(package, id="hajj-scheduled", name="Hajj from Kano", type="hajj",
                     capacity=30, packageDates=[flight])
         return dict(packages=[package, hajj])
@@ -146,6 +153,13 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.keyboard.press("Escape")
         expect(page.locator(".ops-panel")).to_have_count(0)
 
+    if case == "followups":
+        visit("/admin/support", '[data-testid="page-admin-support"]')
+        page.get_by_role("button", name="Booking follow-ups").click()
+        expect(page.locator('a[href="tel:+2348035550001"]')).to_be_visible()
+        page.get_by_label("Call notes").fill("Follow up tomorrow")
+        snap("queue")
+        return
     if case == "analytics":
         visit("/admin/analytics", '[data-testid="page-admin-analytics"]')
         expect(page.locator(".recharts-area-curve").first).to_be_visible()
@@ -247,6 +261,12 @@ def exercise(case, page, visit, snap, calls, mobile):
         check_composer(page, field, mobile, snap, "reply", "#pause-bot-on-reply")
         if page.viewport_size["width"] < 1024:
             page.get_by_label("Back to conversations").click()
+        page.get_by_label("Review queue").select_option("payment_review")
+        expect(page.get_by_text("Delivery backlog", exact=False)).to_be_visible()
+        page.get_by_role("navigation", name="Conversation pages").get_by_text("Next").click()
+        expect(page.get_by_text("2 / 2", exact=True)).to_be_visible()
+        page.get_by_label("Review queue").select_option("")
+        expect(page.get_by_text("1 / 2", exact=True)).to_be_visible()
         snap("threads")
         page.get_by_role("button").filter(has_text="Musa Test").first.click()
         expect(field).to_have_attribute("placeholder", "Reply via Telegram…")
@@ -407,6 +427,10 @@ def exercise(case, page, visit, snap, calls, mobile):
             expect(page.get_by_text("NaN slots left", exact=False)).to_have_count(0)
             page.get_by_text("Hajj from Kano", exact=True).click()
             expect(page.get_by_text("Selected flight", exact=True)).to_be_visible()
+            places = page.get_by_text("8 departure places left", exact=True)
+            expect(places).to_be_visible()
+            places.evaluate("(el) => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            snap("itinerary")
         snap(case)
         if case == "field":
             for task in ("Visas", "Tickets"):

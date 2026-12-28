@@ -1,3 +1,4 @@
+import { accountPhone, rolloutStart } from "../lib/accountPhone";
 import { agentCommission } from "../services/commissions/rates";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { assistedPrice } from "../services/registration/pricing";
@@ -550,6 +551,8 @@ router.post("/agent/register-client", async (req, res) => {
     });
   };
   if (previous) return replay(previous);
+  const clientPhone = accountPhone(phone);
+  if (rolloutStart() !== null && !clientPhone) return res.status(400).json({ error: "Enter the pilgrim’s phone number with country code." });
   if (!(await Promise.all([
     ownsPrivateDocument(passportCopyUrl, "passports", profile.id),
     ownsPrivateDocument(profilePhotoUrl, "photos", profile.id),
@@ -722,6 +725,7 @@ router.post("/agent/register-client", async (req, res) => {
           clerkUserId: `walkin-${walkinUuid}`,
           email: (email as string | undefined) || `walkin-${walkinUuid}@raudah.internal`,
           fullName: resolvedFullName || "Walk-in Client",
+          phone: clientPhone,
           role: "user",
         }).returning();
 
@@ -914,6 +918,7 @@ router.post("/agent/register-client", async (req, res) => {
         clerkUserId: `walkin-${walkinUuid}`,
         email: (email as string | undefined) || `walkin-${walkinUuid}@raudah.internal`,
         fullName: resolvedFullName || "Walk-in Client",
+          phone: clientPhone,
         role: "user",
       }).returning();
 

@@ -734,7 +734,7 @@ router.put("/admin/bookings/:id", async (req, res) => {
         if (!pkg) throw new PackageUpgradeError("Package not found", 404);
 
         if (hasPackageDateChange && updates.packageDateId !== null) {
-          if (typeof updates.packageDateId !== "string" || !await departureAvailable(tx, current.packageId, pkg.type, updates.packageDateId)) {
+          if (typeof updates.packageDateId !== "string" || !await departureAvailable(tx, current.packageId, pkg.type, updates.packageDateId, current.packageDateId === updates.packageDateId ? 0 : current.pilgrimCount)) {
             throw new PackageUpgradeError(unavailableDeparture, 409);
           }
         }
@@ -885,8 +885,10 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
           (nextPackage.countdownEnabled && nextPackage.countdownExpiry && Date.parse(nextPackage.countdownExpiry) <= Date.now())))
         throw new PackageUpgradeError("The selected package is closed.");
 
-      if (selectedDate && (moving || selectedDate !== booking.packageDateId)) {
-        if (!await departureAvailable(tx, newPackageId, nextPackage.type, selectedDate))
+      if (selectedDate && (moving || group.some(t => t.packageDateId !== selectedDate))) {
+        const seats = group.filter(t => !t.isArchived && t.status !== "cancelled" && t.packageDateId !== selectedDate)
+          .reduce((sum, t) => sum + t.pilgrimCount, 0);
+        if (!await departureAvailable(tx, newPackageId, nextPackage.type, selectedDate, seats))
           throw new PackageUpgradeError(unavailableDeparture);
       }
 

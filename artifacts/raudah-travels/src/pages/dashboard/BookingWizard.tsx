@@ -1,3 +1,4 @@
+import { BookingHelp } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
@@ -581,6 +582,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
             </div>
           )}
 
+          <BookingHelp packageId={packageId} step={step} />
           {/* ── Step 0: Package summary ───────────────────────────── */}
           {step === 0 && (
             <div className="space-y-4">
@@ -671,7 +673,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
             <div className="space-y-4">
               <h2 className="text-lg font-semibold">Passport Details</h2>
               {/* AI Passport Scanner — auto-fills all fields below */}
-              <PassportScanner
+              <PassportScanner values={{ ...passportForm, ...personalForm }}
                 requirePrivateUpload
                 onExtracted={(data) => {
                   const extracted: string[] = [];
@@ -1012,7 +1014,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                           <X className="w-4 h-4" />
                         </Button>
                       </div>
-                      <PassportScanner
+                      <PassportScanner values={child}
                         compact
                         requirePrivateUpload
                         onExtracted={(data) => {

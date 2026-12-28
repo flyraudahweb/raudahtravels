@@ -167,7 +167,8 @@ export default function Home() {
                   HERO_IMAGES.map((src, index) => (
                     <img
                       key={src}
-                      src={src}
+                      src={src + "?auto=compress&fit=crop&w=1600&q=80"}
+                      fetchPriority={index === 0 ? "high" : "low"}
                       alt=""
                       className="absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-1000"
                       style={{ opacity: index === slideIndex ? 1 : 0 }}

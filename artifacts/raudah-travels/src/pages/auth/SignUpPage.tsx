@@ -1,3 +1,4 @@
+import { BookingHelp } from "@/components/BookingHelp";
 import { AuthBrand } from "./AuthBrand";
 import { SignUp } from "@clerk/react";
 import { Link } from "wouter";
@@ -83,6 +84,7 @@ export default function SignUpPage() {
               />
             </div>
 
+            <BookingHelp />
             <p className="mt-5 text-center text-xs text-[#52617A]">
               Already have an account?{" "}
               <Link href="/sign-in" className="text-[#2D3199] font-bold hover:underline">Sign in here</Link>

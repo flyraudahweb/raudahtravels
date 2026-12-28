@@ -219,6 +219,7 @@ async function sendBookingReceipt(
       return null;
     });
     await sendPaymentReceipt({
+      paymentId,
       slip,
       pilgrimName: booking.fullName ?? profile?.fullName ?? "Pilgrim",
       email,
@@ -1530,6 +1531,19 @@ function notifyOnlinePayment(
         metadata: { amount: Number(payment.amount), reference },
       })
       .catch(() => {});
+}
+// Caller has already scoped the record to the sender. Reuse the webhook's
+// provider proof, row locks and idempotent notification path.
+export async function verifyChannelPayment(id: string, reference: string | null) {
+  const payment = await registeredOnlinePayment(reference);
+  if (!payment || payment.id !== id || payment.isArchived || !payment.reference) return null;
+  const key = packageVerificationKey(payment, (await getPaystackKeys()).secretKey);
+  const mode = paymentMode(key);
+  const gateway = await canonicalOnlinePayment(payment.reference, key);
+  if (gateway.status !== "success") return null;
+  const result = await settleOnlinePayment(payment, gateway, mode);
+  notifyOnlinePayment(result, payment.reference);
+  return result;
 }
 router.post("/payments/paystack/verify", async (req, res) => {
   try {

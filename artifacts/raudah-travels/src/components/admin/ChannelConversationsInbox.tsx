@@ -49,7 +49,15 @@ export type ConversationFilter =
   | "needs_assistance"
   | "human_takeover"
   | "active"
-  | "failed";
+  | "failed"
+  | "payment_review" | "ocr_failed" | "booking_help"
+  | "user_requested_human" | "overdue" | "unclassified";
+
+const reviewQueues = {
+  payment_review: "Payment checks", ocr_failed: "Passport review",
+  booking_help: "Booking help", user_requested_human: "Human requests",
+  overdue: "Waiting 30 min or more", unclassified: "Other requests",
+};
 
 export interface ConversationSummary {
   sessionId: string;
@@ -97,6 +105,7 @@ interface ConversationsListResponse {
   page: number;
   limit: number;
   counts: ConversationsCounts;
+  health?: { pending: number; failed: number; oldestSeconds: number; reviewSeconds: number };
 }
 
 interface ConversationMessage {
@@ -283,12 +292,14 @@ async function fetchConversations(params: {
   filter: ConversationFilter;
   channel: string;
   q: string;
+  page: number;
+  signal: AbortSignal;
 }): Promise<ConversationsListResponse> {
-  const qs = new URLSearchParams({ filter: params.filter, limit: "50", page: "1" });
+  const qs = new URLSearchParams({ filter: params.filter, limit: "50", page: String(params.page) });
   if (params.channel !== "all") qs.set("channel", params.channel);
   if (params.q.trim()) qs.set("q", params.q.trim());
   const res = await fetch(`/api/admin/ai-registrations/conversations?${qs.toString()}`, {
-    credentials: "include",
+    credentials: "include", signal: params.signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Could not load live conversations");
@@ -422,12 +433,19 @@ export default function ChannelConversationsInbox({
     onSelectSession?.(id);
   };
 
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [filter, channel, debouncedSearch]);
   const listQuery = useQuery({
-    queryKey: ["channel-conversations", filter, channel, debouncedSearch],
-    queryFn: () => fetchConversations({ filter, channel, q: debouncedSearch }),
-    refetchInterval: 5000,
+    queryKey: ["channel-conversations", filter, channel, debouncedSearch, page],
+    queryFn: ({signal}) => fetchConversations({ filter, channel, q: debouncedSearch, page, signal }),
+    refetchInterval: page === 1 ? 10000 : 30000,
   });
 
+  const health = listQuery.data?.health;
+  const pages = Math.max(1, Math.ceil((listQuery.data?.total ?? 0) / 50));
+  useEffect(() => {
+    if (listQuery.data && page > pages) setPage(pages);
+  }, [listQuery.data, page, pages]);
   const conversations = listQuery.data?.conversations ?? [];
   const counts: ConversationsCounts = listQuery.data?.counts ?? {
     all: 0,
@@ -747,7 +765,26 @@ export default function ChannelConversationsInbox({
               );
             })}
           </div>
+          <select aria-label="Review queue" className="w-full rounded-xl border border-indigo-100 bg-white p-2 text-xs font-semibold text-[#1C1F66]"
+            value={Object.hasOwn(reviewQueues, filter) ? filter : ""}
+            onChange={e => setFilter((e.target.value || "all") as ConversationFilter)}>
+            <option value="">Filter by review queue</option>
+            {Object.entries(reviewQueues).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+          {health && (health.pending > 0 || health.failed > 0 || health.reviewSeconds > 0) && (
+            <div role="status" className={`rounded-xl p-2 text-xs ${health.oldestSeconds >= 120 || health.failed || health.reviewSeconds >= 1800 ? "bg-amber-50 text-amber-900" : "bg-indigo-50 text-[#1C1F66]"}`}>
+              {health.oldestSeconds >= 120 && <strong>Delivery backlog · </strong>}
+              {health.pending} queued · {health.failed} failed sends
+              {health.pending > 0 && <div>Oldest job · {Math.floor(health.oldestSeconds/60)} min</div>}
+              {health.reviewSeconds > 0 && <div>Longest wait for help · {Math.floor(health.reviewSeconds/60)} min</div>}
+            </div>
+          )}
         </div>
+        {(pages > 1 || page > 1) && <nav aria-label="Conversation pages" className="flex shrink-0 items-center justify-between px-3 py-1 text-xs text-[#1C1F66]">
+          <button type="button" className="min-h-9 font-bold disabled:opacity-40" disabled={page === 1 || !listQuery.data} onClick={() => setPage(page-1)}>Previous</button>
+          <span>{listQuery.data ? page + " / " + pages : "Loading…"}</span>
+          <button type="button" className="min-h-9 font-bold disabled:opacity-40" disabled={page >= pages || !listQuery.data} onClick={() => setPage(page+1)}>Next</button>
+        </nav>}
 
         {/* Conversation List */}
         <div className="flex-1 overflow-y-auto divide-y divide-[#EEF2F7]">
@@ -863,7 +900,7 @@ export default function ChannelConversationsInbox({
                         {conv.needsAssistance && (
                           <span className="inline-flex items-center gap-1 text-[9.5px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
                             <AlertTriangle className="w-2.5 h-2.5" />
-                            Needs Assistance
+                            {reviewQueues[conv.assistanceReason as keyof typeof reviewQueues] || "Needs Assistance"}
                           </span>
                         )}
                         {conv.humanTakeover && (
@@ -1033,7 +1070,7 @@ export default function ChannelConversationsInbox({
                         sessionId: activeConversation.sessionId,
                         payload: {
                           humanTakeover: false,
-                          needsAssistance: false,
+                          ...(activeConversation.assistanceReason === "payment_review" ? {} : { needsAssistance: false }),
                           notifyUserOnResume: canNotify,
                         },
                         successMessage: canNotify

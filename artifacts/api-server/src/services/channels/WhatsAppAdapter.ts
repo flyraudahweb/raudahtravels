@@ -1,3 +1,4 @@
+import { sendSchedulePreview } from "./schedulePreview";
 import { receiptMediaUrl } from "../payments/receiptPdf";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
@@ -236,29 +237,31 @@ export const WhatsAppAdapter: ChannelAdapter = {
     ) {
       const metaButtons = formatMetaButtons(reply.buttons);
       if (metaButtons.length > 0 && metaButtons.length <= META_MAX_BUTTONS) {
-        await sendWithRetry({
+        await sendSchedulePreview(reply, reply.text, photo => sendWithRetry({
           messaging_product: "whatsapp",
           to: channelUserId,
           type: "interactive",
           interactive: {
             type: "button",
+            ...(photo && { header: { type: "image", image: { link: photo } } }),
             body: { text: reply.text },
             action: { buttons: metaButtons },
           },
-        });
+        }));
         return;
       }
     }
 
     const textBody = reply.buttons?.length ? formatTwilioBody(reply) : reply.text;
     const chunks = splitWhatsAppMessage(textBody, META_TEXT_MAX_LEN);
-    for (const chunk of chunks) {
-      await sendWithRetry({
-        messaging_product: "whatsapp",
-        to: channelUserId,
-        type: "text",
-        text: { body: chunk },
+    for (const [index, chunk] of chunks.entries()) {
+      const send = (photo?: string) => sendWithRetry({
+        messaging_product: "whatsapp", to: channelUserId,
+        ...(photo ? { type: "image", image: { link: photo, caption: chunk } }
+          : { type: "text", text: { body: chunk } }),
       });
+      if (index === 0) await sendSchedulePreview(reply, chunk, send);
+      else await send();
     }
   },
 };

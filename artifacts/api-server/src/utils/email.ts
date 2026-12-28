@@ -53,7 +53,7 @@ async function getEmailConfig(): Promise<EmailConfig | null> {
         return null;
       }
       const resendFrom = unwrap(m.resend_from_email).replace(/[^\x20-\x7E]/g, "").trim() || "Raudah Travels <onboarding@resend.dev>";
-      logger.info({ provider, resendFrom, keyPrefix: resendKey.substring(0, 8) + "..." }, "Email config loaded (Resend)");
+      logger.info({ provider, resendFrom }, "Email config loaded (Resend)");
       return { provider, resendKey, resendFrom };
     }
 
@@ -106,6 +106,7 @@ async function sendViaSMTP(cfg: NonNullable<EmailConfig["smtp"]>, opts: {
 
 async function sendViaResend(apiKey: string, from: string, opts: {
   to: string; subject: string; html: string; text?: string; slip?: Buffer | null;
+  idempotencyKey?: string;
 }): Promise<boolean> {
   // Use Node.js https module directly — bypasses undici/fetch bytestring encoding issues entirely
   const https = await import("https");
@@ -133,6 +134,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
           "Authorization": "Bearer " + apiKey,
           "Content-Type": "application/json; charset=utf-8",
           "Content-Length": data.length,
+          ...(opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),
         },
       },
       (res) => {
@@ -141,7 +143,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
         res.on("end", () => {
           try {
             const result = JSON.parse(body);
-            logger.info({ status: res.statusCode, resendResult: body }, "Resend: API response");
+            logger.info({ status: res.statusCode }, "Resend: API response");
 
             if (res.statusCode && res.statusCode >= 400) {
               const msg = result?.message || result?.error?.message || body;
@@ -149,17 +151,19 @@ async function sendViaResend(apiKey: string, from: string, opts: {
               return;
             }
 
-            if (!result.id) {
-              logger.warn({ result }, "Resend: no email ID in response");
+            if (!result.id || !res.statusCode || res.statusCode >= 300) {
+              reject(new Error("Resend did not acknowledge the message"));
+              return;
             }
             resolve(true);
           } catch (e) {
-            reject(new Error(`Resend: failed to parse response: ${body}`));
+            reject(new Error(`Resend: failed to parse response`));
           }
         });
       }
     );
 
+    req.setTimeout(15000, () => req.destroy(new Error("Resend timed out")));
     req.on("error", (err: Error) => {
       logger.error({ err }, "Resend: HTTPS request failed");
       reject(err);
@@ -177,6 +181,7 @@ export async function sendEmail(opts: {
   text?: string;
   throwOnError?: boolean;
   slip?: Buffer | null;
+  idempotencyKey?: string;
 }): Promise<boolean> {
   const cfg = await getEmailConfig();
   if (!cfg) {
@@ -328,14 +333,15 @@ export function buildReceiptEmail(data: ReceiptData): string {
     </div>
     <p style="color:#64748B;font-size:14px;line-height:1.6;text-align:center;margin:0;">
       Jazakallah Khayran for choosing Raudah Travels &amp; Tours for your pilgrimage journey.<br/>
-      Our team will be in touch with further details about your booking.<br/><br/>
+      Track visa and ticket updates in <a href="https://flyraudah.com.ng/dashboard/bookings" style="color:#2D3199;font-weight:700;">My Bookings</a>
+      or send <strong>/track</strong> in your booking chat.<br/><br/>
       For support, contact us at <a href="mailto:support@flyraudah.com.ng" style="color:#2D3199;font-weight:600;">support@flyraudah.com.ng</a>
     </p>`;
 
   return emailWrapper(content);
 }
 
-export async function sendPaymentReceipt(data: ReceiptData & { slip?: Buffer | null }): Promise<boolean> {
+export async function sendPaymentReceipt(data: ReceiptData & { slip?: Buffer | null; paymentId?: string }): Promise<boolean> {
   const details = [
     data.bookingRef ? `Booking Ref: ${data.bookingRef}` : null,
     data.packageName ? `Package: ${data.packageName}` : null,
@@ -349,7 +355,8 @@ export async function sendPaymentReceipt(data: ReceiptData & { slip?: Buffer | n
     subject: `Payment Confirmed — ${data.bookingRef ?? "Your Booking"} | Raudah Travels & Tours`,
     html: buildReceiptEmail(data),
     slip: data.slip,
-    text: `As-salamu alaykum ${data.pilgrimName}, your payment of ₦${data.amount.toLocaleString()} has been confirmed.${details.length ? `\n${details.join("\n")}` : ""}\nThank you for choosing Raudah Travels & Tours.`,
+    idempotencyKey: data.paymentId ? `receipt/${data.paymentId}` : undefined,
+    text: `As-salamu alaykum ${data.pilgrimName}, your payment of ₦${data.amount.toLocaleString()} has been confirmed.${details.length ? `\n${details.join("\n")}` : ""}\nTrack visa and ticket updates at https://flyraudah.com.ng/dashboard/bookings or send /track in your booking chat.\nThank you for choosing Raudah Travels & Tours.`,
   });
 }
 

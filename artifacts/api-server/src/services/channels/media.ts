@@ -26,5 +26,7 @@ export async function downloadImage(response: Response) {
     }
   } finally { await reader.cancel().catch(() => undefined); }
   const buffer = Buffer.concat(chunks);
+  if (process.env.CHANNEL_PAYMENT_CHECKS !== "false" && buffer.toString("ascii", 0, 5) === "%PDF-" &&
+      buffer.subarray(-1024).includes("%%EOF")) return { base64: buffer.toString("base64"), mimeType: "application/pdf" };
   return { base64: buffer.toString("base64"), mimeType: imageMime(buffer) };
 }

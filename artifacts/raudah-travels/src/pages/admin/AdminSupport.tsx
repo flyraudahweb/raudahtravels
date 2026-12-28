@@ -1,3 +1,4 @@
+import PackageFollowups from "./PackageFollowups";
 import { useState, useCallback, useRef, useEffect } from "react";
 import {
   useListSupportTickets, getListSupportTicketsQueryKey,
@@ -266,6 +267,7 @@ export default function AdminSupport() {
         )}
       </div>
 
+      <PackageFollowups />
       {/* Search */}
       <div className="relative">
         <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />

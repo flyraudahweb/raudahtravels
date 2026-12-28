@@ -75,7 +75,7 @@ export function detectPilgrimType(dob?: string, today = new Date().toISOString()
   return years < 2 ? "infant" : years < 12 ? "child" : "adult";
 }
 
-type FlightDate = { id: string; outbound?: string; returnDate?: string | null; outboundRoute?: string | null; status?: string };
+type FlightDate = { id: string; placesLeft?: number; outbound?: string; returnDate?: string | null; outboundRoute?: string | null; status?: string };
 type ScheduledPackage<T> = { type: string; packageDates?: T[] | null };
 const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
 export const departureToday = () => calendar.format(new Date());
@@ -88,7 +88,7 @@ function validDay(day?: string | null): day is string {
 
 export function bookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>, today = departureToday()) {
   const dates = (pkg?.packageDates?.length ?? 0) > 0 ? pkg!.packageDates! : [];
-  const available = dates.filter(d => d.id && (d.status === undefined || d.status === "open") &&
+  const available = dates.filter(d => d.id && d.placesLeft !== 0 && (d.status === undefined || d.status === "open") &&
     validDay(d.outbound) && d.outbound >= today &&
     (d.returnDate == null || (validDay(d.returnDate) && d.returnDate >= d.outbound)));
   const required = dates.length > 0;

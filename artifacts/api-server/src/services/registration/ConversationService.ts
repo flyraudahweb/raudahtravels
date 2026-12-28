@@ -22,6 +22,7 @@ export type AiSessionStep =
 const REQUIRED_FIELDS = ["fullName", "phone", "packageId"] as const;
 
 export const TRANSIENT_UI_KEYS = new Set([
+  "passportRetryUntil",
   "quickChoices",
   "lastFeedback",
   "packagePage",
@@ -94,6 +95,11 @@ export async function getOrCreateSession(
       status: "collecting",
       currentStep: "awaiting_name",
       collectedData: {},
+      ...(previous?.needsAssistance && previous.assistanceReason === "payment_review" ? {
+        needsAssistance: true,
+        assistanceReason: "payment_review",
+        assistanceRequestedAt: previous.assistanceRequestedAt,
+      } : {}),
       missingFields: [...REQUIRED_FIELDS],
       expiresAt: await newExpiry(),
     })
@@ -128,7 +134,8 @@ export async function recordMessage(params: {
     direction: params.direction,
     type: params.type ?? "text",
     channelMessageId: params.channelMessageId,
-    body: params.body,
+    // Link codes are bearer credentials, even in misspelled commands and staff chat.
+    body: params.body?.replace(/LINK-[A-Z0-9]+/gi, "[private link code]"),
     mediaR2Key: params.mediaR2Key,
     mediaMimeType: params.mediaMimeType,
     metadata: params.metadata as any,
@@ -331,7 +338,7 @@ export async function flagSessionAssistance(
   const cleanReason = reason.trim().slice(0, 120) || "assistance_requested";
   const patch: Record<string, unknown> = {
     needsAssistance: true,
-    assistanceReason: cleanReason,
+    assistanceReason: sql`CASE WHEN assistance_reason = 'payment_review' THEN assistance_reason ELSE ${cleanReason} END`,
     assistanceRequestedAt: sql`COALESCE(${aiRegistrationSessionsTable.assistanceRequestedAt}, ${now})`,
     updatedAt: now,
   };
@@ -360,13 +367,15 @@ export async function clearSessionAssistance(
 ): Promise<AiRegistrationSession> {
   const now = new Date();
   const patch: Record<string, unknown> = {
-    needsAssistance: false,
-    assistanceReason: null,
-    assistanceRequestedAt: null,
+    // User handback and successful OCR must never resolve a finance case.
+    needsAssistance: sql`coalesce(assistance_reason = 'payment_review', false)`,
+    assistanceReason: sql`CASE WHEN assistance_reason = 'payment_review' THEN assistance_reason END`,
+    assistanceRequestedAt: sql`CASE WHEN assistance_reason = 'payment_review' THEN assistance_requested_at END`,
     updatedAt: now,
   };
   if (options?.resumeBot) {
     patch.humanTakeover = false;
+    patch.assignedStaffId = sql`CASE WHEN assistance_reason = 'payment_review' THEN assigned_staff_id END`;
   }
 
   const [updated] = await db
@@ -396,7 +405,7 @@ export async function clearSessionAssistance(
       ),
     );
 
-  await recordAudit(sessionId, undefined, "assistance_cleared", "system", {
+  await recordAudit(sessionId, undefined, updated.needsAssistance ? "payment_review_preserved" : "assistance_cleared", "system", {
     resumeBot: Boolean(options?.resumeBot),
   });
   return updated;

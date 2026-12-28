@@ -1,3 +1,4 @@
+import { useRouteMetadata } from "@/lib/routeMetadata";
 import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
 import AccountSession from "@/components/AccountSession";
 import { Toaster } from "@/components/ui/toaster";
@@ -9,14 +10,14 @@ import { lazy, Suspense } from "react";
 
 import NotFound from "@/pages/not-found";
 import Home from "@/pages/public/Home";
-import Packages from "@/pages/public/Packages";
-import PackageDetail from "@/pages/public/PackageDetail";
-import BecomeAgent from "@/pages/public/BecomeAgent";
-import About from "@/pages/public/About";
-import Contact from "@/pages/public/Contact";
-import Privacy from "@/pages/public/Privacy";
-import Terms from "@/pages/public/Terms";
-import FAQ from "@/pages/public/FAQ";
+const Packages = lazy(() => import("@/pages/public/Packages"));
+const PackageDetail = lazy(() => import("@/pages/public/PackageDetail"));
+const BecomeAgent = lazy(() => import("@/pages/public/BecomeAgent"));
+const About = lazy(() => import("@/pages/public/About"));
+const Contact = lazy(() => import("@/pages/public/Contact"));
+const Privacy = lazy(() => import("@/pages/public/Privacy"));
+const Terms = lazy(() => import("@/pages/public/Terms"));
+const FAQ = lazy(() => import("@/pages/public/FAQ"));
 import SignInPage from "@/pages/auth/SignInPage";
 import SignUpPage from "@/pages/auth/SignUpPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
@@ -40,6 +41,8 @@ function stripBase(path: string): string {
 }
 
 function AppRoutes() {
+  const [path] = useLocation();
+  useRouteMetadata(path);
   return (
     <Suspense
       fallback={

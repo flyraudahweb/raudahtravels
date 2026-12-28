@@ -1,3 +1,4 @@
+import packageFollowups from "./packageFollowups";
 import { Router, type IRouter } from "express";
 import { getAuth } from "@clerk/express";
 import { db } from "@workspace/db";
@@ -159,6 +160,11 @@ router.use(packagesRouter);
 router.use(bookingsRouter);
 router.use(paymentsRouter);
 router.use(notificationsRouter);
+router.post("/package-followups/callback", (req,res,next) => {
+  if (!rateLimit("callback:" + (req.ip ?? req.socket.remoteAddress), 5, 3600000)) return res.sendStatus(429);
+  return next();
+});
+router.use("/package-followups", packageFollowups);
 router.use(supportRouter);
 router.use(aiRouter);
 router.use(agentsRouter);

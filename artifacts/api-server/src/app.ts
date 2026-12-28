@@ -1,3 +1,6 @@
+import { servePublicSite } from "./services/publicSite";
+import { db, packagesTable } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
 import express, { type Express } from "express";
 import path from "path";
 import cors from "cors";
@@ -41,6 +44,13 @@ app.use(
   }),
 );
 
+// Includes provider returns and public receipt verification. Explicit public
+// API caching policies may override this default for non-personal resources.
+app.use("/api", (_req,res,next)=>{
+  res.set("Cache-Control","private, no-store");
+  res.set("X-Robots-Tag","noindex, nofollow");
+  next();
+});
 app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
 
 // Security headers — disable X-Powered-By, set sensible CSP/HSTS defaults.
@@ -206,27 +216,17 @@ if (process.env.NODE_ENV === "production") {
     "worker-src 'self' blob:",
   ].join("; ");
 
-  app.use(express.static(frontendDir, {
-    setHeaders(res, filename) {
-      if (path.extname(filename) === ".html") {
-        res.setHeader("Cache-Control", "no-cache");
-        res.setHeader("Content-Security-Policy", frontendCSP);
-      }
-    },
-  }));
-
-  // Older tabs may still request chunks from the previous release.
-  // Never let the CDN cache the SPA HTML under a JavaScript or CSS URL.
-  app.use("/assets", (_req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.status(404).type("text/plain").send("Asset unavailable");
-  });
-
-  // SPA fallback — serve index.html with correct CSP headers
-  app.get(/(.*)/, (_req, res) => {
-    res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Content-Security-Policy", frontendCSP);
-    res.sendFile(path.join(frontendDir, "index.html"));
+  servePublicSite(app,frontendDir,frontendCSP,async () => {
+    try {
+      return await db.query.packagesTable.findMany({
+        columns:{id:true,type:true,name:true,description:true,status:true,isActive:true,countdownEnabled:true,countdownExpiry:true},
+        where:and(eq(packagesTable.status,"active"),eq(packagesTable.isActive,true)),
+        orderBy:packagesTable.id,
+      });
+    } catch(error) {
+      logger.warn("Search catalogue unavailable, serving static page metadata");
+      throw error;
+    }
   });
 }
 

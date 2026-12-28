@@ -1015,15 +1015,12 @@ export default function AdminAiRegistrations() {
     mutationFn: (id: string) => retryExtraction(id),
     onSuccess: (_result, id) => {
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", id] });
+      // Local edits and a confirmed crop take precedence over a background retry.
       if (reviewingIdRef.current === id) {
-        setEditedFields({});
-        setConfirmedPhotoUrl(null);
-        setConfirmedPreviewUrl(null);
-        setCrop(undefined);
+        toast({ title: "Scan complete. Review the details before approving." });
       }
-      toast({ title: "Extraction completed — details & face box updated" });
     },
-    onError: (e: any) => toast({ title: "Retry failed", description: e.message, variant: "destructive" }),
+    onError: () => toast({ title: "Couldn’t read this passport", description: "Enter the details manually or request a clearer photo.", variant: "destructive" }),
   });
 
   const persistedPhotoUrl =

@@ -1,3 +1,4 @@
+import { useFollowups } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
 import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
@@ -683,7 +684,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
   };
   const childAiClass = (child: any, k: string) => child.aiFields?.includes(k) ? "border-emerald-500 bg-emerald-50/50 shadow-[0_0_0_2px_rgba(16,185,129,0.3)] text-emerald-950 transition-all focus:border-emerald-600" : "";
 
-  const cfg = useFormFieldConfig();
+  const fieldsConfig = useFormFieldConfig();
+  const requirePhone = useFollowups();
+  const cfg = (name: string) => requirePhone && name === "phone" ? { ...fieldsConfig(name), visible: true, required: true } : fieldsConfig(name);
   const show = (name: string) => cfg(name).visible;
   const req  = (name: string) => cfg(name).visible && cfg(name).required;
   const lbl  = (name: string, label: string) => (
@@ -1607,7 +1610,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
           <div className="space-y-4">
             <h2 className="font-black text-[#0F172A] text-lg mb-4">Passport Details</h2>
 
-            <PassportScanner
+            <PassportScanner values={pilgrim}
               onExtracted={data => {
                 const extracted: string[] = [];
                 if (data.firstName) extracted.push("firstName");
@@ -2003,7 +2006,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                         )}
                       </div>
                       
-                      <PassportScanner
+                      <PassportScanner values={child}
                         compact
                         onExtracted={(data) => {
                           const extracted: string[] = [];

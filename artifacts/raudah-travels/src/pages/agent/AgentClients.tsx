@@ -1,3 +1,4 @@
+import { useFollowups } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
@@ -210,7 +211,9 @@ export default function AgentClients() {
   const autoOpenedRef = useRef(false);
   const [result, setResult] = useState<{ reference: string } | null>(null);
 
-  const cfg = useFormFieldConfig();
+  const fieldsConfig = useFormFieldConfig();
+  const requirePhone = useFollowups();
+  const cfg = (name: string) => requirePhone && name === "phone" ? { ...fieldsConfig(name), visible: true, required: true } : fieldsConfig(name);
   const show = (name: string) => cfg(name).visible;
   const req  = (name: string) => cfg(name).visible && cfg(name).required;
   const lbl  = (name: string, label: string) => <>{label}{req(name) && <span className="text-red-500 ml-0.5 font-black normal-case">*</span>}</>;
@@ -1396,7 +1399,7 @@ export default function AgentClients() {
                     <BookOpen className="w-4 h-4" /> Scan Passport (Optional)
                   </h3>
                   <p className="text-xs text-[#2D3199]/80 mb-4">Auto-fill the details below by scanning the passport data page.</p>
-                  <PassportScanner
+                  <PassportScanner values={form}
                     onExtracted={data => {
                       const extracted: string[] = [];
                       if (data.firstName) extracted.push("firstName");

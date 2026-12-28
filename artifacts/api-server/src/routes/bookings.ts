@@ -1,5 +1,6 @@
+import { enrolled, accountPhone } from "../lib/accountPhone";
 import { notifyJourney } from "../services/registration/journeyProgress";
-import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { canRestoreSeats, departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { childFareNgn } from "../services/registration/pricing";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
@@ -308,6 +309,9 @@ router.post("/bookings", async (req, res) => {
   if (profile?.accountStatus !== "active")
     return res.status(403).json({ error: "Account access is unavailable" });
 
+  if (enrolled(profile) && !accountPhone(profile.phone)) {
+    return res.status(400).json({ error: "Add your phone number to complete your profile before booking." });
+  }
   const parsed = packageCheckout.safeParse(req.body);
   if (!parsed.success) {
     const uploadIssue = parsed.error.issues.find(({ path }) =>
@@ -350,7 +354,7 @@ router.post("/bookings", async (req, res) => {
           (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date()))
         throw new PackageBookingError("Package registration is closed");
 
-      if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId))
+      if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId, pilgrimCount + children.length))
         throw new PackageBookingError(unavailableDeparture);
 
       const seats = pilgrimCount + children.length;
@@ -508,6 +512,9 @@ router.put("/bookings/:id", async (req, res) => {
         const seats = [current, ...linked]
           .filter((item) => (item.status === "cancelled") !== (status === "cancelled"))
           .reduce((sum, item) => sum + item.pilgrimCount, 0);
+        if (current.status === "cancelled" &&
+            !await canRestoreSeats(tx, [current, ...linked].filter(row => row.status === "cancelled" && !row.isArchived)))
+          throw new PackageBookingError("Insufficient departure seats to restore this group.");
         const next = pkg.currentBookings + (status === "cancelled" ? -seats : seats);
         if (status !== "cancelled" && pkg.capacity > 0 && next > pkg.capacity)
           throw new PackageBookingError("There is insufficient capacity to restore this booking");
@@ -825,6 +832,8 @@ router.put("/bookings/:id/restore", async (req, res) => {
       }
       const dependants = await tx.select().from(bookingsTable)
         .where(packageDependants(existing)).for("update");
+      if (!await canRestoreSeats(tx, [existing, ...dependants].filter(row => row.isArchived && row.status !== "cancelled")))
+        throw new PackageBookingError("Insufficient departure seats to restore this group.");
       const allIds = [existing.id, ...dependants.map((d) => d.id)];
       const now = new Date();
       await tx.update(bookingsTable)

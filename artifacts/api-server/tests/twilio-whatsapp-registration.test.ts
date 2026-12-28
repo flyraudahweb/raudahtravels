@@ -21,6 +21,14 @@ const mocks = vi.hoisted(() => ({
 
 const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
 const JPEG_BYTES_ALT = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x12, 0x45, 0x78]);
+// These truncated JPEG markers represent known passport fixtures only.
+vi.mock("../src/services/payments/slipReader", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/services/payments/slipReader")>();
+  return { ...actual, inspectMedia: (bytes: Buffer) =>
+    bytes.length <= 11 && [JPEG_BYTES, JPEG_BYTES_ALT].some(marker => bytes.subarray(0, 8).equals(marker))
+      ? Promise.resolve(null) : actual.inspectMedia(bytes) };
+});
+
 const jpg = Buffer.from(JPEG_BYTES).toString("base64");
 const jpgAlt = Buffer.from(JPEG_BYTES_ALT).toString("base64");
 
@@ -147,6 +155,7 @@ beforeAll(async () => {
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0008_ai_registration_reliability.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0031_ai_channel_links.sql"), "utf8"));
   await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0032_channel_desk_and_dept_collab.sql"), "utf8"));
+  await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0034_channel_capacity.sql"), "utf8"));
   await dbModule.pool.query("CREATE SEQUENCE IF NOT EXISTS bookings_id_number_seq START WITH 1001");
 
   queue = await import("../src/services/channels/ChannelQueue");
@@ -854,6 +863,47 @@ describe("real PostgreSQL + Express E2E layer", () => {
     vi.spyOn(twilioMod.TwilioWhatsAppAdapter, "fetchMedia").mockResolvedValue({ base64: jpg, mimeType: "image/jpeg" });
     vi.spyOn(telegramMod.TelegramAdapter, "fetchMedia").mockResolvedValue({ base64: jpg, mimeType: "image/jpeg" });
   });
+
+  it("drains ordered channel bursts across workers with retry isolation", async () => {
+    const size = process.env.CHANNEL_BENCHMARK === "1" ? 10000 : 100;
+    const senders = size / 10;
+    const start = performance.now();
+    await dbModule.pool.query(`INSERT INTO ai_registration_jobs
+      (dedupe_key,direction,channel,channel_user_id,payload)
+      SELECT 'synthetic:'||n, 'outbound', 'telegram', sender,
+        jsonb_build_object('text',n::text)
+      FROM (SELECT n, (CASE WHEN n <= $1 / 20 THEN 0 ELSE n % $2 END)::text AS sender
+        FROM generate_series(1,$1::integer) n) batch ORDER BY n
+      ON CONFLICT (dedupe_key) DO NOTHING`, [size, senders]);
+    const sent = new Set<number>();
+    const latest = new Map<string, number>();
+    const errors: string[] = [];
+    let offline = true;
+    mocks.telegramSend.mockImplementation(async (id: string, reply: { text: string }) => {
+      if (id === "0" && offline) throw new Error("synthetic temporary outage");
+      const n = Number(reply.text);
+      if (sent.has(n) || n <= (latest.get(id) ?? 0)) errors.push(reply.text);
+      sent.add(n);
+      latest.set(id,n);
+    });
+    const drain = async () => { while (await queue.processNextJob()) { /* work until empty */ } };
+    try {
+      await queue.processNextJob();
+      await dbModule.pool.query("UPDATE ai_registration_jobs SET available_at=now()+interval '1 hour' WHERE attempts=1");
+      await Promise.all([drain(),drain()]);
+      expect(latest.size).toBe(senders-1);
+      expect(latest.has("0")).toBe(false);
+      offline = false;
+      await dbModule.pool.query("UPDATE ai_registration_jobs SET available_at=now() WHERE attempts=1");
+      await Promise.all([drain(),drain()]);
+      expect(errors).toEqual([]);
+      expect(sent.size).toBe(size);
+      expect(latest.size).toBe(senders);
+      const totals = await dbModule.pool.query("SELECT count(*)::int AS done, sum(attempts)::int AS retries FROM ai_registration_jobs WHERE status='completed' AND payload='{}'::jsonb");
+      expect(totals.rows[0]).toEqual({done:size,retries:1});
+      if (size === 10000) process.stdout.write("Channel benchmark ms: "+Math.round(performance.now()-start)+"\n");
+    } finally { mocks.telegramSend.mockReset(); }
+  }, 600000);
 
   async function postTwilioWebhook(
     routePath: "/whatsapp/twilio/webhook" | "/whatsapp/webhook",
@@ -2358,7 +2408,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const realFetch = globalThis.fetch;
     const initializedByRef = new Map<string, { amount: number; metadata: Record<string, unknown> }>();
     let initSeq = 0;
-    let providerTxnSeq = 900100;
+    const providerIds = new Map<string,number>();
 
     vi.stubGlobal("fetch", async (input: any, init?: any) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
@@ -2384,10 +2434,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
         if (!captured) {
           return Response.json({ status: false, message: "Transaction reference not found." }, { status: 404 });
         }
+        if (!providerIds.has(ref)) providerIds.set(ref,900101+providerIds.size);
         return Response.json({
           status: true,
           data: {
-            id: ++providerTxnSeq,
+            id: providerIds.get(ref),
             reference: ref,
             status: "success",
             amount: captured.amount,
@@ -2512,9 +2563,25 @@ describe("real PostgreSQL + Express E2E layer", () => {
       await drainQueue();
       mocks.twilioSend.mockClear();
 
-      const returnRes = await fetch(
-        `${baseUrl}/payments/paystack/channel-return?reference=${encodeURIComponent(paystackRef)}`,
-      );
+      const {handleInboundMessage} = await import("../src/services/registration/RegistrationAgentService");
+      const checkTurn = (sender:string, text:string) => handleInboundMessage({
+        channel:"whatsapp", channelUserId:sender, channelMessageId:crypto.randomUUID(), type:"text", text,
+      });
+      const stranger = await checkTurn("2348060002999",paystackRef);
+      expect(stranger.reply?.text).toContain("couldn’t match");
+      const handoff = await checkTurn("2348060002999","/payment_help");
+      expect(handoff.session.humanTakeover).toBe(true);
+      expect(handoff.session.assistanceReason).toBe("payment_review");
+      expect(providerIds.has(paystackRef)).toBe(false);
+      const [direct, returnRes] = await Promise.all([
+        checkTurn(wa2, paystackRef),
+        fetch(`${baseUrl}/payments/paystack/channel-return?reference=${encodeURIComponent(paystackRef)}`),
+      ]);
+      expect(direct.reply?.text).toContain("*Payment verified*");
+      const repeat = await checkTurn(wa2,approvePaystackBody.booking.reference);
+      expect(repeat.reply?.text).toContain("*Payment verified*");
+      expect(repeat.session.currentStep).toBe(direct.session.currentStep);
+
       expect(returnRes.status).toBe(200);
       const returnHtml = await returnRes.text();
       expect(returnHtml).toContain("Payment Confirmed");
@@ -2551,6 +2618,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(content.includes("A92000002")).toBe(false);
       const printed = new URL(receiptVerificationUrl(receiptId)!);
       expect(content.includes(printed.href)).toBe(true);
+      const upload = await handleInboundMessage({
+        channel:"whatsapp", channelUserId:wa2, channelMessageId:crypto.randomUUID(),
+        type:"document",mediaMimeType:"application/pdf",mediaBase64:Buffer.from(content,"latin1").toString("base64"),
+      });
+      expect(upload.reply?.text).toContain("*Payment verified*");
       const check = new URL(printed.pathname + printed.search, media.origin);
       const verified = await fetch(check);
       expect(verified.status).toBe(200);
@@ -3767,6 +3839,101 @@ describe("real PostgreSQL + Express E2E layer", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("paginates 1000 conversations with 10000 messages and tied timestamps", async () => {
+    await dbModule.pool.query(`
+      INSERT INTO ai_registration_sessions(id,channel,channel_user_id,expires_at,needs_assistance,assistance_reason)
+        SELECT 's'||n,'telegram',n::text,now()+interval '1 day',true,'payment_review' FROM generate_series(1,1000) n;
+      INSERT INTO ai_registration_messages(session_id,direction,channel_message_id,body)
+        SELECT 's'||(1+n%1000),'inbound','m'||n,'synthetic' FROM generate_series(1,10000) n;
+      ANALYZE ai_registration_sessions;
+      ANALYZE ai_registration_messages;
+    `);
+    const seen = new Set<string>();
+    const started = performance.now();
+    for (const page of [1,2,20]) {
+      const response = await api("/admin/ai-registrations/conversations?filter=payment_review&limit=50&page="+page,"GET",undefined,"clerk-admin");
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.total).toBe(1000);
+      expect(body.conversations).toHaveLength(50);
+      for (const row of body.conversations) seen.add(row.sessionId);
+    }
+    expect(seen.size).toBe(150);
+    if (process.env.CHANNEL_BENCHMARK === "1") process.stdout.write("Three inbox pages ms: "+Math.round(performance.now()-started)+"\n");
+  });
+
+  it("understands chat shortcuts and protects the draft during corrections", async () => {
+    for (const [channel, sender, turn, send] of [
+      ["whatsapp","2348050001122",waTurn,mocks.twilioSend],
+      ["telegram","12341008",tgTurn,mocks.telegramSend],
+    ] as const) {
+      const reply = () => String(send.mock.calls.at(-1)?.[1]?.text);
+      const snapshot = async () => (await dbModule.pool.query(
+        "SELECT id,status,current_step,collected_data FROM ai_registration_sessions WHERE channel=$1 AND channel_user_id=$2 ORDER BY created_at DESC",
+        [channel,sender])).rows;
+      await turn(sender,"@NEW");
+      expect(reply()).not.toContain("recognize");
+      await turn(sender,"Musa Ibrahim");
+      const before = await snapshot();
+      expect(before[0].collected_data.fullName).toMatch(/musa ibrahim/i);
+      for (const [input, expected] of [["/nwe","new"],["nwe","new"],["@cancl","cancel"],["@cancel","cancel"],["/verfiy RDH-1234567890","verify"]]) {
+        await turn(sender,input);
+        expect(reply()).toContain("Did you mean /"+expected+"?");
+        expect(reply()).not.toContain("RDH-1234567890");
+        expect(await snapshot()).toEqual(before);
+      }
+      await turn(sender,"new");
+      expect(reply()).toContain("already have a registration");
+      await turn(sender,"@help");
+      expect(reply()).toContain("Quick commands");
+      await turn(sender,"@stop_reminders");
+      expect(reply()).toContain("reminders paused");
+      const pref = await dbModule.pool.query("SELECT body FROM ai_registration_messages WHERE session_id=$1 AND direction='inbound' ORDER BY created_at DESC LIMIT 1",[before[0].id]);
+      expect(pref.rows[0].body).toBe("/stop_reminders");
+      await turn(sender,"@human");
+      send.mockClear();
+      await turn(sender,"@nwe");
+      expect(send).not.toHaveBeenCalled();
+      await turn(sender,"@bot");
+      expect(send).toHaveBeenCalled();
+    }
+  });
+
+  it("filters staff work and serializes competing Channel Desk claims", async () => {
+    await waTurn("2348035551111", "/human");
+    const base = "/admin/ai-registrations/conversations";
+    const list = async (filter: string) => {
+      const response = await api(base+"?limit=1&filter="+filter, "GET", undefined, "clerk-admin");
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const initial = await list("user_requested_human");
+    expect(initial.total).toBe(1);
+    const id = initial.conversations[0].sessionId;
+    for (const reason of ["payment_review", "booking_help", "ocr_failed", "unknown"]) {
+      await dbModule.pool.query("UPDATE ai_registration_sessions SET assistance_reason=$2, assistance_requested_at=now()-interval '40 minutes' WHERE id=$1", [id,reason]);
+      const page = await list(reason==="unknown" ? "unclassified" : reason);
+      expect(page.health.reviewSeconds).toBeGreaterThanOrEqual(2400);
+      expect(page.total).toBe(1);
+    }
+    expect((await list("overdue")).total).toBe(1);
+    const route = base+"/"+id;
+    const actors = ["clerk-staff", "clerk-admin"];
+    const claims = await Promise.all(actors.map(actor=>api(route+"/assistance","PATCH",{humanTakeover:true}, actor)));
+    expect(claims.map(res=>res.status).sort()).toEqual([200,409]);
+    mocks.twilioSend.mockClear();
+    const loser = actors[claims.findIndex(res=>res.status===409)];
+    expect((await api(route+"/reply","POST",{text:"collision"},loser)).status).toBe(409);
+    expect(mocks.twilioSend).not.toHaveBeenCalled();
+    expect((await api(route+"/assistance","PATCH",{humanTakeover:false}, "clerk-admin")).status).toBe(200);
+    const assign = await Promise.all([staffProfileId,adminProfileId].map(assignedStaffId =>
+      api(route+"/assistance","PATCH",{assignedStaffId},"clerk-admin")));
+    expect(assign.map(res=>res.status).sort()).toEqual([200,409]);
+    await dbModule.pool.query("DELETE FROM staff_permissions WHERE user_id=$1 AND permission='ai_registrations'",[staffProfileId]);
+    expect((await api(base+"?filter=payment_review","GET",undefined,"clerk-staff")).status).toBe(403);
+    expect((await api(route+"/assistance","PATCH",{assignedStaffId:staffProfileId},"clerk-admin")).status).toBe(400);
   });
 
   it("handles Live Conversations Inbox & Human Takeover E2E (/human silence, inbox filtering, markRead, staff reply, and bot resume)", async () => {
@@ -5015,8 +5182,30 @@ describe("real PostgreSQL + Express E2E layer", () => {
 
     // 1. Run reminders: onlineBkId & staffClientBkId should be reminded (waBkId has 20h left; proofBkId has uploaded bank proof)
     mocks.twilioSend.mockClear();
+    await dbModule.pool.query("UPDATE bookings SET created_at = capacity_hold_expires_at - interval '24 hours' WHERE id IN ($1,$2,$3,$4)", [onlineBkId, waBkId, proofBkId, staffClientBkId]);
+    const mail = vi.spyOn(await import("../src/utils/email"), "sendEmail").mockResolvedValueOnce(false).mockResolvedValue(true);
+    vi.stubEnv("PACKAGE_REMINDERS", "staged");
+    vi.stubEnv("TWILIO_HOLD_REMINDER_SID", "HXreminder");
+    const clientSession = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_sessions(id,channel,channel_user_id,status,expires_at)
+       VALUES ($1,'whatsapp','2348035550004','approved',now()+interval '1 hour')`, [clientSession]);
+    for (const session of [staffHoldSessionId, clientSession]) {
+      await dbModule.pool.query(
+        `INSERT INTO ai_registration_messages(id, session_id, direction, type, body, channel_message_id) VALUES ($1,$2,'inbound','text','hello',$1)`,
+        [randomUUID(), session]);
+    }
     const rem1 = await sendUnpaidBookingReminders();
     expect(rem1.reminded).toBe(2);
+    const {prepareReminder} = await import("../src/services/payments/packageHolds");
+    const pending = (await dbModule.pool.query("SELECT payload FROM ai_registration_jobs WHERE channel_user_id='2348099997777' AND dedupe_key LIKE 'unpaid_reminder:%' AND status='pending'")).rows[0].payload;
+    expect(pending.holdReminder.binding).toBe(staffProfileId);
+    await dbModule.pool.query("UPDATE ai_channel_links SET profile_id=$1 WHERE channel_user_id='2348099997777'",[adminProfileId]);
+    expect(await prepareReminder(dbModule.db, "whatsapp","2348099997777", pending)).toBe(false);
+    await dbModule.pool.query("UPDATE ai_channel_links SET profile_id=$1 WHERE channel_user_id='2348099997777'",[staffProfileId]);
+    await dbModule.pool.query("UPDATE profiles SET account_status='suspended' WHERE id=$1",[staffProfileId]);
+    expect(await prepareReminder(dbModule.db, "whatsapp","2348099997777", pending)).toBe(false);
+    await dbModule.pool.query("UPDATE profiles SET account_status='active' WHERE id=$1",[staffProfileId]);
     while (await queue.processNextJob()) { /* drain */ }
 
     // CRITICAL: Sending unpaid reminder MUST NOT mutate bookings.updated_at or invalidate active wallet approval snapshots!
@@ -5026,9 +5215,9 @@ describe("real PostgreSQL + Express E2E layer", () => {
 
     const onlineReminders = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550001");
     expect(onlineReminders).toHaveLength(1);
-    expect(String(onlineReminders[0][1]?.text || "")).toContain("Payment Reminder");
-    expect(String(onlineReminders[0][1]?.text || "")).toContain("RDH-HOLD-ONL");
-    expect(String(onlineReminders[0][1]?.text || "")).toContain("24 hours");
+    expect(onlineReminders[0][1]?.twilioContent).toMatchObject({
+      contentSid: "HXreminder", variables: { "1": "RDH-HOLD-ONL", "2": expect.stringContaining("WAT") },
+    });
 
     // Staff-registered booking reminder notifies BOTH linked initiating staff (with Staff/Agent Notice) AND the pilgrim!
     const staffReminderNotice = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348099997777");
@@ -5038,6 +5227,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const staffClientReminder = mocks.twilioSend.mock.calls.filter(([to]) => to === "2348035550004");
     expect(staffClientReminder).toHaveLength(1);
     expect(String(staffClientReminder[0][1]?.text || "")).toContain("Assalamu Alaikum Maryam Idris");
+    expect(staffClientReminder[0][1].text).toContain("5 hours left");
+    expect(staffClientReminder[0][1].text).toContain("package: 16");
 
     expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348035550002")).toBe(false);
     expect(mocks.twilioSend.mock.calls.some(([to]) => to === "2348035550003")).toBe(false);
@@ -5051,6 +5242,44 @@ describe("real PostgreSQL + Express E2E layer", () => {
     // Re-running reminders does NOT send duplicates
     const rem2 = await sendUnpaidBookingReminders();
     expect(rem2.reminded).toBe(0);
+
+    expect(mail).toHaveBeenCalledTimes(1);
+    await dbModule.pool.query("UPDATE bookings SET custom_data = jsonb_set(custom_data::jsonb, '{holdEmailAfter}', '0')::json WHERE id=$1", [onlineBkId]);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(0);
+    expect(mail).toHaveBeenCalledTimes(2);
+    expect(mail.mock.calls[0][0]).toEqual(mail.mock.calls[1][0]);
+
+    mocks.twilioSend.mockClear();
+    await dbModule.pool.query("UPDATE bookings SET capacity_hold_expires_at=now()+interval '2 hours' WHERE id=$1", [onlineBkId]);
+    const concurrent = await Promise.all([sendUnpaidBookingReminders(), sendUnpaidBookingReminders()]);
+    expect(concurrent[0].reminded + concurrent[1].reminded).toBe(1);
+    while (await queue.processNextJob()) { /* drain */ }
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    expect(mocks.twilioSend.mock.calls[0][1].twilioContent.contentSid).toBe("HXreminder");
+    expect(mail.mock.calls.at(-1)?.[0].idempotencyKey).toMatch(/:soon\//);
+
+    // Preserve a 24-hour original duration for the last stage.
+    await dbModule.pool.query("UPDATE bookings SET created_at=now()-interval '23 hours 40 minutes',capacity_hold_expires_at=now()+interval '20 minutes' WHERE id=$1", [onlineBkId]);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(1);
+    expect(mail.mock.calls.at(-1)?.[0].idempotencyKey).toMatch(/:final\//);
+    await dbModule.pool.query("UPDATE bookings SET amount_paid=1500000 WHERE id=$1", [onlineBkId]);
+    while (await queue.processNextJob()) { /* drain */ }
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    await dbModule.pool.query("UPDATE bookings SET amount_paid=0 WHERE id=$1", [onlineBkId]);
+    await dbModule.pool.query("UPDATE bookings SET created_at=now()-interval '1 hour', capacity_hold_expires_at=now()+interval '2 hours' WHERE id=$1", [waBkId]);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(0);
+    await dbModule.pool.query("UPDATE bookings SET capacity_hold_expires_at=now()+interval '50 minutes' WHERE id=$1", [waBkId]);
+    await dbModule.pool.query("UPDATE ai_registration_sessions SET needs_assistance=true, assistance_reason='payment_review' WHERE id=$1", [waSessionId]);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(0);
+    await dbModule.pool.query("UPDATE ai_registration_sessions SET needs_assistance=false, assistance_reason=null WHERE id=$1", [waSessionId]);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(1);
+    await dbModule.pool.query(
+      `INSERT INTO ai_registration_messages(id,session_id,direction,type,body,channel_message_id) VALUES ($1,$2,'inbound','text','/stop_reminders',$1)`,
+      [randomUUID(), waSessionId]);
+    while (await queue.processNextJob()) { /* drain */ }
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+    mail.mockRestore();
+    vi.unstubAllEnvs();
 
     // 2. Move all 4 bookings past 24-hour expiry and run expirePackageHolds()
     await dbModule.pool.query(
@@ -5223,6 +5452,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(waUser, "1."); // Pick Turkish Airlines (d6) on Page 2
     const afterPick = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(afterPick).toContain("Flight schedule selected: 5 Apr 2027 – 19 Apr 2027");
+    expect(mocks.twilioSend.mock.calls.at(-1)?.[1]?.schedulePreview).toBe(true);
     expect(afterPick).toContain("Step 4 of 4");
 
     mocks.extract.mockResolvedValueOnce({
@@ -5289,6 +5519,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(waSole, "Umrah Tier 2");
     const soleReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(soleReply).toContain("Flight schedule selected: 10 Jun 2027 – 22 Jun 2027 (12 days) · Abuja → Jeddah · Max Air");
+    expect(mocks.twilioSend.mock.calls.at(-1)?.[1]?.schedulePreview).toBe(true);
     expect(soleReply).toContain("Step 4 of 4");
 
     // C. Telegram inline button selection (fd_pick:<id>) + manual review approval preserves packageDateId!

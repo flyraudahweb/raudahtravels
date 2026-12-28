@@ -14,6 +14,8 @@ export async function migrateAiRegistration(client) {
     await client.query(await readFile(path.join(root, "lib/db/drizzle/0008_ai_registration_reliability.sql"), "utf8"));
     await client.query(await readFile(path.join(root, "lib/db/drizzle/0031_ai_channel_links.sql"), "utf8"));
     await client.query(await readFile(path.join(root, "lib/db/drizzle/0032_channel_desk_and_dept_collab.sql"), "utf8"));
+    await client.query(await readFile(path.join(root, "lib/db/drizzle/0033_package_followups.sql"), "utf8"));
+    await client.query(await readFile(path.join(root, "lib/db/drizzle/0034_channel_capacity.sql"), "utf8"));
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");

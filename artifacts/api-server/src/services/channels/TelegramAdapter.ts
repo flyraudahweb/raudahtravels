@@ -1,6 +1,8 @@
+import { sendSchedulePreview } from "./schedulePreview";
 import { timingSafeEqual } from "node:crypto";
 import { getRegistrationConfig } from "../registration/config";
 import { downloadImage } from "./media";
+import { telegramStyles } from "./messageStyle";
 import { splitWhatsAppMessage } from "./TwilioWhatsAppAdapter";
 import type { ChannelAdapter, NormalizedInboundMessage, OutboundReply } from "./ChannelAdapter";
 
@@ -174,6 +176,8 @@ export const TelegramAdapter: ChannelAdapter = {
         chat_id: channelUserId,
         text: chunks[i],
       };
+      const entities = telegramStyles(chunks[i]);
+      if (entities.length) body.entities = entities;
       if (i === chunks.length - 1 && reply.buttons?.length) {
         body.reply_markup = {
           inline_keyboard: reply.buttons.map((b) => [
@@ -181,7 +185,11 @@ export const TelegramAdapter: ChannelAdapter = {
           ]),
         };
       }
-      await sendWithRetry(body);
+      if (i === 0) {
+        await sendSchedulePreview(reply, chunks[i], photo => sendWithRetry(photo
+          ? { chat_id: channelUserId, photo, caption: chunks[i], caption_entities: body.entities, reply_markup: body.reply_markup }
+          : body));
+      } else await sendWithRetry(body);
     }
   },
 };
@@ -195,7 +203,7 @@ async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promis
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/sendMessage`, {
+    res = await fetch(`${API_BASE}/${body.photo ? "sendPhoto" : "sendMessage"}`, {
       method: "POST",
       signal: AbortSignal.timeout(15000),
       redirect: "error",

@@ -27,7 +27,7 @@ CHAT = "https://wa.me/15550100100?text=Start%20my%20booking"
 SIZES = [(1440, 900), (390, 844), (375, 667)]
 PACKAGES = [
     dict(id=key, type=kind, name=name, category=category, season=season,
-         description="Stay in Makkah and Madinah with return flights and ground transfers.",
+         isActive=True, status="active", description="Stay in Makkah and Madinah with return flights and ground transfers.",
          price=price, depositAmount=400000, agentDiscount=0, durationDays=10,
          departureDate="2031-01-10", returnDate="2031-01-20", departureCities=["Abuja", "Kano"],
          airlines=["Test Air"], maxCapacity=30, currentBookings=8, isRegistrationClosed=closed,
@@ -132,6 +132,14 @@ def run_case(browser, build, out, size, case, baseline_only):
     if case == "home":
         page.add_init_script("""
           window.vitals = {layoutShift: 0};
+          // Local interaction sample only. Chrome may omit events under 16 ms.
+          if (PerformanceObserver.supportedEntryTypes.includes("event")) {
+            new PerformanceObserver(list => {
+              for (const entry of list.getEntries())
+                if (entry.interactionId)
+                  window.vitals.maxInteractionMs = Math.max(window.vitals.maxInteractionMs || 0, entry.duration);
+            }).observe({type: "event", durationThreshold: 16, buffered: true});
+          }
           new PerformanceObserver(list => {
             for (const entry of list.getEntries())
               if (!entry.hadRecentInput) window.vitals.layoutShift += entry.value;
@@ -176,6 +184,8 @@ def run_case(browser, build, out, size, case, baseline_only):
             travel_cases.exercise(case, page, visit, snap, on_screen, calls, baseline_only, mobile, out)
         elif case in ("home", "imagery", "disabled"):
             visit("/", "#home-hero-heading")
+            if not baseline_only:
+                expect(page.locator('link[rel="canonical"]')).to_have_attribute("href", "https://flyraudah.com.ng/")
             search = page.get_by_role("region", name="Travel booking search")
             expect(search).to_be_visible()
             expect(page.locator('[data-testid="home-hero-images"] img')).to_have_count(
@@ -221,6 +231,7 @@ def run_case(browser, build, out, size, case, baseline_only):
                 expect(page.get_by_test_id("landing-packages-panel")).to_be_visible()
                 page.locator("#raudah-app-heading").evaluate("el=>el.scrollIntoView({block:'center'})")
                 snap("services")
+                metrics["maxInteractionMs"] = page.evaluate("window.vitals.maxInteractionMs ?? null")
             elif case == "disabled" and not baseline_only:
                 expect(page.locator('#whatsapp-experience a[href^="https://wa.me"], a[aria-label="Chat on WhatsApp"]')).to_have_count(0)
         elif case == "catalogue":
@@ -255,6 +266,13 @@ def run_case(browser, build, out, size, case, baseline_only):
         elif case in ("detail", "member", "closed"):
             key = "hajj-b" if case == "closed" else "umrah-a"
             visit(f"/packages/{key}", "main h1")
+            if not baseline_only and case == "closed":
+                expect(page.locator('meta[name="robots"]')).to_have_attribute("content", "noindex, nofollow")
+            elif not baseline_only:
+                expect(page.locator('link[rel="canonical"]')).to_have_attribute("href", "https://flyraudah.com.ng/packages/umrah-a")
+                expect(page).to_have_title("Ramadan Umrah | Raudah Travels & Tours")
+                structured = json.loads(page.locator('script[type="application/ld+json"]').text_content())
+                check(structured["mainEntity"]["@type"] == "TouristTrip" and structured["name"] == "Ramadan Umrah", "Incorrect package metadata")
             snap("top")
             if member:
                 on_screen(page.get_by_role("button", name="Test account"))

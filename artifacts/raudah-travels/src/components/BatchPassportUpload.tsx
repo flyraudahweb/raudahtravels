@@ -1,3 +1,4 @@
+import { readPassport, protectEdits } from "@/lib/passportScan";
 import { useState, useRef, useCallback } from "react";
 import { Upload, Loader2, X, CheckCircle2, AlertTriangle, Users, ScanLine, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -163,7 +164,8 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
   }, [selectedPilgrim]);
 
   // Extract passport data from a single file
-  const extractPassport = async (file: File, pilgrimId: string) => {
+  const extractPassport = async (file: File, original: BatchPilgrim) => {
+    const pilgrimId = original.id;
     updatePilgrim(pilgrimId, { status: "extracting" });
     try {
       const base64 = await new Promise<string>((resolve, reject) => {
@@ -187,36 +189,8 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
         passportImageUrl = passportDataUrl; // fallback to data URL
       }
 
-      // Try AI extraction (non-blocking — failure still saves passport)
-      let aiResult: any = null;
-      let aiFailed = false;
-      let aiErrorMsg = "";
-
-      try {
-        const res = await fetch("/api/passport/extract", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          aiFailed = true;
-          aiErrorMsg = data.error || "Extraction failed";
-        } else if (!data.isAcceptableQuality) {
-          aiFailed = true;
-          aiErrorMsg = data.rejectionReason || "Image quality issue";
-        } else {
-          aiResult = data;
-        }
-      } catch (aiErr: any) {
-        aiFailed = true;
-        aiErrorMsg = aiErr.message || "Unknown error";
-      }
-
-      // Always update with passport URL — AI fields only if extraction succeeded
-      updatePilgrim(pilgrimId, {
-        status: aiFailed ? "done" : "done",
+      const aiResult = await readPassport(base64, file.type);
+      const changes: Partial<BatchPilgrim> = aiResult ? {
         firstName: aiResult?.firstName || "",
         lastName: aiResult?.lastName || "",
         passportNumber: aiResult?.documentNumber || "",
@@ -226,11 +200,14 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
         dateOfBirth: normalizeDateToISO(aiResult?.dateOfBirth || ""),
         gender: normalizeGender(aiResult?.sex || ""),
         nationality: aiResult?.nationality || "Nigerian",
-        passportCopyUrl: passportImageUrl,
-        errorMessage: aiFailed ? `AI: ${aiErrorMsg} — fill details manually` : undefined,
-      });
+      } : {};
+      setPilgrims(prev => prev.map(p => p.id !== pilgrimId ? p : {
+        ...p, ...protectEdits({ ...changes, passportCopyUrl: passportImageUrl }, original, p),
+        status: aiResult ? "done" : "error",
+        errorMessage: aiResult ? undefined : "Scan incomplete",
+      }));
     } catch (err: any) {
-      updatePilgrim(pilgrimId, { status: "error", errorMessage: err.message || "Unknown error" });
+      updatePilgrim(pilgrimId, { status: "error", errorMessage: "Upload incomplete. Select the passport again." });
     }
   };
 
@@ -270,7 +247,7 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
 
     // Process each passport sequentially (to avoid hitting API rate limits)
     for (let i = 0; i < toProcess.length; i++) {
-      await extractPassport(toProcess[i], newPilgrims[i].id);
+      await extractPassport(toProcess[i], newPilgrims[i]);
     }
 
     setIsProcessing(false);
@@ -328,7 +305,7 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
           )}
           {errorCount > 0 && (
             <span className="bg-red-50 text-red-700 px-2.5 py-1 rounded-lg flex items-center gap-1">
-              <AlertTriangle className="w-3 h-3" /> {errorCount} Failed
+              <AlertTriangle className="w-3 h-3" /> {errorCount} need manual entry
             </span>
           )}
         </div>

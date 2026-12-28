@@ -1,3 +1,4 @@
+import { holdNotice, inventoryLine } from "./holdTiming";
 import { maskedPassport } from "../registration/normalizers";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -341,18 +342,8 @@ export async function enqueueChannelPaymentLink(
         }
       : undefined;
 
-  const holdLine = (() => {
-    if (booking.capacityHoldExpiresAt === null) return null;
-    if (booking.capacityHoldExpiresAt instanceof Date && !Number.isNaN(booking.capacityHoldExpiresAt.getTime())) {
-      const deadline = booking.capacityHoldExpiresAt.toLocaleString("en-NG", {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: "Africa/Lagos",
-      });
-      return `• Payment Hold: Complete payment by ${deadline} WAT (within 24 hours of booking) to keep your reserved slot.`;
-    }
-    return "• Payment Hold: Complete payment within 24 hours to keep your reserved slot.";
-  })();
+  const holdLines = holdNotice(booking.capacityHoldExpiresAt);
+  const places = holdLines.length ? await inventoryLine(executor, booking.packageId, booking.packageDateId) : "";
 
   const greeting = pilgrimName ? `Assalamu Alaikum ${pilgrimName},` : "Assalamu Alaikum,";
   const detailsLines = [
@@ -362,7 +353,8 @@ export async function enqueueChannelPaymentLink(
     ...(addonSummary ? [`• Special Upgrades: ${addonSummary}`] : []),
     ...(specialNote ? [`• Special Request: ${specialNote}`] : []),
     `• Full Amount Due: ${formattedAmt}`,
-    ...(holdLine ? [holdLine] : []),
+    ...holdLines,
+    ...(places ? [places] : []),
   ].join("\n");
   const noteBlock = options.customMessage ? `\n\n${options.customMessage}` : "";
 

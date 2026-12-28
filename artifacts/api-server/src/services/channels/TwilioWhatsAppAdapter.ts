@@ -1,3 +1,4 @@
+import { sendSchedulePreview } from "./schedulePreview";
 import { receiptMediaUrl } from "../payments/receiptPdf";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
@@ -455,7 +456,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         await sendWithRetry(endpoint, authHeader, form);
         sentWithContentSid = true;
       } catch (err) {
-        if (!(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
+        if (reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
           throw err;
         }
       }
@@ -483,13 +484,19 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
 
     const formatted = formatTwilioBody(reply) || (reply.template?.parameters.join(" ") ?? "");
     const chunks = splitWhatsAppMessage(formatted, DEFAULT_WHATSAPP_MAX_LEN);
-    for (const chunk of chunks) {
+    for (const [index, chunk] of chunks.entries()) {
       const form = new URLSearchParams({
         From: from,
         To: to,
         Body: chunk,
       });
-      await sendWithRetry(endpoint, authHeader, form);
+      if (index === 0) {
+        await sendSchedulePreview(reply, chunk, async photo => {
+          if (photo) form.set("MediaUrl", photo);
+          else form.delete("MediaUrl");
+          await sendWithRetry(endpoint, authHeader, form);
+        });
+      } else await sendWithRetry(endpoint, authHeader, form);
     }
   },
 };

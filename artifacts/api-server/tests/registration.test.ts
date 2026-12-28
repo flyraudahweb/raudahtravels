@@ -30,6 +30,14 @@ let baseUrl: string;
 let staffId: string;
 let packageId: string;
 let sequence = 0;
+// These truncated JPEG markers represent known passport fixtures only.
+vi.mock("../src/services/payments/slipReader", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/services/payments/slipReader")>();
+  return { ...actual, inspectMedia: (bytes: Buffer) =>
+    bytes.length <= 8 && ['ffd8ff00'].includes(bytes.toString("hex"))
+      ? Promise.resolve(null) : actual.inspectMedia(bytes) };
+});
+
 const jpg = Buffer.from([255, 216, 255, 0]).toString("base64");
 
 let closeTestPool: (() => Promise<void>) | undefined;
@@ -68,6 +76,7 @@ beforeAll(async () => {
   transaction = await import("../src/services/registration/database");
   conversation = await import("../src/services/registration/ConversationService");
   duplicate = await import("../src/services/registration/DuplicateDetectionService");
+  await dbModule.pool.query(await readFile(path.join(root, "lib/db/drizzle/0033_package_followups.sql"), "utf8"));
   const { WhatsAppAdapter } = await import("../src/services/channels/WhatsAppAdapter");
   const { TelegramAdapter } = await import("../src/services/channels/TelegramAdapter");
   vi.spyOn(WhatsAppAdapter, "sendReply").mockImplementation(mocks.send);
@@ -324,6 +333,29 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect((await api(`/admin/ai-registrations/${row.id}/approve`, "POST", {})).status).toBe(409);
     expect((await dbModule.pool.query("SELECT status FROM ai_registration_submissions")).rows[0].status).toBe("pending_review");
   });
+  it("lets a rejected image go to manual review without an instant booking", async () => {
+    await turn("/start"); await turn("Test Pilgrim"); await turn("08031234567"); await turn(packageId);
+    mocks.extract.mockResolvedValueOnce({ok:true, data:{isAcceptableQuality:false,rejectionReason:"Glare"}});
+    await turn("", "image");
+    await turn("/manual_review");
+    await turn("instant_book");
+    const session = (await dbModule.pool.query("SELECT * FROM ai_registration_sessions")).rows[0];
+    expect(session.current_step).toBe("awaiting_confirmation");
+    expect(session.collected_data.manualReview).toBe(true);
+    await turn("confirm");
+    expect((await dbModule.pool.query("SELECT status FROM ai_registration_submissions")).rows[0].status).toBe("pending_review");
+    expect((await dbModule.pool.query("SELECT id FROM bookings")).rowCount).toBe(0);
+  });
+  it("keeps the new image for review without reusing the old passport after a provider exception", async () => {
+    await turn("/start"); await turn("Test Pilgrim"); await turn("08031234567"); await turn(packageId);
+    await turn("", "image");
+    mocks.extract.mockRejectedValueOnce(new Error("timeout"));
+    await turn("", "image");
+    const session = (await dbModule.pool.query("SELECT * FROM ai_registration_sessions")).rows[0];
+    expect(session.collected_data).toMatchObject({manualReview:true, packageId, confirmed:false});
+    expect(session.collected_data.passportNumber).toBeUndefined();
+    expect(session.extraction_result).toBeNull();
+  });
   it("supports failed extraction through manual review, with required-field validation", async () => {
     const row = await submission(true); expect(row.extraction_provider).toBeNull();
     expect((await api(`/admin/ai-registrations/${row.id}/approve`, "POST", {})).status).toBe(400);
@@ -358,10 +390,12 @@ describe("production registration workflow on real PostgreSQL", () => {
   it("routes stats correctly, retries Mistral and saves extracted fields", async () => {
     expect((await api("/admin/ai-registrations/stats")).status).toBe(200);
     const row = await submission(true);
+    await dbModule.pool.query("UPDATE ai_registration_submissions SET review_data=$1 WHERE id=$2", [{fullName:"Corrected Name"}, row.id]);
     mocks.extract.mockResolvedValue({ ok: true, provider: "mistral", data: { isAcceptableQuality: true, firstName: "Updated", lastName: "Pilgrim", documentNumber: "B99999999", dateOfBirth: "1990-01-01", dateOfExpiry: "2030-01-01" } });
     expect((await api(`/admin/ai-registrations/${row.id}/retry-extraction`, "POST", {})).status).toBe(200);
     expect(mocks.extract.mock.calls.at(-1)?.[2]).toEqual({ forceProvider: "mistral" });
     expect((await dbModule.pool.query("SELECT review_data FROM ai_registration_submissions")).rows[0].review_data.passportNumber).toBe("B99999999");
+    expect((await dbModule.pool.query("SELECT review_data FROM ai_registration_submissions")).rows[0].review_data.fullName).toBe("Corrected Name");
   });
   it("resumes an expired session and accepts corrections without losing data", async () => {
     await turn("Test Pilgrim");
@@ -505,4 +539,110 @@ describe("production registration workflow on real PostgreSQL", () => {
     expect(Number(infantBooking.total_price)).toBe(0);
     expect(infantBooking.capacity_hold_expires_at).toBeNull();
   });
+});
+
+it("isolates consented callbacks, enforces phone completion and closes booked journeys", async () => {
+  vi.stubEnv("PACKAGE_FOLLOWUPS_FROM","2020-01-01T00:00:00Z");
+  try {
+    const id = randomUUID();
+    await dbModule.pool.query("INSERT INTO profiles(id,clerk_user_id,email,full_name,role) VALUES ($1,'member','new@example.test','New','user')", [id]);
+    const path="/package-followups";
+    expect((await api("/auth/profile","GET",undefined,"member").then(r=>r.json())).needsPhone).toBe(true);
+    expect((await api("/auth/profile","PUT",{phone:"123"},"member")).status).toBe(400);
+    expect((await api("/auth/profile","PUT",{phone:"08035550001"},"member")).status).toBe(200);
+    expect((await api(path,"GET",undefined,"member")).status).toBe(403);
+    const progress = (step:number,consent?:boolean)=>api(path+"/progress","POST",{step,packageId:step?packageId:null,consent},"member").then(r=>r.json());
+    expect(await progress(1)).toEqual({saved:false});
+    expect(await progress(0,true)).toEqual({saved:true});
+    await Promise.all([progress(1),progress(3)]);
+    const list = ()=>api(path).then(r=>r.json());
+    expect((await list()).items).toHaveLength(0);
+    await dbModule.pool.query("UPDATE package_followups SET due_at=now()-interval '1 minute'");
+    const cases = (await list()).items;
+    expect(cases).toHaveLength(1);
+    expect(cases[0]).toMatchObject({phone:null,step:3});
+    const claim=()=>api(path+"/"+cases[0].id,"PATCH",{revision:cases[0].revision,action:"claim"});
+    expect((await Promise.all([claim(),claim()])).map(r=>r.status).sort()).toEqual([204,409]);
+    expect((await list()).items[0].phone).toBe("+2348035550001");
+    await dbModule.pool.query("INSERT INTO bookings(id,user_id,package_id,status,total_price) VALUES ($1,$2,$3,'pending',100000)",[randomUUID(),id,packageId]);
+    expect((await list()).items).toHaveLength(0);
+    const guest={packageId,phone:"+2348035550001",consent:true};
+    expect((await api(path+"/callback","POST",{...guest,consent:false})).status).toBe(400);
+    for(let i=0;i<2;i++) expect((await api(path+"/callback","POST",guest)).status).toBe(202);
+    expect((await list()).items).toHaveLength(1);
+    const visitor=(await list()).items[0];
+    expect(visitor.visitor).toBe(true);
+    const edit=(action:string,revision:number)=>api(path+"/"+visitor.id,"PATCH",{action,revision,note:"Call later"});
+    expect((await edit("claim",0)).status).toBe(204);
+    expect((await edit("save",1)).status).toBe(204);
+    expect((await list()).items[0].note).toBe("Call later");
+    expect((await edit("snooze",2)).status).toBe(204);
+    expect((await list()).items).toHaveLength(0);
+    await dbModule.pool.query("UPDATE package_followups SET due_at=now() WHERE id=$1",[visitor.id]);
+    expect((await edit("resolved",3)).status).toBe(204);
+    expect((await api(path+"/callback","POST",guest)).status).toBe(202);
+    expect((await list()).items[0]).toMatchObject({assigned:false,note:null,revision:5});
+    expect((await api(path+"/callback","POST",{...guest,reason:"signup"})).status).toBe(202);
+    expect((await list()).items).toHaveLength(2);
+    expect((await list()).items.some((row:{step:number})=>row.step===0)).toBe(true);
+    expect((await edit("claim",5)).status).toBe(204);
+    expect((await edit("declined",6)).status).toBe(204);
+    expect((await list()).items).toHaveLength(0);
+    expect((await api(path+"/callback","POST",{phone:"+2348035550002",reason:"signup",consent:true})).status).toBe(429);
+    const {pruneFollowups}=await import("../src/routes/packageFollowups");
+    await dbModule.pool.query("UPDATE package_followups SET activity_at=now()-interval '31 days'");
+    await pruneFollowups();
+    expect((await dbModule.pool.query("SELECT id FROM package_followups")).rows).toHaveLength(0);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("redacts link suggestions and preserves payment review through bot handback", async () => {
+  await turn("@link LINK-ABCD12");
+  expect(JSON.stringify((await dbModule.pool.query("SELECT body FROM ai_registration_messages")).rows)).not.toContain("LINK-ABCD12");
+  await turn("/payment_help");
+  await turn("/bot");
+  const review = (await dbModule.pool.query("SELECT * FROM ai_registration_sessions ORDER BY created_at DESC")).rows[0];
+  expect(review).toMatchObject({needs_assistance:true,assistance_reason:"payment_review",human_takeover:false});
+  await conversation.flagSessionAssistance(review.id,"ocr_failed");
+  expect((await conversation.clearSessionAssistance(review.id)).assistanceReason).toBe("payment_review");
+  const url = "/admin/ai-registrations/conversations/"+review.id+"/assistance";
+  await dbModule.pool.query("UPDATE profiles SET role='staff' WHERE id=$1",[staffId]);
+  await dbModule.pool.query("INSERT INTO staff_permissions(id,user_id,permission) VALUES ($1,$2,'ai_registrations')",[randomUUID(),staffId]);
+  expect((await api(url,"PATCH",{needsAssistance:false})).status).toBe(403);
+  expect((await api(url,"PATCH",{humanTakeover:false})).status).toBe(200);
+  await dbModule.pool.query("INSERT INTO staff_permissions(id,user_id,permission) VALUES ($1,$2,'payments')",[randomUUID(),staffId]);
+  expect((await api(url,"PATCH",{needsAssistance:false})).status).toBe(200);
+  expect((await dbModule.pool.query("SELECT id FROM ai_registration_sessions WHERE needs_assistance")).rows).toHaveLength(0);
+});
+
+it("preserves an existing passport when a receipt cannot be decoded", async () => {
+  await turn("/start");
+  await dbModule.pool.query("UPDATE ai_registration_sessions SET passport_image_r2_key='keep-me'");
+  await queue.enqueueInbound([{ channel:"telegram",channelUserId:"100",channelMessageId:String(++sequence),
+    type:"image",mediaMimeType:"image/jpeg",mediaBase64:Buffer.from([255,216,255,123,45]).toString("base64") }]);
+  while (await queue.processNextJob()) {}
+  expect(mocks.extract).not.toHaveBeenCalled();
+  expect((await dbModule.pool.query("SELECT passport_image_r2_key FROM ai_registration_sessions")).rows[0].passport_image_r2_key).toBe("keep-me");
+});
+
+it("serializes competing group reservations on a shared departure and reports actual seats", async () => {
+  const { departureAvailable } = await import("../src/services/registration/departure");
+  const { scheduleAvailability } = await import("../src/services/registration/scheduleAvailability");
+  const { inventoryLine } = await import("../src/services/payments/holdTiming");
+  const id=randomUUID();
+  await dbModule.pool.query("INSERT INTO package_dates(id,outbound,return_date,capacity) VALUES ($1,'2099-01-01','2099-01-10',3)",[id]);
+  const reserve = () => dbModule.db.transaction(async tx => {
+    if (!await departureAvailable(tx,packageId,"umrah",id,2)) return false;
+    await tx.insert(dbModule.bookingsTable).values({id:randomUUID(),userId:staffId,packageId,
+      packageDateId:id,pilgrimCount:2,totalPrice:"200000",fullName:"Group Test",phone:"08012345678",roomPreference:"Quad"});
+    return true;
+  });
+  expect((await Promise.all([reserve(),reserve()])).filter(Boolean)).toHaveLength(1);
+  const date={id,capacity:3};
+  const show=await scheduleAvailability(dbModule.db,[date]);
+  expect(show({currentBookings:2,capacity:10,status:"active",isActive:true},date)).toMatchObject({placesLeft:1});
+  expect(await inventoryLine(dbModule.db,packageId,id)).toContain("departure: 1");
+  expect(show({currentBookings:0,capacity:0,status:"active",isActive:true},{id,capacity:0})).toMatchObject({placesLeft:0});
+  await dbModule.pool.query("UPDATE package_dates SET capacity=0 WHERE id=$1",[id]);
+  expect(await dbModule.db.transaction(tx=>departureAvailable(tx,packageId,"umrah",id))).toBe(false);
 });

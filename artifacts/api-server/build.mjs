@@ -30,6 +30,8 @@ async function buildAll() {
     external: [
       "*.node",
       "sharp",
+      "tesseract.js",
+      "pdfjs-dist",
       "better-sqlite3",
       "sqlite3",
       "canvas",

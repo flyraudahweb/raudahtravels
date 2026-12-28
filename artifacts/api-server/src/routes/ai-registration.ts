@@ -1,3 +1,4 @@
+import { holdNotice, inventoryLine } from "../services/payments/holdTiming";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../services/registration/config";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { getAuth } from "@clerk/express";
@@ -636,7 +637,7 @@ router.get(
       limit: limitStr = "30",
     } = req.query as Record<string, string>;
 
-    const allowedFilters = ["all", "needs_assistance", "human_takeover", "active", "failed"];
+    const allowedFilters = ["all", "needs_assistance", "human_takeover", "active", "failed", "payment_review", "ocr_failed", "booking_help", "user_requested_human", "overdue", "unclassified"];
     if (
       !allowedFilters.includes(filter) ||
       (channel && !["whatsapp", "telegram"].includes(channel)) ||
@@ -653,7 +654,13 @@ router.get(
     const channelClause = channel ? sql`WHERE s.channel = ${channel}` : sql``;
 
     const filterClause =
-      filter === "needs_assistance"
+      filter === "overdue"
+        ? sql`e.needs_assistance AND e.assistance_requested_at <= now() - interval '30 minutes'`
+        : filter === "unclassified"
+        ? sql`e.needs_assistance AND COALESCE(e.assistance_reason,'') NOT IN ('payment_review','ocr_failed','booking_help','user_requested_human','delivery_failed')`
+        : ["payment_review", "ocr_failed", "booking_help", "user_requested_human"].includes(filter)
+        ? sql`e.needs_assistance AND e.assistance_reason = ${filter}`
+        : filter === "needs_assistance"
         ? sql`e.needs_assistance = true`
         : filter === "human_takeover"
           ? sql`e.human_takeover = true`
@@ -686,6 +693,7 @@ router.get(
         unread: number;
       };
       total: number;
+      health: { pending: number; failed: number; oldestSeconds: number; reviewSeconds: number };
       rows: ConversationListRawRow[];
     }>(await db.execute(sql`
       WITH latest_sessions AS (
@@ -731,7 +739,7 @@ router.get(
           ls.last_staff_reply_at,
           COALESCE(lm.created_at AT TIME ZONE 'UTC', ls.last_message_at AT TIME ZONE 'UTC', ls.created_at AT TIME ZONE 'UTC') AS last_message_at,
           ls.created_at AT TIME ZONE 'UTC' AS created_at,
-          lm.body AS last_message_body,
+          regexp_replace(lm.body, 'LINK-[A-Z0-9]+', '[private link code]', 'gi') AS last_message_body,
           lm.direction AS last_message_direction,
           CASE
             WHEN lm.direction = 'inbound' THEN 'user'
@@ -811,7 +819,7 @@ router.get(
       ),
       paged AS (
         SELECT * FROM filtered
-        ORDER BY COALESCE(last_message_at, created_at) DESC, created_at DESC
+        ORDER BY COALESCE(last_message_at, created_at) DESC, created_at DESC, session_id DESC
         LIMIT ${limit} OFFSET ${offset}
       )
       SELECT
@@ -823,8 +831,16 @@ router.get(
           'failed', (SELECT count(*) FILTER (WHERE failed_jobs_count > 0)::int FROM enriched),
           'unread', (SELECT count(*) FILTER (WHERE unread_count > 0)::int FROM enriched)
         ) AS counts,
+        (SELECT jsonb_build_object(
+          'pending', count(*) FILTER (WHERE status='pending')::int,
+          'failed', count(*) FILTER (WHERE status='failed' AND direction='outbound')::int,
+          'oldestSeconds', GREATEST(0, EXTRACT(EPOCH FROM now() - (min(created_at) FILTER (WHERE status='pending')))::int),
+          'reviewSeconds', (SELECT GREATEST(0, EXTRACT(EPOCH FROM now() - min(assistance_requested_at))::int)
+                            FROM enriched WHERE needs_assistance)
+        ) FROM ai_registration_jobs WHERE status IN ('pending','failed')
+          ${channel ? sql`AND channel = ${channel}` : sql``}) AS health,
         (SELECT count(*)::int FROM filtered) AS total,
-        COALESCE((SELECT jsonb_agg(row_to_json(p.*) ORDER BY COALESCE(p.last_message_at, p.created_at) DESC, p.created_at DESC) FROM paged p), '[]'::jsonb) AS rows
+        COALESCE((SELECT jsonb_agg(row_to_json(p.*) ORDER BY COALESCE(p.last_message_at, p.created_at) DESC, p.created_at DESC, p.session_id DESC) FROM paged p), '[]'::jsonb) AS rows
     `));
 
     const rawRows = Array.isArray(resultRow?.rows) ? resultRow.rows : [];
@@ -839,6 +855,7 @@ router.get(
 
     return res.json({
       conversations: rawRows.map(mapConversationRow),
+      health: resultRow?.health,
       total: Number(resultRow?.total ?? 0),
       page,
       limit,
@@ -1082,7 +1099,7 @@ router.get(
         direction: m.direction,
         type: m.type,
         channelMessageId: m.channel_message_id,
-        body: m.body,
+        body: m.body?.replace(/LINK-[A-Z0-9]+/gi, "[private link code]") ?? null,
         mediaR2Key: m.media_r2_key,
         mediaMimeType: m.media_mime_type,
         metadata: meta,
@@ -1220,21 +1237,31 @@ router.post(
     const { text, pauseBot } = parsed.data;
     const adapter = session.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
 
-    try {
-      await adapter.sendReply(session.channelUserId, { text });
-    } catch (err) {
-      const rawMessage = err instanceof Error ? err.message : "Failed to send message via channel";
-      const sanitizedError = sanitizeQueueError(rawMessage);
-      const isClientOrWindowError = /(?:24\s*h|window|63016|131047|not configured|missing|blocked|chat not found|invalid|400|403)/i.test(rawMessage);
-      return res.status(isClientOrWindowError ? 400 : 502).json({ error: sanitizedError });
-    }
-
     const now = new Date();
     const channelMessageId = `staff:${randomUUID()}`;
-    const { insertedMessage, updatedSession } = await registrationTransaction(async () => {
+    const outcome = await registrationTransaction(async () => {
       await db.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${session.channel}:${session.channelUserId}`}, 0))`,
       );
+
+      const latestSession = await db.query.aiRegistrationSessionsTable.findFirst({
+        where: and(
+          eq(aiRegistrationSessionsTable.channel, session.channel),
+          eq(aiRegistrationSessionsTable.channelUserId, session.channelUserId),
+        ),
+        orderBy: [desc(aiRegistrationSessionsTable.createdAt), desc(aiRegistrationSessionsTable.id)],
+      });
+      if (latestSession?.humanTakeover && latestSession.assignedStaffId && latestSession.assignedStaffId !== staffProfile.id) {
+        return { code: 409, error: "Another team member is handling this chat. Ask them to resume the bot before replying." };
+      }
+      try {
+        await adapter.sendReply(session.channelUserId, { text });
+      } catch (err) {
+        const rawMessage = err instanceof Error ? err.message : "Failed to send message via channel";
+        const sanitizedError = sanitizeQueueError(rawMessage);
+        const isClientOrWindowError = /(?:24\s*h|window|63016|131047|not configured|missing|blocked|chat not found|invalid|400|403)/i.test(rawMessage);
+        return { code: isClientOrWindowError ? 400 : 502, error: sanitizedError };
+      }
 
       const [inserted] = await db
         .insert(aiRegistrationMessagesTable)
@@ -1258,7 +1285,7 @@ router.post(
         lastMessageAt: now,
         lastStaffReplyAt: now,
         lastReadByStaffAt: sql`GREATEST(now(), ${now.toISOString()}::timestamptz)`,
-        assignedStaffId: staffProfile.id,
+        assignedStaffId: pauseBot || latestSession?.humanTakeover ? staffProfile.id : null,
         ...(pauseBot ? { humanTakeover: true } : {}),
         updatedAt: now,
       };
@@ -1269,13 +1296,6 @@ router.post(
         .where(eq(aiRegistrationSessionsTable.id, session.id))
         .returning();
 
-      const latestSession = await db.query.aiRegistrationSessionsTable.findFirst({
-        where: and(
-          eq(aiRegistrationSessionsTable.channel, session.channel),
-          eq(aiRegistrationSessionsTable.channelUserId, session.channelUserId),
-        ),
-        orderBy: [desc(aiRegistrationSessionsTable.createdAt), desc(aiRegistrationSessionsTable.id)],
-      });
       if (latestSession && latestSession.id !== session.id) {
         await db
           .update(aiRegistrationSessionsTable)
@@ -1310,6 +1330,8 @@ router.post(
       return { insertedMessage: inserted, updatedSession: updated };
     });
 
+    if ("code" in outcome) return res.status(outcome.code!).json({error: outcome.error});
+    const { insertedMessage, updatedSession } = outcome;
     return res.json({
       sent: true,
       message: insertedMessage
@@ -1340,7 +1362,12 @@ router.patch(
     });
     if (!session) return res.status(404).json({ error: "Conversation not found" });
 
-    const { needsAssistance, humanTakeover, assignedStaffId, assistanceReason, notifyUserOnResume } = parsed.data;
+    const { needsAssistance, assignedStaffId, assistanceReason, notifyUserOnResume } = parsed.data;
+    if (assignedStaffId && parsed.data.humanTakeover === false) {
+      return res.status(400).json({ error: "Resume the bot or assign a staff member in separate actions." });
+    }
+    // Assigning a human owns the handoff until it is explicitly released.
+    const humanTakeover = assignedStaffId ? true : parsed.data.humanTakeover;
 
     if (typeof assignedStaffId === "string") {
       const assignee = await db.query.profilesTable.findFirst({
@@ -1354,10 +1381,13 @@ router.patch(
       ) {
         return res.status(400).json({ error: "Assigned staff member must be an active staff or admin account" });
       }
+      if (assignee.role === "staff" && !await db.query.staffPermissionsTable.findFirst({
+        where: and(eq(staffPermissionsTable.userId, assignee.id), eq(staffPermissionsTable.permission, AI_REGISTRATIONS_PERMISSION)),
+      })) return res.status(400).json({ error: "Assignee needs Channel Desk access." });
     }
 
     const now = new Date();
-    const { updatedSession, notifiedUser } = await registrationTransaction(async () => {
+    const result = await registrationTransaction(async () => {
       await db.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${session.channel}:${session.channelUserId}`}, 0))`,
       );
@@ -1366,6 +1396,30 @@ router.patch(
         (await db.query.aiRegistrationSessionsTable.findFirst({
           where: eq(aiRegistrationSessionsTable.id, session.id),
         })) ?? session;
+
+      // Only an explicit finance resolution closes a payment investigation.
+      const pendingReview = await db.query.aiRegistrationSessionsTable.findFirst({
+        where: and(eq(aiRegistrationSessionsTable.channel, currentSession.channel),
+          eq(aiRegistrationSessionsTable.channelUserId, currentSession.channelUserId),
+          eq(aiRegistrationSessionsTable.needsAssistance, true),
+          eq(aiRegistrationSessionsTable.assistanceReason, "payment_review")),
+        columns: { id: true },
+      });
+      if (pendingReview && (assistanceReason !== undefined && assistanceReason !== "payment_review" ||
+          needsAssistance === false && (humanTakeover !== undefined || !await hasStaffGrant(staffProfile, "payments"))))
+        return "finance_required" as const;
+      const target = assignedStaffId === undefined && humanTakeover ? staffProfile.id : assignedStaffId;
+      {
+        const latest = await db.query.aiRegistrationSessionsTable.findFirst({
+          where: and(eq(aiRegistrationSessionsTable.channel, currentSession.channel),
+            eq(aiRegistrationSessionsTable.channelUserId, currentSession.channelUserId)),
+          orderBy: [desc(aiRegistrationSessionsTable.createdAt), desc(aiRegistrationSessionsTable.id)],
+        });
+        if (latest?.assignedStaffId && latest.humanTakeover &&
+            ((target && latest.assignedStaffId !== target) ||
+             (staffProfile.role === "staff" && latest.assignedStaffId !== staffProfile.id)))
+          return null;
+      }
 
       const [activeTakeoverRow] = await db
         .select({ id: aiRegistrationSessionsTable.id })
@@ -1402,7 +1456,8 @@ router.patch(
 
       if (humanTakeover !== undefined) {
         updates.humanTakeover = humanTakeover;
-        if (humanTakeover === true && assignedStaffId === undefined && !currentSession.assignedStaffId) {
+        if (!humanTakeover) updates.assignedStaffId = null;
+        if (humanTakeover === true && assignedStaffId === undefined && (!currentSession.humanTakeover || !currentSession.assignedStaffId)) {
           updates.assignedStaffId = staffProfile.id;
         }
       }
@@ -1445,7 +1500,8 @@ router.patch(
         }
         if (humanTakeover !== undefined) {
           latestUpdates.humanTakeover = humanTakeover;
-          if (humanTakeover === true && assignedStaffId === undefined && !latestSession.assignedStaffId) {
+          if (!humanTakeover) latestUpdates.assignedStaffId = null;
+          if (humanTakeover === true && assignedStaffId === undefined && (!latestSession.humanTakeover || !latestSession.assignedStaffId)) {
             latestUpdates.assignedStaffId = staffProfile.id;
           }
         }
@@ -1467,6 +1523,7 @@ router.patch(
         const dirtyConditions = [];
         if (humanTakeover === false) {
           clearAllUpdates.humanTakeover = false;
+          clearAllUpdates.assignedStaffId = null;
           dirtyConditions.push(eq(aiRegistrationSessionsTable.humanTakeover, true));
         }
         if (needsAssistance === false) {
@@ -1546,6 +1603,11 @@ router.patch(
       return { updatedSession: updated, notifiedUser: didNotify };
     });
 
+    if (!result) return res.status(409).json({error:"This chat is already assigned. Refresh before taking over."});
+    if (result === "finance_required") return res.status(403).json({
+      error: "Payment review stays open until a staff member with Payments access selects Mark Resolved.",
+    });
+    const { updatedSession, notifiedUser } = result;
     return res.json({
       session: updatedSession ?? session,
       notifiedUser,
@@ -1946,8 +2008,16 @@ router.post("/admin/ai-registrations/:id/retry-extraction", requireAiRegistratio
       if (!outcome.ok || !outcome.data || !outcome.data.isAcceptableQuality) throw new RegistrationError("Re-extraction failed; complete the fields manually or request a new photo", 422);
       const fields = extractionFields(outcome.data as unknown as Record<string, unknown>);
       const before = (submission.reviewData ?? (submission.snapshot as Record<string, unknown>)) as Record<string, unknown>;
-      const nextReviewData = { ...before, ...fields };
       const snap = (submission.snapshot as Record<string, unknown>) || {};
+      // A retry may fill gaps, but must not undo a reviewer's corrections.
+      const nextReviewData = { ...before };
+      const correctedName = ["firstName", "lastName", "fullName"].some(key =>
+        Object.hasOwn(before, key) && before[key] !== snap[key]);
+      for (const [key,value] of Object.entries(fields)) {
+        if (typeof value !== "string" || !value.trim()) continue;
+        if (correctedName && ["firstName","lastName","fullName"].includes(key)) continue;
+        if (!Object.hasOwn(before,key) || before[key] === snap[key]) nextReviewData[key] = value.trim();
+      }
       const candidate: Record<string, unknown> = { ...snap, ...nextReviewData };
       const duplicate = await detectDuplicate({
         passportNumber: typeof candidate.passportNumber === "string" ? candidate.passportNumber : undefined,
@@ -2155,7 +2225,9 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
         },
       });
       await db.insert(userActivityTable).values({ id: randomUUID(), userId: staffProfile.id, eventType: "ai_registration_approved", bookingId: booking.id });
-      await enqueueOutcome(session, submission.id, "approved", booking.reference);
+      const timing = holdNotice(booking.capacityHoldExpiresAt);
+      const remaining = timing.length ? await inventoryLine(db, booking.packageId, booking.packageDateId) : "";
+      await enqueueOutcome(session, submission.id, "approved", booking.reference, [...timing, remaining].filter(Boolean));
 
       const pkg = booking.packageId
         ? await db.query.packagesTable.findFirst({
@@ -2715,7 +2787,7 @@ function summarizeBooking(
   };
 }
 
-async function enqueueOutcome(session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string }, id: string, status: string, reference: string) {
+async function enqueueOutcome(session: { channel: "whatsapp" | "telegram"; channelUserId: string; id: string }, id: string, status: string, reference: string, details: string[] = []) {
   const config = await getRegistrationConfig();
   const waProvider = session.channel === "whatsapp" ? resolveWhatsAppProvider(config) : null;
   const template = session.channel === "whatsapp" && waProvider === "meta" && config.whatsappReviewTemplate ? {
@@ -2728,7 +2800,7 @@ async function enqueueOutcome(session: { channel: "whatsapp" | "telegram"; chann
     session.channel,
     session.channelUserId,
     {
-      text: `Your registration was ${status}. ${reference}`,
+      text: [`Your registration was ${status}. ${reference}`, ...details].join("\n"),
       ...(template ? { template } : {}),
       ...(twilioContent ? { twilioContent } : {}),
     },

@@ -1,3 +1,5 @@
+import { useRouteMetadata } from "@/lib/routeMetadata";
+import { BookingHelp } from "@/components/BookingHelp";
 import {
   useGetPackage,
   getGetPackageQueryKey,
@@ -38,6 +40,8 @@ export default function PackageDetail() {
       queryKey: getGetPackageQueryKey(packageId),
     },
   });
+
+  useRouteMetadata("/packages/" + packageId, pkg, true, isLoading);
 
   if (isLoading)
     return (
@@ -282,6 +286,7 @@ export default function PackageDetail() {
                     </Button>
                   )}
 
+                  {!closed && isSignedIn === false && <BookingHelp key={pkg.id} packageId={pkg.id} />}
                   {!closed && (
                     <ChannelRegistrationCard
                       mode="user"
