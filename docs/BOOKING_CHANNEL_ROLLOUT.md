@@ -25,6 +25,10 @@ Set `CHANNEL_PAYMENT_CHECKS=false` and restart the API to disable receipt detect
 - If OCR fails, show Enter reference, Try another photo and Ask finance. Keep a single review case until independent reconciliation. Show “We’re checking your payment. Please don’t pay again.” A staff decision needs payment permissions, evidence and an audit trail. A failed receipt delivery only retries delivery.
 - Test simultaneous chat, webhook and browser confirmation, a reused slip, wrong owner, multiple instalments on historic records, provider timeout and a cancelled booking.
 
+### Railway production overrides
+
+The production service preloads `railway-booking-rollout.mjs` before the API. It enables staged reminders and follow-ups for new accounts from 28 December 2026 at 02:40 UTC. Other environments retain the defaults below. To pause reminders set `PACKAGE_REMINDERS=off`. To return to one reminder use `PACKAGE_REMINDERS=single`. To disable new phone enrollment and callbacks use `PACKAGE_FOLLOWUPS_FROM=off`. Redeploy the service after changing variables. Removing overrides restores the production rollout.
+
 ## 2. Reliable document fallback and clearer conversations
 
 ### Local implementation and operating notes

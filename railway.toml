@@ -3,7 +3,7 @@ builder = "NIXPACKS"
 buildCommand = "chmod +x render-build.sh && ./render-build.sh"
 
 [deploy]
-startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"
+startCommand = "node --enable-source-maps --import ./railway-booking-rollout.mjs artifacts/api-server/dist/index.mjs"
 healthcheckPath = "/api/readyz"
 healthcheckTimeout = 100
 restartPolicyType = "ON_FAILURE"
