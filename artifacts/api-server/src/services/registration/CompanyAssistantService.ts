@@ -293,7 +293,7 @@ function buildFallbackReply(question: string, ctx: LiveCompanyContext): string {
   ].join("\n");
 }
 
-async function tryAiReply(question: string, ctx: LiveCompanyContext): Promise<string | null> {
+export async function generateRaudahText(question: string, systemPrompt: string): Promise<string | null> {
   const [regCfg, legacyRows] = await Promise.all([
     getRegistrationConfig().catch(() => null),
     db.query.siteSettingsTable
@@ -303,7 +303,7 @@ async function tryAiReply(question: string, ctx: LiveCompanyContext): Promise<st
   const legacy = Object.fromEntries(legacyRows.map((r) => [r.key, r.value]));
   const geminiKey = cleanKey(regCfg?.geminiKey) || cleanKey(legacy.gemini_api_key);
   const mistralKey = cleanKey(regCfg?.mistralKey) || cleanKey(legacy.mistral_api_key);
-  const systemPrompt = buildContextPrompt(ctx);
+
 
   if (geminiKey) {
     try {
@@ -382,6 +382,6 @@ export async function answerCompanyQuestion(rawQuestion: string): Promise<string
     ].join("\n");
   }
 
-  const aiReply = await tryAiReply(cleaned, ctx);
+  const aiReply = await generateRaudahText(cleaned, buildContextPrompt(ctx));
   return aiReply || buildFallbackReply(cleaned, ctx);
 }

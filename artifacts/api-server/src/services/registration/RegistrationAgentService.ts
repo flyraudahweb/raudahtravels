@@ -1,3 +1,4 @@
+import { addMonthsIso, passportValidity } from "./passportValidity";
 import { interpretCommand } from "./chatCommands";
 import { aircraft } from "../../lib/aircraft";
 import { scheduleAvailability } from "./scheduleAvailability";
@@ -1078,7 +1079,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
   // Classify before starting a fresh registration or saving anything as a passport.
   const mediaCheck = (msg.type === "image" || msg.type === "document") && msg.mediaBase64;
-  const passportRetry = !session.humanTakeover && msg.type === "text" && effectiveCmd === "/passport_photo";
+  const passportRetry = !session.humanTakeover && (msg.type === "text" || msg.type === "button") && effectiveCmd === "/passport_photo";
   const detected = session.humanTakeover || process.env.CHANNEL_PAYMENT_CHECKS === "false" ? null
     : mediaCheck ? await inspectMedia(Buffer.from(mediaCheck, "base64")).catch(() =>
         msg.mediaMimeType === "application/pdf" || mediaCheck.startsWith("JVBERi0") ? {help:true as const} : "unclear" as const)
@@ -1633,23 +1634,10 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const curData = (session.collectedData as Record<string, unknown>) || {};
       const prunedAddons = await pruneAddonsForPackage(curData.specialRequestAddonIds, pkg.id);
       const alreadyHasPhone = typeof curData.phone === "string" && Boolean(curData.phone.trim());
-      let soleDate: OpenFlightDateRow | null = null;
-      let deepFlightPatch: Record<string, unknown>;
-      if (alreadyHasPhone) {
-        const resolved = await resolvePackageDatePatch(pkg.id);
-        deepFlightPatch = resolved.patch;
-      } else {
-        const deepDates = await getAvailableFlightDates(pkg.id);
-        soleDate = deepDates.dates.length === 1 ? deepDates.dates[0] : null;
-        deepFlightPatch = {
-          packageDateId: soleDate ? soleDate.id : undefined,
-          departureCity: soleDate ? extractDepartureCity(soleDate.outboundRoute) : undefined,
-          packageDateSkipped: undefined,
-          awaitingFlightDate: undefined,
-          flightDatePage: undefined,
-          flightDateMenu: undefined,
-        };
-      }
+      const deepFlightPatch = alreadyHasPhone ? (await resolvePackageDatePatch(pkg.id)).patch : {
+        packageDateId: undefined, departureCity: undefined, packageDateSkipped: undefined,
+        awaitingFlightDate: undefined, flightDatePage: undefined, flightDateMenu: undefined,
+      };
       session = await mergeCollectedData(session.id, {
         packageId: pkg.id,
         specialRequestAddonIds: prunedAddons,
@@ -1665,15 +1653,14 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
       const built = await buildReplyWithChoices(session, actor);
       session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
-      const soleDateLine = soleDate ? `\n✈️ Flight Schedule: ${selectedItinerary(soleDate)}` : "";
       return {
         session,
         deduped: false,
         reply: {
-          text: `Selected Package: ${pkg.name} (${formatNaira(pkg.price)})${soleDateLine}\n\n${built.reply?.text || "Send a clear photo of the passport data page or type the pilgrim's full name."}`,
+          text: `Selected Package: ${pkg.name} (${formatNaira(pkg.price)})\n\n${built.reply?.text || "Send a clear photo of the passport data page or type the pilgrim's full name."}`,
           buttons: built.reply?.buttons,
-          schedulePreview: !!soleDate,
-          scheduleAirline: soleDate?.airline ?? undefined,
+          schedulePreview: built.reply?.schedulePreview,
+          scheduleAirline: built.reply?.scheduleAirline,
           suppressButtonMenu: built.reply?.suppressButtonMenu,
         },
       };
@@ -2681,6 +2668,39 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       if (!isCompanyQuestion(trimmedCmd, current.currentStep, current.status)) {
         current = await mergeCollectedData(current.id, { awaitingBulkCount: undefined });
       }
+    }
+
+    // Compare only the two published entries the sender actually saw. No profile,
+    // passport or payment data goes to a model in this customer-facing action.
+    const compare = current.currentStep === "awaiting_package"
+      ? /^compare\s+([1-5])\s+(?:and\s+|vs\s+)?([1-5])$/i.exec(trimmedCmd) : null;
+    if (compare && !(current.collectedData as Record<string,unknown>)?.awaitingFlightDate) {
+      const ids = compare.slice(1).map(key => resolveQuickChoice(current, key));
+      const available = await availablePackages();
+      const selected = ids.map(id => available.find(pkg => pkg.id === id));
+      if (!selected[0] || !selected[1] || ids[0] === ids[1]) {
+        const built = await buildReplyWithChoices(current, actor);
+        current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
+        return {session:current,deduped:false,reply:{...built.reply,text:"Choose two different numbers from this list.\n\n"+(built.reply?.text||"")}};
+      }
+      const items = await db.query.packagesTable.findMany({
+        where: and(inArray(packagesTable.id,ids),eq(packagesTable.isActive,true),eq(packagesTable.status,"active")),
+        columns:{id:true,name:true,description:true,inclusions:true,durationDays:true},
+      });
+      if(items.length!==2) return {session:current,deduped:false,reply:{text:"A package has changed. Send edit package to refresh the list."}};
+      const details = ids.map((id,index)=>{
+        const item=items.find(p=>p.id===id)!;
+        const other=items.find(p=>p.id!==id)!;
+        const features=item.inclusions.filter(v=>!other.inclusions.some(x=>x.trim().toLowerCase()===v.trim().toLowerCase()));
+        const intro=item.description.split(/\n(?:What’s included|Compared with )/)[0].trim();
+        return [
+          compare[index+1]+". "+item.name,
+          item.durationDays+" days",
+          intro.length>240?intro.slice(0,237)+"…":intro,
+          features.length?"Distinct listed features: "+features.slice(0,4).join(", ").slice(0,240):"",
+        ].filter(Boolean).join("\n");
+      });
+      return {session:current,deduped:false,reply:{text:["Package comparison",...details,"Reply with your preferred package number to continue."].join("\n\n")}};
     }
 
     // Company Q&A interception (never hijacks exact package choices or slash commands other than /ask)
@@ -4745,21 +4765,6 @@ async function resolvePackageDatePatch(packageId: string): Promise<{
       },
     };
   }
-  if (dates.length === 1) {
-    const sole = dates[0];
-    return {
-      patch: {
-        packageDateId: sole.id,
-        departureCity: extractDepartureCity(sole.outboundRoute),
-        packageDateSkipped: undefined,
-        awaitingFlightDate: undefined,
-        flightDatePage: undefined,
-        flightDateMenu: undefined,
-        scheduleAirline: sole.airline ?? null,
-        lastFeedback: `${FLIGHT_SELECTED} ${selectedItinerary(sole)}`,
-      },
-    };
-  }
   return {
     patch: {
       packageDateId: undefined,
@@ -5949,10 +5954,9 @@ async function handleStaffInstantBook(
     return fallbackToReview(`missing ${missingReq.join(", ")}`);
   }
 
-  const today = new Date().toISOString().slice(0, 10);
-  if (fields.passportExpiry! <= today) {
-    return fallbackToReview("passport expiry date has passed");
-  }
+  const today = lagosTodayIso();
+  const problem = await checkChatPassport(fields);
+  if (problem) return fallbackToReview(problem.message);
   if (fields.dateOfBirth! > today) {
     return fallbackToReview("date of birth is in the future");
   }
@@ -6412,10 +6416,9 @@ async function handleAgentInstantBook(
     return fallbackToReview(`missing ${missingReq.join(", ")}`);
   }
 
-  const today = new Date().toISOString().slice(0, 10);
-  if (fields.passportExpiry! <= today) {
-    return fallbackToReview("passport expiry date has passed");
-  }
+  const today = lagosTodayIso();
+  const problem = await checkChatPassport(fields);
+  if (problem) return fallbackToReview(problem.message);
   if (fields.dateOfBirth! > today) {
     return fallbackToReview("date of birth is in the future");
   }
@@ -6692,14 +6695,14 @@ async function handleAgentInstantBook(
 
 /* ── Hybrid Smart Auto-Approve for Clean Normal-User Registrations ─────────── */
 
-function addMonthsIso(isoDate: string, months: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  const totalMonths = y * 12 + (m - 1) + months;
-  const targetYear = Math.floor(totalMonths / 12);
-  const targetMonth = totalMonths % 12;
-  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(d, lastDay);
-  return new Date(Date.UTC(targetYear, targetMonth, clampedDay)).toISOString().slice(0, 10);
+async function checkChatPassport(data: {passportExpiry?:unknown; packageDateId?:unknown; packageId?:unknown}) {
+  if (!data.passportExpiry) return null;
+  const flight = typeof data.packageDateId==="string" ? await db.query.packageDatesTable.findFirst({
+    where:eq(packageDatesTable.id,data.packageDateId),columns:{outbound:true}
+  }) : null;
+  const pkg = !flight && typeof data.packageId==="string" && data.packageId!=="staff_assign"
+    ? await db.query.packagesTable.findFirst({where:eq(packagesTable.id,data.packageId),columns:{departureDate:true}}) : null;
+  return passportValidity(data.passportExpiry,lagosTodayIso(),flight?.outbound ?? pkg?.departureDate);
 }
 
 async function handleNormalUserSmartAutoApprove(
@@ -6798,6 +6801,9 @@ async function handleNormalUserSmartAutoApprove(
   if (fields.passportExpiry <= minExpiryFromToday) {
     return fallbackToManualReview("passport expires within 6 months");
   }
+
+  const invalidExpiry=passportValidity(fields.passportExpiry,today);
+  if(invalidExpiry?.blocked) return fallbackToManualReview(invalidExpiry.message);
 
   // Guardrail 5: Package must be active, priced > 0, and have open seats
   const pkgRow = await db.query.packagesTable.findFirst({
@@ -7124,21 +7130,7 @@ async function buildReplyContent(
 
     if (needsFlightCheck) {
       const { pkg, dates } = await getAvailableFlightDates(data.packageId);
-      if (pkg && dates.length === 1 && !data.awaitingFlightDate) {
-        const sole = dates[0];
-        const depCity = extractDepartureCity(sole.outboundRoute);
-        data.packageDateId = sole.id;
-        if (depCity) data.departureCity = depCity;
-        sessionPatch = {
-          packageDateId: sole.id,
-          scheduleAirline: sole.airline ?? null,
-          departureCity: depCity,
-          awaitingFlightDate: undefined,
-          flightDatePage: undefined,
-          flightDateMenu: undefined,
-        };
-        feedbackPrefix = `${feedbackPrefix}${FLIGHT_SELECTED} ${selectedItinerary(sole)}\n\n`;
-      } else if (pkg && dates.length > 0 && (data.awaitingFlightDate || dates.length >= 2)) {
+      if (pkg && dates.length > 0) {
         const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
         const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
         const safePage = Math.max(0, Math.min(totalPages - 1, requestedPage));
@@ -7291,6 +7283,7 @@ async function buildReplyContent(
         ...(agencyLine ? [agencyLine] : []),
         "",
         ...listLines,
+        ...(options.length>1 ? ["", "Type compare 1 2 to compare two packages on this page."] : []),
         ...(navHints.length ? ["", navHints.join(" · ")] : []),
       ];
 
@@ -7401,13 +7394,15 @@ async function buildReplyContent(
             : null;
       const editFlightHint = flightInfo.dates.length > 0 ? ", 'edit flight'" : "";
 
+      const validity = await checkChatPassport(data);
       const summaryLines = [
+        ...(validity ? ["⚠️ "+validity.message, "Send a new passport photo or /human for help.", ""] : []),
         ...(feedbackPrefix ? [feedbackPrefix.trim(), ""] : []),
-        ...(data.manualReview ? [
+        ...(!validity?.blocked && data.manualReview ? [
           botText(session.channel, "Passport review needed"),
           "Send confirm for a staff check, upload a clearer photo, or send /human for help. Please keep passport details out of chat.", "",
         ] : []),
-        `${botText(session.channel, "Final Check")}${bulkTag} — ${botText(session.channel, "Please review and confirm:")}`,
+        `${botText(session.channel, "Final Check")}${bulkTag} — ${validity?.blocked ? "Passport update required" : botText(session.channel, "Please review and confirm:")}`,
         `• Name: ${data.fullName || "—"}`,
         `• Phone: ${data.phone || "—"}`,
         `• Package: ${packageDisplay}`,
@@ -7468,7 +7463,11 @@ async function buildReplyContent(
         label: hasAnySpecial ? "✨ Edit Special Request" : "✨ Add Special Request",
       };
 
-      const buttons = data.manualReview ? [
+      const buttons = validity?.blocked ? [
+        {id:"/passport_photo",label:"Replace passport"},
+        {id:"confirm",label:"Submit for review"},
+        {id:"/human",label:"Ask staff"},
+      ] : data.manualReview || validity ? [
         {id:"confirm",label:"Submit for review"},
         {id:"/human",label:"Ask staff"},
         session.channel === "whatsapp" ? specialBtnWa : specialBtnTg,
@@ -7661,7 +7660,7 @@ async function handleTextAnswer(
         }
         chosenPhone = trimmed;
       }
-      // If a package was already pre-selected via pkg_<id> deep link and has multiple flight schedules,
+      // If a package was already pre-selected via pkg_<id> deep link and has available flight schedules,
       // prompt the flight schedule picker cleanly right after collecting phone.
       let deepFlightPatch: Record<string, unknown> = {};
       if (

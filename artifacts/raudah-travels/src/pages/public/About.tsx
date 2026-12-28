@@ -78,7 +78,7 @@ export default function About() {
 
       {/* ── STATS ── */}
       <section className="py-16 bg-white border-b border-[#F1F5F9]">
-        <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-8 max-w-3xl mx-auto text-center">
             {stats.map((s) => (
               <div key={s.label}>
@@ -92,8 +92,8 @@ export default function About() {
 
       {/* ── STORY ── */}
       <section className="py-24 bg-[#F8FAFC]">
-        <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center max-w-5xl mx-auto raudah-page-width">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center max-w-5xl mx-auto">
             <div>
               <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">Our Mission</p>
               <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-6 leading-tight">
@@ -148,7 +148,7 @@ export default function About() {
 
       {/* ── VALUES ── */}
       <section className="py-24 bg-white">
-        <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+        <div className="mx-auto max-w-7xl px-4 md:px-8">
           <div className="text-center mb-16 max-w-2xl mx-auto">
             <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">What Drives Us</p>
             <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-4">Our Core Values</h2>
@@ -158,7 +158,7 @@ export default function About() {
               <div className="h-px w-16 bg-gradient-to-l from-transparent to-[#2D3199]" />
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-5xl mx-auto raudah-page-width">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-5xl mx-auto">
             {VALUES.map((v, i) => (
               <div key={i}
                 className="p-6 rounded-2xl bg-[#F8FAFC] border border-[#DCE3F0] hover:border-[#2D3199]/30 hover:-translate-y-1 hover:shadow-[0_8px_32px_rgba(45,49,153,0.10)] transition-all">
@@ -174,7 +174,7 @@ export default function About() {
       {/* ── TEAM ── */}
       {team.length > 0 && (
         <section className="py-24 bg-[#F8FAFC]">
-          <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+          <div className="mx-auto max-w-7xl px-4 md:px-8">
             <div className="text-center mb-16 max-w-2xl mx-auto">
               <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-3">The People</p>
               <h2 className="text-3xl md:text-4xl font-black text-[#0F172A] mb-4">Our Leadership Team</h2>
@@ -182,7 +182,7 @@ export default function About() {
                 Experienced professionals united by a shared commitment to serving Nigeria's pilgrims.
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8 max-w-5xl mx-auto justify-center raudah-page-width">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8 max-w-5xl mx-auto justify-center">
               {team.map((member, idx) => {
                 const initials = member.initials || member.name.split(" ").map((n: string) => n[0]).join("").slice(0, 2).toUpperCase();
                 const color = AVATAR_COLORS[idx % AVATAR_COLORS.length];

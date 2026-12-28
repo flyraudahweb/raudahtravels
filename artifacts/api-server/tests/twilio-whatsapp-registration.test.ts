@@ -2831,6 +2831,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
 
   it("does not allow a failed outbound job in ai_registration_jobs to block delivery of a newer outbound Official Payment Receipt", async () => {
     const waTarget = "2348081234567";
+    const pilgrimId = randomUUID();
+    await dbModule.pool.query(
+      "INSERT INTO profiles(id, clerk_user_id, email, full_name, role) VALUES ($1,'queue-owner','queue@example.test','Zainab Queue','user')",
+      [pilgrimId],
+    );
     const sessionId = randomUUID();
     const bookingId = randomUUID();
     const paymentId = randomUUID();
@@ -2843,12 +2848,12 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await dbModule.pool.query(
       `INSERT INTO bookings(id, reference, user_id, package_id, status, total_price, amount_paid, full_name, source, ai_session_id)
        VALUES ($1, 'RDH-NONBLOCK1', $2, $3, 'confirmed', 150000, 150000, 'Zainab Queue', 'whatsapp_ai', $4)`,
-      [bookingId, adminProfileId, packageIds[0], sessionId],
+      [bookingId, pilgrimId, packageIds[0], sessionId],
     );
     await dbModule.pool.query(
       `INSERT INTO payments(id, booking_id, user_id, amount, method, status, reference)
        VALUES ($1, $2, $3, 150000, 'paystack', 'verified', 'RDH-PAY-NONBLOCK1')`,
-      [paymentId, bookingId, adminProfileId],
+      [paymentId, bookingId, pilgrimId],
     );
 
     // 1. Enqueue an earlier outbound job and drive it to terminal 'failed' (simulating 63016 outside 24h window)
@@ -5386,7 +5391,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
   });
 
-  it("supports Flight Schedule selection on WhatsApp & Telegram (pagination, sole auto-select, edit flight, stale guard, deep-link, and review approval)", async () => {
+  it("supports Flight Schedule selection on WhatsApp & Telegram (pagination, sole confirmation, edit flight, stale guard, deep-link, and review approval)", async () => {
     // 1. Seed 6 open flight schedules on packageIds[0] (Umrah Tier 1) so pagination + numbered pick + edit flight are exercised
     await dbModule.pool.query(
       `UPDATE packages SET departure_date = '2027-01-05', return_date = '2027-01-19', duration_days = 14 WHERE id = $1`,
@@ -5433,6 +5438,11 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(waUser, "Fatima Abdullahi");
     await waTurn(waUser, "08077112233");
     mocks.twilioSend.mockClear();
+    await waTurn(waUser, "compare 1 2");
+    const comparison=String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(comparison).toContain("Package comparison");
+    expect(comparison).toContain("1. Umrah Tier 1");
+    expect(comparison).toContain("2. Umrah Tier 2");
     await waTurn(waUser, "1"); // Package 1 (Umrah Tier 1, 6 open schedules)
 
     const flightPage1 = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
@@ -5510,13 +5520,17 @@ describe("real PostgreSQL + Express E2E layer", () => {
     ).rows;
     expect(createdWaBk).toMatchObject({ package_date_id: d1, departure_city: "Kano" });
 
-    // B. Sole open flight schedule on Umrah Tier 2 auto-selects with zero extra step!
+    // B. Sole open flight schedule on Umrah Tier 2 must be confirmed before the passport step.
     const waSole = "2348077112244";
     await waTurn(waSole, "Hi");
     await waTurn(waSole, "Yusuf Garba");
     await waTurn(waSole, "08077112244");
     mocks.twilioSend.mockClear();
     await waTurn(waSole, "Umrah Tier 2");
+    const picker = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(picker).toContain("Choose a Flight Schedule");
+    expect(picker).toContain("Max Air");
+    await waTurn(waSole, "1");
     const soleReply = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(soleReply).toContain("Flight schedule selected: 10 Jun 2027 – 22 Jun 2027 (12 days) · Abuja → Jeddah · Max Air");
     expect(mocks.twilioSend.mock.calls.at(-1)?.[1]?.schedulePreview).toBe(true);

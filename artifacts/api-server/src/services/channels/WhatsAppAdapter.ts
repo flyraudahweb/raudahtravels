@@ -203,6 +203,12 @@ export const WhatsAppAdapter: ChannelAdapter = {
       reply = { ...reply, template: { name: journeyTemplate, language: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en",
         parameters: [reply.journeyUpdate.reference, reply.journeyUpdate.summary] } };
     }
+    if(reply.travelMedia){
+      const {link,filename}=reply.travelMedia;
+      await sendWithRetry({messaging_product:"whatsapp",to:channelUserId,...(filename.endsWith(".pdf")
+        ? {type:"document",document:{link,filename}} : {type:"image",image:{link}})});
+      return;
+    }
     if (reply.paystackReceiptId) {
       await sendWithRetry({
         messaging_product: "whatsapp", to: channelUserId, type: "document",

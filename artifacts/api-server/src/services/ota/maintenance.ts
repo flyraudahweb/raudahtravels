@@ -287,6 +287,7 @@ export function startOtaMaintenance(
     { name: "supplier inbox", run: processDuffelEvents },
     { name: "booking maintenance", run: maintainBookings },
     { name: "package holds", run: maintainPackageHolds },
+    { name: "package notices", run: async () => (await import("../payments/packageNotices")).maintainNotices() },
     { name: "package reminders", run: maintainReminders },
   ],
 ) {

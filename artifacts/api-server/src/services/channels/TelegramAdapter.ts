@@ -168,6 +168,18 @@ export const TelegramAdapter: ChannelAdapter = {
   },
 
   async sendReply(channelUserId, reply: OutboundReply) {
+    if(reply.travelMedia){
+      const {telegramBotToken}=await getRegistrationConfig();
+      if(!telegramBotToken)throw new Error("Telegram unavailable");
+      const media=await fetch(reply.travelMedia.link,{signal:AbortSignal.timeout(15000),redirect:"error"});
+      if(!media.ok)throw new Error("File unavailable");
+      const body=new FormData();
+      body.set("chat_id",channelUserId);
+      body.set("document",await media.blob(),reply.travelMedia.filename);
+      const sent=await fetch("https://api.telegram.org/bot"+telegramBotToken+"/sendDocument",{method:"POST",body,signal:AbortSignal.timeout(30000)});
+      if(!sent.ok || !(await sent.json() as {ok:boolean}).ok)throw new Error("Telegram attachment failed");
+      return;
+    }
     const chunks = splitWhatsAppMessage(reply.text, TELEGRAM_TEXT_MAX_LEN);
     if (chunks.length === 0) return;
 

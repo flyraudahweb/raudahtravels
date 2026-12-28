@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, or, isNull } from "drizzle-orm";
 import { db, bookingsTable, paymentsTable, packagesTable, packageDatesTable, siteSettingsTable } from "@workspace/db";
 import { maskedPassport } from "../registration/normalizers";
 import { parseBookingSpecialRequestSnapshots } from "../specialRequests";
@@ -51,7 +51,8 @@ export async function bookingSlipPdf(id: string, access: Access) {
     .innerJoin(bookingsTable, eq(bookingsTable.id, paymentsTable.bookingId))
     .innerJoin(packagesTable, eq(packagesTable.id, bookingsTable.packageId))
     .leftJoin(packageDatesTable, and(eq(packageDatesTable.id, bookingsTable.packageDateId),
-      eq(packageDatesTable.packageId, bookingsTable.packageId)))
+      or(eq(packageDatesTable.packageId, bookingsTable.packageId),
+        and(isNull(packageDatesTable.packageId),eq(packagesTable.type,"umrah")))))
     .where(and(currentPayment(id), scope));
   if (!row) return null;
   const summary = buildSummaryFromRecords({

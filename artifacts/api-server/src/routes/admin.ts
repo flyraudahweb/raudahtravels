@@ -511,6 +511,21 @@ router.put("/admin/users/:id/role", requireAccountAdmin as any, async (req, res)
 
 // ── Pilgrims ──────────────────────────────────────────────────────────────────
 
+const normalizedCarrier = sql<string>`regexp_replace(lower(trim(${packageDatesTable.airline})), '[^a-z0-9]', '', 'g')`;
+const carrierKey=sql<string>`case
+  when ${normalizedCarrier} in ('ms','egyptair','egyptairlines') then 'egyptair'
+  when ${normalizedCarrier} in ('et','ethiopia','ethopia','ethiopian','ethopian','ethiopianair','ethiopianairlines','ethopianairlines') then 'ethiopian'
+  when ${normalizedCarrier} in ('f3','adeal','flyadel','flyadeal') then 'flyadeal'
+  when ${normalizedCarrier} in ('sv','saudia','saudiairlines','saudiarabianairlines','saudiaairlines') then 'saudia'
+  else ${normalizedCarrier} end`;
+router.get("/admin/pilgrims/filter-options", async (_req,res)=>{
+  const packages=await db.select({id:packagesTable.id,name:packagesTable.name}).from(packagesTable).orderBy(desc(packagesTable.departureDate));
+  const airlines=await db.select({id:carrierKey,name:sql<string>`min(trim(${packageDatesTable.airline}))`})
+    .from(packageDatesTable).where(isNotNull(packageDatesTable.airline)).groupBy(carrierKey).orderBy(carrierKey);
+  const labels=new Map([["egyptair","EgyptAir"],["ethiopian","Ethiopian Airlines"],["flyadeal","flyadeal"],["saudia","Saudia"]]);
+  res.json({packages,airlines:airlines.filter(a=>a.id).map(a=>({id:a.id,name:labels.get(a.id)??a.name}))});
+});
+
 router.get("/admin/pilgrims", async (req, res) => {
   const {
     search, status, gender, packageType, packageId, agentId, registeredByStaffId,
@@ -535,11 +550,14 @@ router.get("/admin/pilgrims", async (req, res) => {
   if (gender     && gender !== "all")      conditions.push(eq(bookingsTable.gender,  gender as any));
   if (agentId    && agentId !== "all")     conditions.push(eq(bookingsTable.agentId, agentId));
   if (registeredByStaffId && registeredByStaffId !== "all") conditions.push(eq(bookingsTable.registeredByStaffId, registeredByStaffId));
+  if (typeof req.query.airline==="string" && req.query.airline && req.query.airline!=="all")
+    conditions.push(sql`${carrierKey}=${req.query.airline}`);
   if (packageType && packageType !== "all") conditions.push(eq(packagesTable.type,   packageType as any));
   if (packageId  && packageId  !== "all")  conditions.push(eq(bookingsTable.packageId, packageId));
   if (departureCity && departureCity !== "all") conditions.push(ilike(bookingsTable.departureCity, `%${departureCity}%`));
-  if (departureDateFrom) conditions.push(gte(packagesTable.departureDate, departureDateFrom));
-  if (departureDateTo)   conditions.push(lte(packagesTable.departureDate, departureDateTo));
+  const actualDeparture=sql`coalesce(to_char(${packageDatesTable.outbound},'YYYY-MM-DD'),${packagesTable.departureDate})`;
+  if (departureDateFrom) conditions.push(gte(actualDeparture, departureDateFrom));
+  if (departureDateTo) conditions.push(lte(actualDeparture, departureDateTo));
 
   const isArchivedFilter = req.query.isArchived === "true";
   conditions.push(eq(bookingsTable.isArchived, isArchivedFilter));
@@ -1362,6 +1380,25 @@ router.get("/admin/pilgrims/:id", async (req, res) => {
 
 // ── Package Stats (admin) ──────────────────────────────────────────────────────
 
+const draftCooldown=new Map<string,number>();
+router.post("/admin/packages/description",requireStaffGrant("packages"),async(req,res)=>{
+  const {name,notes,inclusions,durationDays,compareId}=req.body??{};
+  if (![name,notes,inclusions,durationDays,compareId].every(v=>typeof v==="string" && v.length<=4000)
+      || !name.trim() || !(notes.trim()||inclusions.trim())) return res.status(400).json({error:"Enter a name and some package details."});
+  const actor=(req as any).adminProfile.id;
+  for(const [id,until] of draftCooldown) if(until<=Date.now()) draftCooldown.delete(id);
+  if(draftCooldown.has(actor))return res.status(429).json({error:"Wait a few seconds before generating another draft."});
+  draftCooldown.set(actor,Date.now()+15000);
+  const row=compareId?await db.query.packagesTable.findFirst({where:eq(packagesTable.id,compareId)}):null;
+  if(compareId&&!row)return res.status(404).json({error:"Choose another comparison package."});
+  const comparison=row?{name:row.name,inclusions:Array.isArray(row.inclusions)?row.inclusions.map(String):[],description:row.description.slice(0,3000)}:null;
+  const facts={name,notes,durationDays,inclusions:inclusions.split("\n").map((x:string)=>x.trim()).filter(Boolean)};
+  const {packageDraft,draftInstructions}=await import("../services/registration/packageDraft");
+  const {generateRaudahText}=await import("../services/registration/CompanyAssistantService");
+  const raw=await generateRaudahText(JSON.stringify({facts,comparison}),draftInstructions).catch(()=>null);
+  return res.json(packageDraft(facts,comparison,raw));
+});
+
 router.get("/admin/packages/:id/stats", requireStaffGrant("packages"), async (req, res) => {
   const packageId = String(req.params.id);
   const rows = await db.select({
@@ -1396,28 +1433,37 @@ router.get("/admin/packages/:id/pilgrims", requireStaffGrant("packages"), async 
   if (filter === "male")        conditions.push(eq(bookingsTable.gender, "male"));
   else if (filter === "female") conditions.push(eq(bookingsTable.gender, "female"));
 
+  const actor=(req as any).adminProfile;
+  const personal=await hasStaffGrant(actor,"pilgrims");
+  const passports=personal && await hasStaffGrant(actor,"passports");
   const bookings = await db.select({
-    booking: bookingsTable,
-    user: { id: profilesTable.id, fullName: profilesTable.fullName, email: profilesTable.email, phone: profilesTable.phone },
+    id:bookingsTable.id, reference:bookingsTable.reference, status:bookingsTable.status,
+      totalPrice:bookingsTable.totalPrice, amountPaid:bookingsTable.amountPaid,
+      departureCity:bookingsTable.departureCity,
+      hasPassport:sql<boolean>`coalesce(trim(${bookingsTable.passportNumber}),'') <> ''`,
+      ...(personal ? {fullName:bookingsTable.fullName,gender:bookingsTable.gender,phone:bookingsTable.phone,
+        email:bookingsTable.email,nationality:bookingsTable.nationality,roomPreference:bookingsTable.roomPreference,
+        specialRequests:bookingsTable.specialRequests} : {}),
+      ...(passports ? {passportNumber:bookingsTable.passportNumber,passportExpiry:bookingsTable.passportExpiry} : {}),
+    flight: {airline:packageDatesTable.airline, outbound:packageDatesTable.outbound, route:packageDatesTable.outboundRoute},
+    ...(personal ? {user:{fullName:profilesTable.fullName,email:profilesTable.email,phone:profilesTable.phone}} : {}),
   })
     .from(bookingsTable)
+    .leftJoin(packageDatesTable,eq(bookingsTable.packageDateId,packageDatesTable.id))
     .leftJoin(profilesTable, eq(bookingsTable.userId, profilesTable.id))
     .where(and(...conditions))
     .orderBy(desc(bookingsTable.createdAt));
 
   const pilgrims = bookings.map(row => ({
-    ...row.booking,
-    totalPrice: Number(row.booking.totalPrice),
-    amountPaid: Number(row.booking.amountPaid),
-    specialRequestAddons: parseBookingSpecialRequestSnapshots(row.booking.specialRequestAddons),
-    specialRequestTotal: Number(row.booking.specialRequestTotal ?? 0),
-    user: row.user,
+    ...row,
+    totalPrice: Number(row.totalPrice),
+    amountPaid: Number(row.amountPaid),
   }));
 
   // JS-side filtering for passport / payment (avoids raw SQL casting)
   const filtered = (() => {
-    if (filter === "passport")   return pilgrims.filter(p => p.passportNumber && p.passportNumber.trim());
-    if (filter === "nopassport") return pilgrims.filter(p => !p.passportNumber || !p.passportNumber.trim());
+    if (filter === "passport")   return pilgrims.filter(p => p.hasPassport);
+    if (filter === "nopassport") return pilgrims.filter(p => !p.hasPassport);
     if (filter === "paid")       return pilgrims.filter(p => p.totalPrice > 0 && p.amountPaid >= p.totalPrice);
     if (filter === "partial")    return pilgrims.filter(p => p.amountPaid > 0 && p.amountPaid < p.totalPrice);
     if (filter === "unpaid")     return pilgrims.filter(p => p.amountPaid === 0);
@@ -2655,6 +2701,29 @@ router.post("/admin/upload", _upload.fields([{ name: "visa", maxCount: 1 }, { na
 
 // ── Visa Applications ─────────────────────────────────────────────────────────
 
+router.post("/admin/visa/:id/send-document",async(req,res)=>{
+  const {kind,channel,version}=req.body??{};
+  if((kind!=="visa"&&kind!=="ticket")||(channel!=="whatsapp"&&channel!=="telegram")||typeof version!=="string")
+    return res.status(400).json({error:"Select a document and channel."});
+  const travelDocument={id:req.params.id,kind,version,staffId:(req as any).adminProfile.id};
+  const {resolveTravelFile,travelJobKey}=await import("../services/channels/travelDocuments");
+  const file=await resolveTravelFile(db,channel,travelDocument);
+  if(!file)return res.status(409).json({error:"Check the confirmed booking, full payment, saved PDF/JPG/PNG and linked customer chat. Visas require approval. For WhatsApp, ask the customer to message us first."});
+  const {enqueueOutboundJob}=await import("../services/payments/channelNotifications");
+  const queued=await enqueueOutboundJob(channel,file.to.channelUserId,{travelDocument,text:"FlyRaudah "+kind+" attachment"},
+    travelJobKey(travelDocument,channel,file.to.channelUserId),file.to.sessionId,db);
+  if(!queued){
+    const [queue]=(await db.execute(sql`SELECT to_regclass('ai_registration_jobs') AS available`)).rows;
+    if(!queue?.available)return res.status(503).json({error:"Delivery queue unavailable."});
+    const [existing]=(await db.execute(sql`SELECT status,last_error FROM ai_registration_jobs WHERE dedupe_key=${travelJobKey(travelDocument,channel,file.to.channelUserId)}`)).rows;
+    if(!existing)return res.status(503).json({error:"Delivery queue unavailable."});
+    const reason=existing.status==="pending"?"This document is already queued.":existing.status==="failed"||existing.last_error
+      ?"Previous delivery failed or was skipped. Check the delivery queue before retrying.":"This document was already submitted to the provider.";
+    return res.status(409).json({error:reason});
+  }
+  return res.status(202).json({message:"Document queued for delivery."});
+});
+
 router.get("/admin/visa-stats", async (_req, res) => {
   const rows = await db.select({ status: visaApplicationsTable.status, count: sql<number>`count(*)::int` })
     .from(visaApplicationsTable).innerJoin(bookingsTable, eq(visaApplicationsTable.bookingId, bookingsTable.id))
@@ -2835,7 +2904,7 @@ router.put("/admin/visa/:id", async (req, res) => {
     if (saved && booking.aiSessionId && (saved.status !== previous.status ||
       (saved.visaDocumentUrl || null) !== (previous.visaDocumentUrl || null) ||
       (saved.ticketDocumentUrl || null) !== (previous.ticketDocumentUrl || null))) {
-      await notifyJourney(tx, booking.id);
+      await notifyJourney(tx, booking.id, saved.ticketDocumentUrl !== previous.ticketDocumentUrl ? "ticket" : "visa");
     }
     return saved;
   });

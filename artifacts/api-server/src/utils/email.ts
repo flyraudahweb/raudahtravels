@@ -53,7 +53,7 @@ async function getEmailConfig(): Promise<EmailConfig | null> {
         return null;
       }
       const resendFrom = unwrap(m.resend_from_email).replace(/[^\x20-\x7E]/g, "").trim() || "Raudah Travels <onboarding@resend.dev>";
-      logger.info({ provider, resendFrom }, "Email config loaded (Resend)");
+      logger.info({ provider }, "Email config loaded (Resend)");
       return { provider, resendKey, resendFrom };
     }
 
@@ -79,7 +79,7 @@ async function getEmailConfig(): Promise<EmailConfig | null> {
       },
     };
   } catch (err) {
-    logger.error({ err }, "Failed to load email config from database");
+    logger.error("Failed to load email config from database");
     return null;
   }
 }
@@ -122,7 +122,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
 
   const data = Buffer.from(payload, "utf-8");
 
-  logger.info({ from, to: opts.to, subject: opts.subject }, "Resend: calling REST API via https");
+  logger.info({ provider: "resend" }, "Resend: calling REST API via https");
 
   return new Promise<boolean>((resolve, reject) => {
     const req = https.request(
@@ -146,8 +146,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
             logger.info({ status: res.statusCode }, "Resend: API response");
 
             if (res.statusCode && res.statusCode >= 400) {
-              const msg = result?.message || result?.error?.message || body;
-              reject(new Error(`Resend API error (${res.statusCode}): ${msg}`));
+              reject(new Error(`Resend API error (${res.statusCode})`));
               return;
             }
 
@@ -165,8 +164,8 @@ async function sendViaResend(apiKey: string, from: string, opts: {
 
     req.setTimeout(15000, () => req.destroy(new Error("Resend timed out")));
     req.on("error", (err: Error) => {
-      logger.error({ err }, "Resend: HTTPS request failed");
-      reject(err);
+      logger.error("Resend HTTPS request failed");
+      reject(new Error("Email transport unavailable"));
     });
 
     req.write(data);
@@ -183,10 +182,11 @@ export async function sendEmail(opts: {
   slip?: Buffer | null;
   idempotencyKey?: string;
 }): Promise<boolean> {
+  if (!/<!doctype html|<html[ >]/i.test(opts.html)) opts={...opts,html:emailWrapper(opts.html)};
   const cfg = await getEmailConfig();
   if (!cfg) {
     const msg = "Email not sent: no email provider configured in Settings";
-    logger.warn({ to: opts.to }, msg);
+    logger.warn(msg);
     if (opts.throwOnError) throw new Error(msg);
     return false;
   }
@@ -200,7 +200,7 @@ export async function sendEmail(opts: {
       }
       // Strip any non-ASCII characters that break byte-string encoding
       from = from.replace(/[^\x00-\xFF]/g, "");
-      logger.info({ to: opts.to, from, provider: "resend" }, "Attempting to send email via Resend");
+      logger.info({ provider: "resend" }, "Attempting to send email via Resend");
       await sendViaResend(cfg.resendKey, from, opts);
     } else if (cfg.provider === "smtp" && cfg.smtp) {
       await sendViaSMTP(cfg.smtp, opts);
@@ -209,41 +209,49 @@ export async function sendEmail(opts: {
       if (opts.throwOnError) throw new Error(msg);
       return false;
     }
-    logger.info({ to: opts.to, subject: opts.subject, provider: cfg.provider }, "Email sent");
+    logger.info({ provider: cfg.provider }, "Email sent");
     return true;
   } catch (err: any) {
-    logger.error({ err, to: opts.to, provider: cfg.provider }, "Email send failed");
-    if (opts.throwOnError) throw err;
+    logger.error({ provider: cfg.provider }, "Email send failed");
+    if (opts.throwOnError) throw new Error("Email delivery failed");
     return false;
   }
 }
 
-function emailWrapper(content: string): string {
+export function emailWrapper(content: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Raudah Travels &amp; Tours</title>
+<style>
+@media only screen and (max-width:520px){
+  .mail-content{padding:24px 16px!important}
+  .receipt-details{padding:14px!important}
+  .mail-footer{padding:20px 12px!important}
+  .mail-footer a{display:block;line-height:1.6}
+}
+</style>
 </head>
 <body style="margin:0;padding:0;background:#F0F2FF;font-family:'Helvetica Neue',Arial,sans-serif;">
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F0F2FF;padding:32px 16px;">
   <tr><td align="center">
     <table width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">
       <tr>
-        <td style="background:linear-gradient(135deg,#1C1F66 0%,#2D3199 100%);border-radius:16px 16px 0 0;padding:32px 40px;text-align:center;">
-          <p style="margin:0;color:#ffffff;font-size:22px;font-weight:800;letter-spacing:-0.3px;">Raudah Travels &amp; Tours</p>
-          <p style="margin:6px 0 0;color:rgba(255,255,255,0.65);font-size:12px;letter-spacing:0.5px;text-transform:uppercase;">Nigeria's Most Trusted Pilgrimage Partner</p>
+        <td bgcolor="#ffffff" style="background:#ffffff;border-radius:16px 16px 0 0;border-top:6px solid #2D3199;border-bottom:2px solid #F46421;padding:22px 28px;text-align:center">
+          <a href="https://flyraudah.com.ng"><img src="https://flyraudah.com.ng/logo.png" width="144" style="width:144px;height:auto;display:block;margin:0 auto;border:0" alt="Raudah Travel &amp; Tours" /></a>
         </td>
       </tr>
       <tr>
-        <td style="background:#ffffff;padding:40px;border-left:1px solid #E2E8F0;border-right:1px solid #E2E8F0;">
+        <td class="mail-content" style="overflow-wrap:anywhere;word-break:break-word;background:#ffffff;padding:40px;border-left:1px solid #E2E8F0;border-right:1px solid #E2E8F0;">
           ${content}
         </td>
       </tr>
       <tr>
-        <td style="background:#1C1F66;border-radius:0 0 16px 16px;padding:24px 40px;text-align:center;">
-          <p style="margin:0;color:rgba(255,255,255,0.7);font-size:12px;line-height:1.6;">
+        <td class="mail-footer" style="background:#1C1F66;border-radius:0 0 16px 16px;padding:24px 40px;text-align:center;">
+          <a href="https://flyraudah.com.ng" style="color:#fff;">flyraudah.com.ng</a> &nbsp; <a href="mailto:contact@flyraudah.com.ng" style="color:#fff;">contact@flyraudah.com.ng</a>
+          <p style="margin:10px 0 0;color:#e0e7ff;font-size:12px;line-height:1.6;">
             &copy; ${new Date().getFullYear()} Raudah Travels &amp; Tours &bull; All rights reserved<br/>
             This email was sent by Raudah Travels &amp; Tours. Do not share sensitive information in reply to this email.
           </p>
@@ -268,6 +276,10 @@ export interface ReceiptData {
   method: string;
   reference?: string;
   date?: Date;
+}
+
+export function escapeEmailText(value:string){
+  return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
 }
 
 export function buildReceiptEmail(data: ReceiptData): string {
@@ -323,9 +335,9 @@ export function buildReceiptEmail(data: ReceiptData): string {
       <h1 style="margin:0 0 8px;color:#0F172A;font-size:24px;font-weight:800;">Payment receipt</h1>
       <p style="margin:0;color:#64748B;font-size:15px;">As-salamu alaykum, ${safe(data.pilgrimName)}. Your payment has been verified. Keep this receipt for your records.</p>
     </div>
-    <div style="background:#F8FAFF;border-radius:12px;padding:24px;margin-bottom:28px;">
+    <div class="receipt-details" style="background:#F8FAFF;border-radius:12px;padding:24px;margin-bottom:28px;">
       <p style="margin:0 0 16px;color:#2D3199;font-size:12px;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;">Payment Details</p>
-      <table width="100%" cellpadding="0" cellspacing="0">${tableRows}</table>
+      <table style="table-layout:fixed;overflow-wrap:anywhere" width="100%" cellpadding="0" cellspacing="0">${tableRows}</table>
     </div>
     <div style="background:linear-gradient(135deg,#EFF2FF 0%,#F7F8FF 100%);border:1px solid #DCE3F0;border-radius:12px;padding:20px;text-align:center;margin-bottom:28px;">
       <p style="margin:0;color:#2D3199;font-size:28px;font-weight:800;">${amountStr}</p>

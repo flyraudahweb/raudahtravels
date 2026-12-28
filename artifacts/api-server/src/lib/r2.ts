@@ -1,3 +1,20 @@
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+function clientFor(config: RegistrationConfig){
+      const endpoint = process.env.R2_ENDPOINT || `https://${config.r2AccountId}.r2.cloudflarestorage.com`;
+      const identity = JSON.stringify([endpoint, config.r2AccessKeyId, config.r2SecretAccessKey]);
+      if (!cached || cached.identity !== identity) {
+        cached?.client.destroy();
+        cached = { identity, client: new S3Client({ region: "auto", endpoint,
+          credentials: { accessKeyId: config.r2AccessKeyId, secretAccessKey: config.r2SecretAccessKey } }) };
+      }
+  return cached.client;
+}
+
+export async function signTravelFile(key:string){
+  const config=await getRegistrationConfig();
+  if(!await isR2Configured(config)||!/^documents\/(visa|ticket)-[a-f0-9-]+\.(pdf|jpg|png)$/.test(key)) throw new Error("Travel file unavailable");
+  return getSignedUrl(clientFor(config),new GetObjectCommand({Bucket:config.r2BucketName,Key:key}),{expiresIn:300});
+}
 import { getRegistrationConfig, type RegistrationConfig } from "../services/registration/config";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadBucketCommand, CreateBucketCommand } from "@aws-sdk/client-s3";
 import { logger } from "./logger";
@@ -13,15 +30,9 @@ export const r2Client = new Proxy({} as S3Client, {
     return async (command: any, options?: any) => {
       const config = await getRegistrationConfig();
       if (!await isR2Configured(config)) throw new Error("Passport storage unavailable");
-      const endpoint = process.env.R2_ENDPOINT || `https://${config.r2AccountId}.r2.cloudflarestorage.com`;
-      const identity = JSON.stringify([endpoint, config.r2AccessKeyId, config.r2SecretAccessKey]);
-      if (!cached || cached.identity !== identity) {
-        cached?.client.destroy();
-        cached = { identity, client: new S3Client({ region: "auto", endpoint,
-          credentials: { accessKeyId: config.r2AccessKeyId, secretAccessKey: config.r2SecretAccessKey } }) };
-      }
+      const client = clientFor(config);
       command.input.Bucket = config.r2BucketName;
-      return cached.client.send(command, options);
+      return client.send(command, options);
     };
   },
 });

@@ -1,3 +1,4 @@
+import { passportValidity } from "../services/registration/passportValidity";
 import { holdNotice, inventoryLine } from "../services/payments/holdTiming";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../services/registration/config";
 import { Router, type Request, type Response, type NextFunction } from "express";
@@ -2086,7 +2087,8 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
       if (!fields.packageId || !fields.fullName || !fields.phone || !fields.passportNumber || !fields.dateOfBirth || !fields.passportExpiry) {
         throw new RegistrationError("Package, full name, phone, passport number, date of birth and passport expiry must be completed before approval", 400);
       }
-      if (fields.passportExpiry <= new Date().toISOString().slice(0, 10)) throw new RegistrationError("Passport has expired", 400);
+      const validity = passportValidity(fields.passportExpiry, new Intl.DateTimeFormat("sv-SE", {timeZone:"Africa/Lagos"}).format(new Date()));
+      if (validity?.blocked) throw new RegistrationError(validity.message,400);
       if (fields.dateOfBirth > new Date().toISOString().slice(0, 10)) throw new RegistrationError("Date of birth cannot be in the future", 400);
       const duplicate = await detectDuplicate({ ...fields, passportImageHash: submission.passportImageHash, excludeSessionId: submission.sessionId });
       if (duplicate.status === "duplicate_confirmed" && !duplicateOverrideReason) throw new RegistrationError("Duplicate confirmed: an override reason of at least five characters is required", 409);

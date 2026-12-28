@@ -1,3 +1,4 @@
+import { preparePackageTemplate } from "./packageTemplates";
 import { sendSchedulePreview } from "./schedulePreview";
 import { receiptMediaUrl } from "../payments/receiptPdf";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -433,10 +434,15 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Messages.json`;
     const authHeader = `Basic ${Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64")}`;
 
+    if (reply.requiresPackageTemplate) await preparePackageTemplate(config, reply);
     const journeySid = process.env.TWILIO_JOURNEY_CONTENT_SID?.trim();
     if (reply.journeyUpdate && journeySid) {
       reply = { ...reply, twilioContent: { contentSid: journeySid,
         variables: { "1": reply.journeyUpdate.reference, "2": reply.journeyUpdate.summary } } };
+    }
+    if(reply.travelMedia){
+      await sendWithRetry(endpoint,authHeader,new URLSearchParams({From:from,To:to,MediaUrl:reply.travelMedia.link}));
+      return;
     }
     if (reply.paystackReceiptId) {
       await sendWithRetry(endpoint, authHeader, new URLSearchParams({
@@ -456,7 +462,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         await sendWithRetry(endpoint, authHeader, form);
         sentWithContentSid = true;
       } catch (err) {
-        if (reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
+        if (reply.packageNotice || reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
           throw err;
         }
       }

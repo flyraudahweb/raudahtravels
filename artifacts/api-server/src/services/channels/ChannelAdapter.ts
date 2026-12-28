@@ -26,9 +26,16 @@ export interface NormalizedInboundMessage {
 }
 
 export interface OutboundReply {
+  requiresPackageTemplate?: boolean;
+  delivery?: import("./bookingDelivery").Delivery;
+  packageEvent?: { id: string; binding?: string };
+  packageNotice?: import("./packageTemplates").PackageNotice;
   schedulePreview?: boolean;
   scheduleAirline?: string;
   holdReminder?: { id: string; key: string; checkout: string | null; binding: string | null };
+  travelDocument?: { id:string; version:string; kind:"visa"|"ticket"; staffId:string };
+  // Ephemeral transport only. Never stored in the queue.
+  travelMedia?: {link:string; filename:string};
   paystackReceiptId?: string;
   journeyUpdate?: { reference: string; summary: string };
   template?: { name: string; language: string; parameters: string[] };

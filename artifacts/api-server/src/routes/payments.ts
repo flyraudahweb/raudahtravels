@@ -3,7 +3,6 @@ import { bookingSlipPdf, checkSlip } from "../services/payments/bookingSlipData"
 import { receiptMoney, receiptTime } from "../services/payments/bookingSlip";
 import {
   buildSummaryFromRecords,
-  resolveBookingPackageSummary,
 } from "../services/payments/packageSummary";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
@@ -42,7 +41,9 @@ import { createNotification } from "../utils/notify.js";
 import { getAuth } from "@clerk/express";
 import { eq, and, ne, sql, desc, inArray, isNotNull, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
-import { sendEmail, sendPaymentReceipt } from "../utils/email";
+import { sendBookingReceipt } from "../services/payments/packageNotices";
+import { sendEmail, escapeEmailText } from "../utils/email";
+import { resolveNotificationEmail } from "../services/payments/packageHolds";
 import { logger } from "../lib/logger";
 import {
   expiredUnpaidPaystackSession,
@@ -179,64 +180,7 @@ function toPaymentResponse(p: typeof paymentsTable.$inferSelect) {
   };
 }
 
-async function sendBookingReceipt(
-  paymentId: string,
-  bookingId: string,
-  amount: number,
-  reference?: string,
-  method?: string,
-  date?: Date,
-) {
-  try {
-    const booking = await db.query.bookingsTable.findFirst({
-      where: eq(bookingsTable.id, bookingId),
-    });
-    if (!booking) return;
-    const [profile, pkg] = await Promise.all([
-      booking.userId
-        ? db.query.profilesTable.findFirst({
-            where: eq(profilesTable.id, booking.userId),
-          })
-        : Promise.resolve(null),
-      booking.packageId
-        ? db.query.packagesTable.findFirst({
-            where: eq(packagesTable.id, booking.packageId),
-          })
-        : Promise.resolve(null),
-    ]);
-    const isSyntheticEmail = (value: string | null | undefined) =>
-      !value || /^walkin-.*@raudah\.internal$/i.test(value.trim());
-    const bookingEmail = booking.email?.trim() || null;
-    const profileEmail = profile?.email?.trim() || null;
-    const email =
-      (bookingEmail && !isSyntheticEmail(bookingEmail) ? bookingEmail : null) ??
-      (profileEmail && !isSyntheticEmail(profileEmail) ? profileEmail : null);
-    if (!email) return;
-    const summary = await resolveBookingPackageSummary(booking, db).catch(() => null);
-    // PDF failures must not suppress the email or change settlement.
-    const slip = await bookingSlipPdf(paymentId, { channel: "email", bookingId }).catch(() => {
-      logger.warn({ paymentId }, "Booking slip unavailable, sending the email summary");
-      return null;
-    });
-    await sendPaymentReceipt({
-      paymentId,
-      slip,
-      pilgrimName: booking.fullName ?? profile?.fullName ?? "Pilgrim",
-      email,
-      bookingRef: booking.reference || bookingId.slice(0, 8).toUpperCase(),
-      packageName: summary?.packageName ?? (pkg as any)?.name ?? undefined,
-      travelWindow: summary?.travelWindow ?? null,
-      roomType: summary?.roomType ?? null,
-      packageIncludes: summary?.compactInclusions ?? null,
-      amount,
-      method: method ?? "payment",
-      reference,
-      date,
-    });
-  } catch (err) {
-    logger.warn({ err, bookingId }, "Receipt email failed (non-blocking)");
-  }
-}
+
 
 // ── Payment stats (true aggregates, independent of pagination) ────────────────
 router.get("/payments/stats", async (req, res) => {
@@ -1471,13 +1415,13 @@ function notifyOnlinePayment(
         const profile = booking.userId
           ? await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, booking.userId) })
           : null;
-        const rawEmail = booking.email?.trim() || profile?.email?.trim() || "";
-        if (rawEmail && !/^walkin-.*@raudah\.internal$/i.test(rawEmail)) {
+        const rawEmail = resolveNotificationEmail(booking,profile?.role==="user" && profile.accountStatus==="active"?profile:null);
+        if (rawEmail && (!profile || profile.accountStatus==="active") && payment.checkoutMode!=="test") {
           await sendEmail({
             to: rawEmail,
             subject: `Payment Received — Reconciliation Required (${refLabel}) | Raudah Travels & Tours`,
             text: `As-salamu alaykum ${booking.fullName || profile?.fullName || "Pilgrim"}, we received your Paystack payment of ${amtLabel} (ref: ${reference}) for booking ${refLabel}, which is currently ${booking.status}. Our finance team has been alerted and will reinstate your booking or arrange a refund shortly.`,
-            html: `<p>As-salamu alaykum ${booking.fullName || profile?.fullName || "Pilgrim"},</p><p>We received your Paystack payment of <strong>${amtLabel}</strong> (Ref: <strong>${reference}</strong>) for booking <strong>${refLabel}</strong>, which is currently marked <strong>${booking.status}</strong>.</p><p>Our finance team has been alerted automatically and will either reinstate your booking (subject to availability) or process a full refund promptly.</p>`,
+            html: `<p>As-salamu alaykum ${escapeEmailText(booking.fullName || profile?.fullName || "Pilgrim")},</p><p>We received your Paystack payment of <strong>${escapeEmailText(amtLabel)}</strong> (Ref: <strong>${escapeEmailText(reference)}</strong>) for booking <strong>${escapeEmailText(refLabel)}</strong>, which is currently marked <strong>${escapeEmailText(booking.status)}</strong>.</p><p>Our finance team has been alerted automatically and will either reinstate your booking (subject to availability) or process a full refund promptly.</p>`,
           });
         }
         if (booking.userId && !(profile?.clerkUserId || "").startsWith("walkin-")) {

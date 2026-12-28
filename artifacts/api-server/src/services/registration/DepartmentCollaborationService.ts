@@ -562,6 +562,7 @@ export async function updateVisaFromChannel(params: {
 
     if (!canChangeVisa(booking, existingVisa?.status ?? (paidForVisa(booking) ? "pending" : "awaiting_payment"), params.status))
       throw new DepartmentActionError("Check payment and the current visa status before updating this booking.", 409);
+    if (params.notifyPilgrim === false) await db.execute(sql`SELECT set_config('flyraudah.skip_visa_notice', 'yes', true)`);
     let savedVisa: typeof visaApplicationsTable.$inferSelect;
     if (existingVisa) {
       const visaUpdate: Partial<typeof visaApplicationsTable.$inferInsert> = {

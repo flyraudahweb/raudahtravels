@@ -96,12 +96,16 @@ export async function enqueueOutboundJob(
   executor: DbExecutor,
 ): Promise<boolean> {
   if (!(await hasTable("ai_registration_jobs", executor))) return false;
-  await executor.execute(sql`
+  if(reply.delivery){
+    const {lookupBinding}=await import("../channels/bookingDelivery");
+    reply={...reply,delivery:{...reply.delivery,binding:await lookupBinding(executor,channel,channelUserId)}};
+  }
+  const inserted=await executor.execute(sql`
     INSERT INTO ai_registration_jobs(dedupe_key, direction, channel, channel_user_id, payload, session_id)
     VALUES (${dedupeKey}, 'outbound', ${channel}, ${channelUserId}, ${JSON.stringify(reply)}::jsonb, ${sessionId ?? null})
-    ON CONFLICT (dedupe_key) DO NOTHING
+    ON CONFLICT (dedupe_key) DO NOTHING RETURNING id
   `);
-  return true;
+  return rowsOf(inserted).length===1;
 }
 
 export async function getLinkedChannelsForProfile(
@@ -365,6 +369,11 @@ export async function enqueueChannelPaymentLink(
 
   const reply: OutboundReply = {
     text: payText,
+    delivery:{kind:"checkout",bookingId:booking.id,reference:paymentCheckout.reference,url:paymentCheckout.checkoutUrl,amount:paymentCheckout.amountNgn},
+    ...(booking.capacityHoldExpiresAt && !options.customMessage ? {
+      packageNotice: { kind: "reserved" as const, reference: bookingRef,
+        value: booking.capacityHoldExpiresAt.toLocaleString("en-GB", {timeZone:"Africa/Lagos",dateStyle:"medium",timeStyle:"short"})+" WAT" }
+    } : {}),
     buttons:
       session.channel === "telegram"
         ? [
@@ -578,6 +587,8 @@ export async function enqueueChannelPaymentReceipt(
       recipient.channel,
       recipient.channelUserId,
       { text: lines.join("\n"),
+        delivery:{kind:"receipt",bookingId:params.booking.id,paymentId:params.payment.id,paid:params.booking.amountPaid,amount:params.payment.amount,role:recipient.roleTag??"pilgrim"},
+        ...(!isCancelledOrArchived ? {packageNotice: {kind: "receipt" as const, reference: bookingRef, value: amountPaidStr}} : {}),
         ...(recipient.channel === "whatsapp" && params.payment.method === "paystack" && !isCancelledOrArchived
           ? { paystackReceiptId: params.payment.id } : {}),
       },

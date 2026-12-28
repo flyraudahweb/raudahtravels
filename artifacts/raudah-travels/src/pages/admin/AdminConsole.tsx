@@ -548,7 +548,7 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin/bank-accounts"component={AdminBankAccounts} />
               <Route path="/admin/activity"     component={AdminActivity} />
               <Route path="/admin/amendments"   component={AdminAmendments} />
-              <Route path="/admin/ai-registrations" component={AdminAiRegistrations} />
+              <Route path="/admin/ai-registrations"><AdminAiRegistrations canSendTravelFiles={!isStaffOnly || !!myPerms?.permissions?.includes("visa_management")} /></Route>
               <Route path="/admin/visa-management" component={AdminVisaManagement} />
               <Route path="/admin/id-tags"      component={AdminIdTags} />
               <Route path="/admin/chat"         component={AdminTeamChat} />

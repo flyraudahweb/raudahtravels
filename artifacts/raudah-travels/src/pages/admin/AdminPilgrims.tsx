@@ -2208,7 +2208,7 @@ function FilterCombobox({ value, onChange, placeholder, options }: { value: stri
                 {placeholder}
               </CommandItem>
               {options.map((option) => (
-                <CommandItem key={option.v} value={option.l} onSelect={() => { onChange(option.v); setOpen(false); }} className="text-xs">
+                <CommandItem key={option.v} value={option.v} keywords={[option.l]} onSelect={() => { onChange(option.v); setOpen(false); }} className="text-xs">
                   <Check className={`mr-2 h-3.5 w-3.5 ${value === option.v ? "opacity-100" : "opacity-0"}`} />
                   {option.l}
                 </CommandItem>
@@ -2224,6 +2224,16 @@ function FilterCombobox({ value, onChange, placeholder, options }: { value: stri
 export default function AdminPilgrims() {
   const [search, setSearch]               = useState("");
   const [filterStatus, setFilterStatus]   = useState(FILTER_ALL);
+  const [filterPackage,setFilterPackage]=useState(FILTER_ALL);
+  const [filterAirline,setFilterAirline]=useState(FILTER_ALL);
+  const {data:choices,isError:filterError,refetch:reloadFilters}=useQuery<Record<"packages"|"airlines", {id:string;name:string}[]>>({
+    queryKey:["admin-pilgrims","filters"],
+    queryFn:async()=>{
+      const response=await fetch("/api/admin/pilgrims/filter-options",{credentials:"include"});
+      if(!response.ok)throw new Error("Could not load packages and airlines");
+      return response.json();
+    }
+  });
   const [filterType, setFilterType]       = useState(FILTER_ALL);
   const [filterPayment, setFilterPayment] = useState(FILTER_ALL);
   const [filterGender, setFilterGender]   = useState(FILTER_ALL);
@@ -2255,13 +2265,15 @@ export default function AdminPilgrims() {
   const agentsList = agentsData?.agents || [];
   const staffList = staffData?.staff || [];
 
-  useEffect(() => { setPage(1); }, [search, filterStatus, filterType, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo]);
+  useEffect(() => { setPage(1); }, [search, filterStatus, filterType, filterPackage, filterAirline, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo]);
 
   const queryParams = useMemo(() => {
     const p = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
     if (search)                         p.set("search",        search);
     if (filterStatus  !== FILTER_ALL)   p.set("status",        filterStatus);
     if (filterGender  !== FILTER_ALL)   p.set("gender",        filterGender);
+    if (filterPackage !== FILTER_ALL) p.set("packageId",filterPackage);
+    if (filterAirline !== FILTER_ALL) p.set("airline",filterAirline);
     if (filterType    !== FILTER_ALL)   p.set("packageType",   filterType);
     if (filterPayment !== FILTER_ALL)   p.set("paymentStatus", filterPayment);
     if (filterVisa    !== FILTER_ALL)   p.set("visaStatus",    filterVisa);
@@ -2271,7 +2283,7 @@ export default function AdminPilgrims() {
     if (departureDateFrom)              p.set("departureDateFrom", departureDateFrom);
     if (departureDateTo)                p.set("departureDateTo",   departureDateTo);
     return p.toString();
-  }, [search, filterStatus, filterType, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo, page]);
+  }, [search, filterStatus, filterType, filterPackage, filterAirline, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo, page]);
 
   const { data, isLoading } = useQuery<{ pilgrims: PilgrimRow[]; total: number; totalPages: number }>({
     queryKey: ["admin-pilgrims", queryParams],
@@ -2301,6 +2313,8 @@ export default function AdminPilgrims() {
     if (search)                         p.set("search",        search);
     if (filterStatus  !== FILTER_ALL)   p.set("status",        filterStatus);
     if (filterGender  !== FILTER_ALL)   p.set("gender",        filterGender);
+    if (filterPackage !== FILTER_ALL) p.set("packageId",filterPackage);
+    if (filterAirline !== FILTER_ALL) p.set("airline",filterAirline);
     if (filterType    !== FILTER_ALL)   p.set("packageType",   filterType);
     if (filterPayment !== FILTER_ALL)   p.set("paymentStatus", filterPayment);
     if (filterVisa    !== FILTER_ALL)   p.set("visaStatus",    filterVisa);
@@ -2373,13 +2387,15 @@ export default function AdminPilgrims() {
     }
   }, [pilgrims, selected]);
 
-  const activeFilters = [filterStatus, filterType, filterPayment, filterGender, filterVisa, filterAgent, filterStaff].filter(f => f !== FILTER_ALL).length + (search ? 1 : 0) + (filterArchived ? 1 : 0) + (departureDateFrom ? 1 : 0) + (departureDateTo ? 1 : 0);
+  const activeFilters = [filterStatus, filterType, filterPackage, filterAirline, filterPayment, filterGender, filterVisa, filterAgent, filterStaff].filter(f => f !== FILTER_ALL).length + (search ? 1 : 0) + (filterArchived ? 1 : 0) + (departureDateFrom ? 1 : 0) + (departureDateTo ? 1 : 0);
 
   const exportParams = useMemo(() => {
     const p = new URLSearchParams({ exportAll: "true" });
     if (search)                         p.set("search",        search);
     if (filterStatus  !== FILTER_ALL)   p.set("status",        filterStatus);
     if (filterGender  !== FILTER_ALL)   p.set("gender",        filterGender);
+    if (filterPackage !== FILTER_ALL) p.set("packageId",filterPackage);
+    if (filterAirline !== FILTER_ALL) p.set("airline",filterAirline);
     if (filterType    !== FILTER_ALL)   p.set("packageType",   filterType);
     if (filterPayment !== FILTER_ALL)   p.set("paymentStatus", filterPayment);
     if (filterVisa    !== FILTER_ALL)   p.set("visaStatus",    filterVisa);
@@ -2389,7 +2405,7 @@ export default function AdminPilgrims() {
     if (departureDateFrom)              p.set("departureDateFrom", departureDateFrom);
     if (departureDateTo)                p.set("departureDateTo",   departureDateTo);
     return p.toString();
-  }, [search, filterStatus, filterType, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo]);
+  }, [search, filterStatus, filterType, filterPackage, filterAirline, filterPayment, filterGender, filterVisa, filterAgent, filterStaff, filterArchived, departureDateFrom, departureDateTo]);
 
   const handleExportCSV = useCallback(async () => {
     const r = await fetch(`/api/admin/pilgrims?${exportParams}`);
@@ -2404,7 +2420,7 @@ export default function AdminPilgrims() {
   }, [exportParams]);
 
   const clearFilters = () => {
-    setFilterStatus(FILTER_ALL); setFilterType(FILTER_ALL);
+    setFilterStatus(FILTER_ALL); setFilterType(FILTER_ALL); setFilterPackage(FILTER_ALL); setFilterAirline(FILTER_ALL);
     setFilterPayment(FILTER_ALL); setFilterGender(FILTER_ALL);
     setFilterVisa(FILTER_ALL); setFilterAgent(FILTER_ALL);
     setFilterStaff(FILTER_ALL); setSearch(""); setFilterArchived(false);
@@ -2451,6 +2467,9 @@ export default function AdminPilgrims() {
           {search && <button onClick={() => setSearch("")}><X className="w-4 h-4 text-[#94A3B8] hover:text-[#0F172A]" /></button>}
         </div>
 
+        {filterError && <p role="alert" className="text-xs text-red-700">
+          Could not load package and airline filters. <button type="button" className="underline" onClick={()=>void reloadFilters()}>Retry</button>
+        </p>}
         {/* Filter row */}
         <div className="flex items-center gap-2 flex-wrap">
           <span className="flex items-center gap-1 text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest shrink-0">
@@ -2462,6 +2481,8 @@ export default function AdminPilgrims() {
               { v: "confirmed", l: "Confirmed" }, { v: "pending", l: "Pending" },
               { v: "cancelled", l: "Cancelled" }, { v: "completed", l: "Completed" },
             ]},
+            { value:filterPackage,onChange:setFilterPackage,placeholder:"All Packages",options:(choices?.packages??[]).map(x=>({v:x.id,l:x.name})) },
+            { value:filterAirline,onChange:setFilterAirline,placeholder:"All Airlines",options:(choices?.airlines??[]).map(x=>({v:x.id,l:x.name})) },
             { value: filterType, onChange: setFilterType, placeholder: "All Types", options: [
               { v: "hajj", l: "Hajj" }, { v: "umrah", l: "Umrah" },
             ]},
@@ -2482,7 +2503,7 @@ export default function AdminPilgrims() {
             },
           ].map(f => (
             <div key={f.placeholder} className="w-[130px]">
-              {f.placeholder === "All Agents" || f.placeholder === "All Staff" ? (
+              {["All Agents", "All Staff", "All Packages", "All Airlines"].includes(f.placeholder) ? (
                 <FilterCombobox value={f.value} onChange={f.onChange} placeholder={f.placeholder} options={f.options} />
               ) : (
                 <Select value={f.value} onValueChange={f.onChange}>

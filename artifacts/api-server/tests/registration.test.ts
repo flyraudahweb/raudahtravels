@@ -646,3 +646,121 @@ it("serializes competing group reservations on a shared departure and reports ac
   await dbModule.pool.query("UPDATE package_dates SET capacity=0 WHERE id=$1",[id]);
   expect(await dbModule.db.transaction(tx=>departureAvailable(tx,packageId,"umrah",id))).toBe(false);
 });
+
+it("queues current package updates only, deduplicates workers and retries failed wallet receipts",async()=>{
+  const pool=dbModule.pool;
+  const migration=await readFile(path.resolve("../../lib/db/drizzle/0035_package_notices.sql"),"utf8");
+  await pool.query(migration);
+  await pool.query(migration);
+  const {maintainNotices,sendBookingReceipt}=await import("../src/services/payments/packageNotices");
+  const email=await import("../src/utils/email");
+  const sent=vi.spyOn(email,"sendEmail").mockResolvedValue(true);
+  const receipt=vi.spyOn(email,"sendPaymentReceipt").mockResolvedValueOnce(false).mockResolvedValue(true);
+  try {
+    await pool.query("UPDATE packages SET departure_date='2020-01-01',return_date='2020-01-08'");
+    await pool.query("INSERT INTO bookings(id,package_id,reference,email,total_price,capacity_hold_expires_at) VALUES('b',$1,'RDH-test','user@example.org',100000,now()+interval '1 day')",[packageId]);
+    await Promise.all([maintainNotices(),maintainNotices()]);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].subject).toContain("awaiting payment");
+    await pool.query(`UPDATE bookings SET status='confirmed',amount_paid=100000 WHERE id='b';
+      INSERT INTO payments(id,booking_id,method,amount,status,verified_at) VALUES('p','b','wallet',100000,'verified',now());
+      UPDATE payments SET status='verified' WHERE id='p';
+      INSERT INTO visa_applications(id,booking_id,status) VALUES('v','b','processing');
+      UPDATE visa_applications SET status='approved',ticket_document_url='private' WHERE id='v';
+      UPDATE bookings SET ticket_document_url='private' WHERE id='b';`);
+    await Promise.all([maintainNotices(),sendBookingReceipt("p","b",100000)]);
+    expect(receipt).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledTimes(4);
+    expect(sent.mock.calls.map(([m])=>m.html).join(" ")).not.toContain("processing");
+    await pool.query("UPDATE package_notices SET available_at=now() WHERE kind='receipt'");
+    await Promise.all([maintainNotices(),maintainNotices()]);
+    expect(receipt).toHaveBeenCalledTimes(2);
+    expect(receipt.mock.calls[1][0]).toMatchObject({email:"user@example.org",paymentId:"p",method:"wallet"});
+    await pool.query("UPDATE bookings SET status='cancelled',custom_data=json_build_object('cancelReason','unpaid_24h_expired') WHERE id='b'; UPDATE visa_applications SET status='rejected' WHERE id='v'");
+    await maintainNotices();
+    expect(sent).toHaveBeenCalledTimes(4);
+  } finally {
+    sent.mockRestore();
+    receipt.mockRestore();
+  }
+});
+
+it("applies shared departures consistently and keeps package-only exports restricted",async()=>{
+ const {pool,db}=dbModule;
+ const {stillDeparting}=await import("../src/services/payments/packageNotices");
+ await pool.query("INSERT INTO package_dates(id,outbound,return_date,airline,status) VALUES ('shared','2099-03-12','2099-03-19','Egypt Air','open')");
+ await pool.query("INSERT INTO bookings(id,package_id,package_date_id,status,reference,total_price,amount_paid,full_name,passport_number,phone,special_requests) VALUES ('b',$1,'shared','confirmed','RDH-test',100,100,'Private Name','Private Passport','Private Phone','Private Notes')",[packageId]);
+ expect(await stillDeparting(db,"b","2099-03-12")).toBe(true);
+ const slipRenderer=await import("../src/services/payments/bookingSlip");
+ const {bookingSlipPdf}=await import("../src/services/payments/bookingSlipData");
+ const render=vi.spyOn(slipRenderer,"renderReceipt").mockResolvedValue(Buffer.from("sample"));
+ try {
+   await pool.query("INSERT INTO payments(id,booking_id,amount,status,method) VALUES ('sample','b',100,'verified','paystack')");
+   await bookingSlipPdf("sample",{channel:"whatsapp"});
+   await bookingSlipPdf("sample",{channel:"email",bookingId:"b"});
+   expect(render).toHaveBeenCalledTimes(2);
+   for(const [data] of render.mock.calls) expect(data).toMatchObject({airline:"Egypt Air",departure:"12 Mar 2099",returnDate:"19 Mar 2099"});
+ } finally {render.mockRestore()}
+
+ await pool.query("UPDATE package_dates SET status='cancelled' WHERE id='shared'");
+ expect(await stillDeparting(db,"b","2099-03-12")).toBe(false);
+ await pool.query("UPDATE package_dates SET status='open' WHERE id='shared'");
+ const result=await api("/admin/pilgrims?airline=egyptair&departureDateFrom=2099-03-12&departureDateTo=2099-03-12");
+ expect(result.status).toBe(200);
+ expect((await result.json()).total).toBe(1);
+ const url="/admin/packages/"+packageId+"/pilgrims?exportAll=true&filter=passport";
+ const full=await api(url);
+ expect((await full.json()).pilgrims[0].passportNumber).toBe("Private Passport");
+ await pool.query("UPDATE profiles SET role='staff' WHERE id=$1",[staffId]);
+ await pool.query("INSERT INTO staff_permissions(id,user_id,permission) VALUES ($1,$2,'packages')",[randomUUID(),staffId]);
+ const restricted=await api(url);
+ expect(restricted.status).toBe(200);
+ const data=await restricted.json();
+ expect(data.pilgrims[0]).toMatchObject({hasPassport:true,reference:"RDH-test"});
+ expect(JSON.stringify(data)).not.toContain("Private");
+ expect(data.pilgrims[0]).not.toHaveProperty("customData");
+});
+
+it("validates fallback receipts and escapes email text",async()=>{
+ const {pool}=dbModule;
+ const {deliverBookingReceipt}=await import("../src/services/payments/bookingReceiptEmail");
+ const email=await import("../src/utils/email");
+ const {resolveNotificationEmail}=await import("../src/services/payments/packageHolds");
+ expect(email.escapeEmailText("<b>A & B</b>")).toBe("&lt;b&gt;A &amp; B&lt;/b&gt;");
+ expect(resolveNotificationEmail({email:"first@example.org,second@example.org"} as any,null)).toBeNull();
+ const spy=vi.spyOn(email,"sendPaymentReceipt").mockResolvedValue(true);
+ try {
+  await pool.query("INSERT INTO bookings(id,package_id,status,email,total_price,amount_paid) VALUES ('b',$1,'confirmed','user@example.org',100,100)",[packageId]);
+  await pool.query("INSERT INTO payments(id,booking_id,amount,status,method) VALUES ('p','b',100,'pending','wallet')");
+  const deliver=()=>deliverBookingReceipt("p","b",999,"wrong");
+  await deliver();
+  await pool.query("UPDATE payments SET status='verified',checkout_mode='test'");
+  await deliver();
+  await pool.query("UPDATE payments SET checkout_mode=NULL,is_archived=true");
+  await deliver();
+  expect(spy).not.toHaveBeenCalled();
+  await pool.query("UPDATE payments SET is_archived=false");
+  await deliver();
+  expect(spy.mock.calls[0][0]).toMatchObject({amount:100,method:"wallet"});
+ } finally {spy.mockRestore()}
+});
+
+it("rejects revoked or settled delivery and reports duplicate attachment requests",async()=>{
+ const {db,pool}=dbModule;
+ const {authorizedDelivery}=await import("../src/services/channels/bookingDelivery");
+ const {enqueueOutboundJob}=await import("../src/services/payments/channelNotifications");
+ await pool.query("INSERT INTO ai_registration_sessions(id,channel,channel_user_id,status,expires_at,collected_data) VALUES ('s','telegram','123','approved',now()+interval '1 day',jsonb_build_object('actorRole','staff','actorProfileId',$1::text))",[staffId]);
+ await pool.query("INSERT INTO bookings(id,package_id,status,total_price,registered_by_staff_id,ai_session_id) VALUES ('b',$1,'pending',100,$2,'s')",[packageId,staffId]);
+ await pool.query("INSERT INTO payments(id,booking_id,amount,status,method,reference,checkout_url) VALUES ('p','b',100,'pending','paystack','ref','https://example.test/pay')");
+ await pool.query("INSERT INTO ai_channel_links(id,channel,channel_user_id,role,profile_id) VALUES ('l','telegram','123','staff',$1)",[staffId]);
+ const enqueue=()=>enqueueOutboundJob("telegram","123",{text:"test",delivery:{kind:"checkout",bookingId:"b",amount:100,reference:"ref",url:"https://example.test/pay"}},"paystack_link:b","s",db);
+ expect(await enqueue()).toBe(true);
+ expect(await enqueue()).toBe(false);
+ const message=(await pool.query("select payload from ai_registration_jobs where dedupe_key='paystack_link:b'")).rows[0].payload;
+ const valid=()=>authorizedDelivery(db,"telegram","123","s",message);
+ expect(await valid()).toBe(true);
+ await pool.query("UPDATE payments SET status='verified'");
+ expect(await valid()).toBe(false);
+ await pool.query("UPDATE payments SET status='pending';DELETE FROM ai_channel_links");
+ expect(await valid()).toBe(false);
+});

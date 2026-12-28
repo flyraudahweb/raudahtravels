@@ -1,10 +1,11 @@
+import {DocumentDelivery} from "./DocumentDelivery";
 import { RecordPanel } from "@/components/admin/RecordPanel";
 import { Dialog, DialogTitle } from "@/components/ui/dialog";
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, FileText, Plane, Upload, ExternalLink, Loader2, CheckCircle } from "lucide-react";
 
-interface VisaApp {
+export interface VisaApp {
   id: string;
   bookingId: string;
   status: string;
@@ -461,6 +462,7 @@ export default function AdminVisaManagement() {
                               <Plane className="w-4 h-4" />
                             </a>
                           )}
+                          <DocumentDelivery key={visa.id+visa.updatedAt} visa={visa}/>
                           {!visa.visaDocumentUrl && !visa.ticketDocumentUrl && (
                             <span className="text-gray-300 text-xs">—</span>
                           )}

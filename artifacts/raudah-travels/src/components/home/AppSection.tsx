@@ -16,7 +16,7 @@ export default function AppSection() {
       aria-labelledby="raudah-app-heading"
       className="bg-white py-10 md:py-12"
     >
-      <div className="mx-auto grid max-w-7xl gap-4 px-4 md:px-8 lg:grid-cols-2 raudah-page-width">
+      <div className="mx-auto grid max-w-7xl gap-4 px-4 md:px-8 lg:grid-cols-2">
         <div className="relative isolate overflow-hidden rounded-3xl raudah-gradient p-6 pb-56 text-white sm:p-7 sm:pb-7">
           <div className="relative z-10 sm:max-w-[54%]">
             <span className="mb-3 inline-flex items-center gap-2 text-xs font-medium text-white/80">

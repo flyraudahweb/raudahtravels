@@ -634,7 +634,7 @@ router.put("/bookings/:id", async (req, res) => {
       }
     }
     if (saved.aiSessionId && (saved.status !== current.status || ticketChanged)) {
-      await notifyJourney(tx, saved.id);
+      await notifyJourney(tx, saved.id, ticketChanged ? "ticket" : "status");
     }
     return saved;
   }).catch((error: unknown) => {

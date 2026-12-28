@@ -78,7 +78,7 @@ export default function WhatsAppLaunchSection() {
       aria-labelledby="whatsapp-launch-heading"
       className="bg-gradient-to-b from-[#F6F8FE] to-white py-12 md:py-16 border-t border-slate-200/70"
     >
-      <div className="mx-auto max-w-7xl px-4 md:px-8 raudah-page-width">
+      <div className="mx-auto max-w-7xl px-4 md:px-8">
         <div className="mx-auto max-w-2xl text-center">
           <span className="inline-flex items-center gap-2 rounded-full border border-[#DCE3F0] bg-[#EEF0FF] px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-[#2D3199]">
             <span className="h-2 w-2 rounded-full bg-[#F46421]" />

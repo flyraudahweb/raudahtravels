@@ -1,3 +1,4 @@
+import { packageSid } from "../channels/packageTemplates";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import {
@@ -90,7 +91,7 @@ function escapeHtml(value: string): string {
 function isRealEmail(value: string | null | undefined): value is string {
   if (!value) return false;
   const trimmed = value.trim();
-  if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return false;
+  if (!trimmed || /[<>,;:\x00-\x1f\x7f]|\.internal$/i.test(trimmed) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return false;
   return !/^walkin-.*@raudah\.internal$/i.test(trimmed);
 }
 
@@ -133,7 +134,7 @@ async function hasActiveWalletApproval(tx: Transaction, bookingIds: string[]): P
   return Boolean(open);
 }
 
-async function resolveHoldRecipients(
+export async function resolveHoldRecipients(
   tx: DbExecutor,
   booking: BookingRow,
   profile: { email: string | null; phone: string | null; clerkUserId: string | null; role?: string | null } | null | undefined,
@@ -295,7 +296,7 @@ async function resolveActivePaystackUrl(
   return activeAttempt.checkoutUrl;
 }
 
-function resolveNotificationEmail(
+export function resolveNotificationEmail(
   booking: BookingRow,
   profile: { email: string | null } | null | undefined,
 ): string | null {
@@ -388,9 +389,11 @@ export async function prepareReminder(executor: DbExecutor, channel: AiChannel, 
   reply.text = [reply.text, `⏳ ${left} left`, places, "Pause reminders in this chat with /stop_reminders."].filter(Boolean).join("\n");
   if (channel === "whatsapp" && !policy?.recent) {
     const parameters = [booking.reference || booking.id, formatDeadlineWat(expiry)];
-    const sid = process.env.TWILIO_HOLD_REMINDER_SID;
+    const config = await getRegistrationConfig();
+    const provider = resolveWhatsAppProvider(config);
+    const sid = process.env.TWILIO_HOLD_REMINDER_SID ||
+      (provider === "twilio" ? await packageSid(config, "reminder") : undefined);
     const name = process.env.META_HOLD_REMINDER_TEMPLATE;
-    const provider = resolveWhatsAppProvider(await getRegistrationConfig());
     if (provider === "twilio" && sid) {
       reply.twilioContent = { contentSid: sid, variables: { "1": parameters[0], "2": parameters[1] } };
     } else if (provider === "meta" && name) {
@@ -619,7 +622,7 @@ export async function sendUnpaidBookingReminders(): Promise<{ reminded: number }
         customData: sql`(${bookings.customData}::jsonb - 'holdEmailAfter')::json`,
       }).where(and(eq(bookings.id, job.bookingId), sql`${previousKey} = ${job.key}`));
     } catch (err) {
-      logger.warn({ err, bookingId: job.bookingId }, "Unpaid booking reminder email failed (non-blocking)");
+      logger.warn({ bookingId: job.bookingId }, "Unpaid booking reminder email failed (non-blocking)");
     }
   }
 
@@ -836,7 +839,7 @@ export async function expirePackageHolds() {
         await enqueueOutboundJob(
           recipient.channel,
           recipient.channelUserId,
-          { text: lines.join("\n"), suppressButtonMenu: true },
+          { text: lines.join("\n"), suppressButtonMenu: true, delivery:{kind:"expired",bookingId:booking.id}, packageNotice: { kind: "expired", reference: bookingRef } },
           `booking_expired:${booking.id}:${booking.capacityHoldExpiresAt?.getTime() ?? 0}:${recipient.channel}:${recipient.channelUserId}`,
           recipient.sessionId,
           tx,
@@ -905,7 +908,7 @@ export async function expirePackageHolds() {
         html: job.html,
       });
     } catch (err) {
-      logger.warn({ err, bookingId: job.bookingId }, "Auto-cancel notification email failed (non-blocking)");
+      logger.warn({ bookingId: job.bookingId }, "Auto-cancel notification email failed (non-blocking)");
     }
   }
 }

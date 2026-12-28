@@ -39,16 +39,21 @@ export async function journeyProgress(db: DbExecutor, bookingId: string, chat?: 
       ticket ? "✓ Ticket · file ready" : "○ Ticket · awaiting file",
       "", next,
     ].join("\n");
-  return { text, ref: row.ref, chat: row.chat, sessionId: row.sessionId };
+  return { text, visa, ticket, status: row.status, ref: row.ref, chat: row.chat, sessionId: row.sessionId };
 }
 
-export async function notifyJourney(db: DbExecutor, bookingId: string) {
+export async function notifyJourney(db: DbExecutor, bookingId: string, change: "visa" | "ticket" | "status" = "visa") {
   const progress = await journeyProgress(db, bookingId);
   if (!progress) return false;
   const text = [`*Raudah · Travel update*  ${progress.ref || ""}`, "", progress.text,
     "", "Send /track for your latest progress."].join("\n");
   const summary = progress.text.split("\n\n")[0].replace(/\n/g, " | ");
   return enqueueOutboundJob("whatsapp", progress.chat, {
+    delivery:{kind:"journey",bookingId},
+    packageNotice: {reference: progress.ref || "Your booking",
+      ...(change === "ticket" && progress.ticket ? {kind: "ticket" as const}
+        : change === "visa" ? {kind: "visa" as const, value: progress.visa}
+        : {kind: "status" as const, value: progress.status})},
     text, suppressButtonMenu: true, journeyUpdate: { reference: progress.ref || "Your booking", summary },
   },
     `journey:${bookingId}:${crypto.randomUUID()}`, progress.sessionId, db);

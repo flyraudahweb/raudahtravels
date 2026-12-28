@@ -232,7 +232,7 @@ export default function Packages() {
         <Navbar />
 
         <div className="border-b border-[#DCE3F0] bg-[#F8F9FF] pt-24 md:pt-28">
-          <div className="mx-auto max-w-7xl px-4 pb-5 md:px-8 md:pb-7 raudah-page-width">
+          <div className="mx-auto max-w-7xl px-4 pb-5 md:px-8 md:pb-7">
             <h1 className="text-3xl font-bold tracking-tight text-[#1C1F66] md:text-4xl">
               Hajj &amp; Umrah Packages
             </h1>
@@ -295,7 +295,7 @@ export default function Packages() {
         </SheetContent>
 
         <main className="flex-1">
-          <div className="mx-auto max-w-7xl px-4 md:px-8 py-7 md:py-9 raudah-page-width">
+          <div className="mx-auto max-w-7xl px-4 md:px-8 py-7 md:py-9">
             <div className="flex gap-6">
               {/* Sidebar filters (desktop) */}
               <aside className="hidden lg:block lg:w-72 shrink-0">

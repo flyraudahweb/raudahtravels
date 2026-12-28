@@ -596,7 +596,7 @@ export default function TravelApp() {
         id="app-main"
         className="px-4 pb-[calc(6rem+var(--raudah-safe-bottom))] sm:px-7 md:ml-[224px] md:px-8 md:pb-10 lg:px-12"
       >
-        <div className="mx-auto max-w-[1100px] raudah-page-width">
+        <div className="mx-auto max-w-[1100px]">
           <AppHome />
         </div>
       </main>

@@ -169,6 +169,14 @@ export async function processNextJob(): Promise<boolean> {
             }
           }
         } else {
+          // Older queued messages lack an original binding. Never infer one at dispatch.
+          if (job.payload.delivery || /^(payment_receipt|paystack_link|journey|booking_expired):/.test(job.dedupe_key)) {
+            const {authorizedDelivery}=await import("./bookingDelivery");
+            if(!await authorizedDelivery(db,job.channel,job.channel_user_id,job.session_id,job.payload)){
+              await db.execute(sql`UPDATE ai_registration_jobs SET status='completed',payload='{}'::jsonb,completed_at=now(),last_error='Outdated booking or recipient' WHERE id=${job.id}`);
+              return true;
+            }
+          }
           if (job.dedupe_key.startsWith("unpaid_reminder:")) {
             const { prepareReminder } = await import("../payments/packageHolds");
             if (!await prepareReminder(db, job.channel, job.channel_user_id, job.payload)) {
@@ -176,14 +184,41 @@ export async function processNextJob(): Promise<boolean> {
               return true;
             }
           }
-          await adapter.sendReply(job.channel_user_id, job.payload);
+          if (job.dedupe_key.startsWith("package_notice:")) {
+            const { currentPackageRecipient } = await import("../payments/packageNotices");
+            if (!await currentPackageRecipient(db, job.channel, job.channel_user_id, job.payload)) {
+              await db.execute(sql`UPDATE ai_registration_jobs SET status='completed', payload='{}'::jsonb, completed_at=now(), last_error=NULL WHERE id=${job.id}`);
+              return true;
+            }
+          }
+          if (job.channel === "whatsapp" && job.payload.packageNotice && !job.payload.twilioContent) {
+            const [window] = rowsOf<{ recent: boolean }>(await db.execute(sql`
+                SELECT EXISTS(SELECT 1 FROM ai_registration_sessions s JOIN ai_registration_messages m ON m.session_id=s.id
+                  WHERE s.channel='whatsapp' AND s.channel_user_id=${job.channel_user_id}
+                    AND m.direction='inbound' AND m.created_at::timestamptz > now()-interval '23 hours 55 minutes') AS recent`));
+            job.payload.requiresPackageTemplate = !window?.recent;
+          }
+          if (job.payload.travelDocument) {
+            const {resolveTravelFile,travelJobKey}=await import("./travelDocuments");
+            const file=await resolveTravelFile(db,job.channel,job.payload.travelDocument);
+            if(!file || file.to.channelUserId!==job.channel_user_id || job.dedupe_key!==travelJobKey(job.payload.travelDocument,job.channel,job.channel_user_id)){
+              await db.execute(sql`UPDATE ai_registration_jobs SET status='completed', payload='{}'::jsonb, completed_at=now(), last_error='Document or recipient changed' WHERE id=${job.id}`);
+              return true;
+            }
+            const {signTravelFile}=await import("../../lib/r2");
+            try {
+              const link=await signTravelFile(file.key);
+              const filename="FlyRaudah-"+job.payload.travelDocument.kind+"."+file.key.split(".").pop();
+              await adapter.sendReply(job.channel_user_id,{text:job.payload.text,travelMedia:{link,filename}});
+            } catch { throw new Error("Travel attachment delivery failed"); }
+          } else await adapter.sendReply(job.channel_user_id, job.payload);
           if (job.session_id) {
             await recordMessage({
               sessionId: job.session_id,
               direction: "outbound",
               channelMessageId: `out:${job.id}`,
               body: job.payload.text,
-              metadata: { sender: "bot" },
+              metadata: { sender: "bot", ...(job.payload.travelDocument ? {travelDocument:job.payload.travelDocument} : {}) },
             });
           }
         }
@@ -220,13 +255,13 @@ async function recordFailure(job: Job, err: unknown) {
     // or Meta 131047), record a terminal skip immediately on attempt 1 without retrying 6 times
     // or escalating the session to needs_assistance / delivery_failed.
     const isHoldWindowSkip =
-      isHoldNotice &&
+      (isHoldNotice || !!job.payload.packageNotice) &&
       job.channel === "whatsapp" &&
-      /\b(?:63016|131047)\b|outside the allowed window|re-engagement message/i.test(safeError);
+      /\b(?:63016|131047)\b|outside the allowed window|re-engagement message|Approved WhatsApp utility template unavailable/i.test(safeError);
     if (isHoldWindowSkip) {
       await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = 'completed',
         payload = '{}'::jsonb, completed_at = now(), last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
-      logger.warn({ jobId: job.id, skipped: true, error: safeError }, "Hold notice skipped (WhatsApp 24h window closed)");
+      logger.warn({ jobId: job.id, skipped: true, error: safeError }, "Booking notice skipped outside WhatsApp window");
       return true;
     }
     const failed = isPermanentBroadcastFailure || job.attempts + 1 >= 6;

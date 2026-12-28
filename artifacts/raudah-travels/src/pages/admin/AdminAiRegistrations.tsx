@@ -629,7 +629,8 @@ function buildManualWhatsAppShareUrl(
 
 /* ── Component ─────────────────────────────────────────────────────────── */
 
-export default function AdminAiRegistrations() {
+import {BookingAttachments} from "./DocumentDelivery";
+export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSendTravelFiles?:boolean}={}) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const routeSearch = useSearch();
@@ -2409,6 +2410,8 @@ export default function AdminAiRegistrations() {
                 );
               })()}
 
+              {canSendTravelFiles && detail.booking?.status==="confirmed" && !detail.booking.isArchived && detail.booking.balanceNgn<=0 &&
+                <BookingAttachments key={detail.booking.id} bookingId={detail.booking.id} channel={detail.session?.channel ?? detail.submission.channel ?? "whatsapp"}/>}
               {showInteractiveWalletApprovals && detail.booking && (
                 <div className="space-y-2">
                   {detailWalletApproval?.status === "expired" && detail.canCurrentStaffRequestWallet && (

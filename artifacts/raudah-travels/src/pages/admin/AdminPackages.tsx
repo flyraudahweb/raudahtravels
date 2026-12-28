@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { CountdownBanner, RegistrationClosedBanner } from "@/components/CountdownBanner";
 import type { TravelPackage } from "@workspace/api-client-react";
-import * as XLSX from "xlsx";
+
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { GlobalPackageDatesDialog } from "./GlobalPackageDatesDialog";
@@ -36,6 +36,44 @@ const emptyForm: PackageForm = {
   durationDays: "", departureDate: "", returnDate: "", maxCapacity: "", starRating: "4", inclusions: "",
   countdownEnabled: false, countdownExpiry: "", countdownAction: "disable" as const,
 };
+
+function PackageWriter({form,id,apply}:{form:PackageForm;id?:string;apply:(value:string)=>void}){
+  const {data}=useListPackages({}, {query:{queryKey:getListPackagesQueryKey()}});
+  const [compareId,compare]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [draft,setDraft]=useState<{input:string;description:string;ai:boolean}>();
+  const [error,setError]=useState("");
+  const input=JSON.stringify({name:form.name,notes:form.description,inclusions:form.inclusions,durationDays:form.durationDays,compareId});
+  async function generate(){
+    setBusy(true);setError("");setDraft(undefined);
+    try {
+      const response=await fetch("/api/admin/packages/description",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:input});
+      const result=await response.json();
+      if(!response.ok){setError(result.error||"Please try again.");return}
+      setDraft({...result,input});
+    }catch{setError("Could not reach the writing assistant. Your text is unchanged.")}
+    finally{setBusy(false)}
+  }
+  return <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-sm">
+    <p className="font-semibold text-primary">Package writing assistant</p>
+    <p className="my-1 text-xs text-slate-600">Enter public details above or list inclusions below. Choose a package to explain the difference.</p>
+    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+      <select aria-label="Compare with" className="min-w-0 w-full sm:flex-1 rounded-lg border bg-white p-2" value={compareId} onChange={e=>compare(e.target.value)}>
+        <option value="">No comparison</option>
+        {data?.packages.filter(p=>p.id!==id).map(p=><option key={p.id} value={p.id}>Compare with {p.name}</option>)}
+      </select>
+      <Button type="button" disabled={busy||!form.name.trim()||!(form.description.trim()||form.inclusions.trim())} onClick={generate}>{busy?"Writing…":"Generate AI draft"}</Button>
+    </div>
+    {error&&<p role="alert" className="mt-2 text-red-700">{error}</p>}
+    {draft?.input===input&&<div className="mt-3 rounded-lg bg-white p-3">
+      <strong>{draft.ai?"AI preview":"Template preview · AI unavailable"}</strong>
+      <p className="my-3 whitespace-pre-wrap break-words">{draft.description}</p>
+      <p className="mb-2 text-xs">Check every detail before replacing your description.</p>
+      <Button type="button" onClick={()=>{apply(draft.description);setDraft(undefined)}}>Use draft</Button>
+      <Button type="button" variant="ghost" onClick={()=>setDraft(undefined)}>Discard</Button>
+    </div>}
+  </div>
+}
 
 function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose: () => void; initial?: TravelPackage }) {
   const { toast } = useToast();
@@ -171,6 +209,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
             <div className="sm:col-span-2">
               <Label className="text-sm font-bold text-[#334155]">Description</Label>
               <Textarea value={form.description} onChange={set("description")} rows={3} required className="mt-1.5 rounded-xl" />
+              <PackageWriter form={form} id={initial?.id} apply={description=>setForm(prev=>({...prev,description}))}/>
             </div>
             <div className="sm:col-span-2">
               <Label className="text-sm font-bold text-[#334155]">Inclusions <span className="text-[#94A3B8] font-normal">(one per line)</span></Label>
@@ -296,6 +335,9 @@ type PackageStats = { total: number; male: number; female: number; hasPassport: 
 type FilterKey = "total" | "male" | "female" | "passport" | "nopassport" | "paid" | "partial" | "unpaid";
 
 type PilgrimRow = {
+  hasPassport:boolean;
+  flight?:{airline?:string|null;route?:string|null;outbound?:string|null}|null;
+  passportExpiry?:string|null; email?:string|null; roomPreference?:string|null; specialRequests?:string|null;
   id: string; fullName?: string | null; reference?: string | null; gender?: string | null;
   passportNumber?: string | null; totalPrice: number; amountPaid: number; status: string;
   departureCity?: string | null; nationality?: string | null; phone?: string | null;
@@ -308,7 +350,8 @@ async function fetchAllPilgrims(packageId: string, filterKey: FilterKey): Promis
   const r = await fetch(`/api/admin/packages/${packageId}/pilgrims?${params}`, { credentials: "include" });
   if (!r.ok) throw new Error("Failed to fetch pilgrims");
   const data = await r.json();
-  return data.pilgrims ?? [];
+  if(!Array.isArray(data.pilgrims)||data.total>data.pilgrims.length)throw new Error("Incomplete export");
+  return data.pilgrims;
 }
 
 function getPayLabel(p: PilgrimRow) {
@@ -330,6 +373,7 @@ function slugify(s: string) {
 async function loadLogoDataUrl(): Promise<string | null> {
   try {
     const r = await fetch("/logo.png");
+    if(!r.ok)return null;
     const blob = await r.blob();
     return new Promise((resolve) => {
       const reader = new FileReader();
@@ -340,168 +384,92 @@ async function loadLogoDataUrl(): Promise<string | null> {
   } catch { return null; }
 }
 
-function exportToExcel(pilgrims: PilgrimRow[], label: string, pkgName: string) {
-  const data = pilgrims.map((p, i) => ({
-    "#": i + 1,
-    "Full Name": p.fullName || p.user?.fullName || "",
-    "Email": p.user?.email || "",
-    "Reference": p.reference || "",
-    "Gender": p.gender || "",
-    "Nationality": p.nationality || "",
-    "Phone": p.phone || p.user?.phone || "",
-    "Passport No.": p.passportNumber || "",
-    "Total Price (₦)": p.totalPrice,
-    "Amount Paid (₦)": p.amountPaid,
-    "Payment Status": getPayLabel(p),
-    "Booking Status": p.status,
-    "Departure City": p.departureCity || "",
-  }));
-
-  const ws = XLSX.utils.json_to_sheet(data);
-  const keys = Object.keys(data[0] ?? {});
-  ws["!cols"] = keys.map(k => ({
-    wch: Math.max(k.length, ...data.map(r => String(r[k as keyof typeof r]).length)) + 2,
-  }));
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, label.slice(0, 31));
-  XLSX.writeFile(wb, `${slugify(pkgName)}-${slugify(label)}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+function packageReport(rows:PilgrimRow[],label:string,name:string){
+  const date=new Date().toLocaleDateString("en-CA",{timeZone:"Africa/Lagos"});
+  const totals={paid:0,due:0};
+  const data=rows.map((p,i)=>{
+    const due=p.status==="cancelled"?0:Math.max(0,Math.round((p.totalPrice-p.amountPaid)*100)/100);
+    totals.paid+=p.amountPaid;
+    totals.due+=due;
+    return [i+1,p.reference,p.fullName||p.user?.fullName,p.phone||p.user?.phone,p.passportNumber,p.passportExpiry,
+      p.flight?.airline,p.flight?.outbound,p.departureCity,p.status,p.totalPrice,p.amountPaid,due,getPayLabel(p),
+      p.gender,p.nationality,p.flight?.route,p.roomPreference,p.email||p.user?.email,p.specialRequests].map(x=>x??"");
+  });
+  const number=(amount:number)=>amount.toLocaleString("en-NG",{maximumFractionDigits:2});
+  return {data,number,file:[name,label,date].map(slugify).join("-"),
+    summary:[label,date,rows.length+" records","Paid NGN "+number(totals.paid),"Due NGN "+number(totals.due)].join("   |   "),
+    headers:["#","Reference","Pilgrim","Phone","Passport","Expiry","Airline","Departure","From","Booking","Price","Paid","Due","Payment","Gender","Nationality","Route","Room","Email","Requests"]};
 }
 
-async function exportToPDF(pilgrims: PilgrimRow[], label: string, pkgName: string, isHajj: boolean) {
-  const logoDataUrl = await loadLogoDataUrl();
-
-  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-  const W = doc.internal.pageSize.getWidth();
-  const H = doc.internal.pageSize.getHeight();
-  const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-
-  const primary: [number, number, number] = isHajj ? [45, 49, 153] : [200, 48, 0];
-  const dark: [number, number, number]    = isHajj ? [18, 20, 92]  : [100, 20, 0];
-  const light: [number, number, number]   = [248, 249, 255];
-
-  const drawHeader = () => {
-    doc.setFillColor(...primary);
-    doc.rect(0, 0, W, 36, "F");
-
-    doc.setFillColor(...dark);
-    doc.rect(0, 0, W, 1, "F");
-
-    if (logoDataUrl) {
-      try { doc.addImage(logoDataUrl, "PNG", 8, 5, 24, 24); } catch { /* skip */ }
-    }
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFontSize(17);
-    doc.setFont("helvetica", "bold");
-    doc.text("RAUDAH TRAVELS & TOURS", 38, 16);
-
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(220, 220, 255);
-    doc.text("Pilgrim Export Report  ·  Confidential", 38, 23);
-
-    doc.setFontSize(8);
-    doc.setTextColor(200, 200, 255);
-    doc.text(`Generated: ${today}`, W - 10, 23, { align: "right" });
-
-    doc.setFillColor(...light);
-    doc.roundedRect(0, 38, W, 18, 0, 0, "F");
-
-    doc.setTextColor(...dark);
-    doc.setFontSize(11);
-    doc.setFont("helvetica", "bold");
-    doc.text(pkgName, 10, 48);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(80, 80, 120);
-    doc.text(`Filter: ${label}`, 10, 54);
-    doc.text(`Total: ${pilgrims.length.toLocaleString()} pilgrim${pilgrims.length !== 1 ? "s" : ""}`, W / 2, 54, { align: "center" });
-
-    const paid   = pilgrims.filter(p => getPayStatus(p) === "paid").length;
-    const unpaid = pilgrims.filter(p => getPayStatus(p) === "unpaid").length;
-    doc.text(`Paid: ${paid}  ·  Unpaid: ${unpaid}`, W - 10, 54, { align: "right" });
-  };
-
-  const drawFooter = (pageNum: number, totalPages: number) => {
-    doc.setFillColor(...primary);
-    doc.rect(0, H - 10, W, 10, "F");
-    doc.setTextColor(255, 255, 255);
-    doc.setFontSize(7.5);
-    doc.setFont("helvetica", "normal");
-    doc.text("Raudah Travels & Tours  ·  www.raudahtravels.com  ·  Confidential", W / 2, H - 4, { align: "center" });
-    doc.text(`Page ${pageNum} of ${totalPages}`, W - 8, H - 4, { align: "right" });
-  };
-
-  drawHeader();
-
-  autoTable(doc, {
-    startY: 58,
-    margin: { top: 58, left: 8, right: 8, bottom: 15 },
-    head: [["#", "Full Name", "Email / Phone", "Reference", "Gender", "Nationality", "Passport No.", "Paid (₦)", "Total (₦)", "Payment", "City"]],
-    body: pilgrims.map((p, i) => [
-      i + 1,
-      p.fullName || p.user?.fullName || "—",
-      p.user?.email || p.phone || "—",
-      p.reference || "—",
-      p.gender ? (p.gender.charAt(0).toUpperCase() + p.gender.slice(1)) : "—",
-      p.nationality || "—",
-      p.passportNumber || "—",
-      Number(p.amountPaid).toLocaleString(),
-      Number(p.totalPrice).toLocaleString(),
-      getPayLabel(p),
-      p.departureCity || "—",
-    ]),
-    headStyles: {
-      fillColor: dark,
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 8,
-      cellPadding: { top: 3, bottom: 3, left: 3, right: 3 },
-    },
-    bodyStyles: { fontSize: 7.5, cellPadding: { top: 2.5, bottom: 2.5, left: 3, right: 3 } },
-    alternateRowStyles: { fillColor: light },
-    columnStyles: {
-      0:  { cellWidth: 8, halign: "center", fontStyle: "bold" },
-      1:  { cellWidth: 38 },
-      2:  { cellWidth: 45 },
-      3:  { cellWidth: 24 },
-      4:  { cellWidth: 16, halign: "center" },
-      5:  { cellWidth: 22 },
-      6:  { cellWidth: 28 },
-      7:  { cellWidth: 20, halign: "right" },
-      8:  { cellWidth: 20, halign: "right" },
-      9:  { cellWidth: 22, halign: "center" },
-      10: { cellWidth: "auto" },
-    },
-    didParseCell: (data) => {
-      if (data.section === "body" && data.column.index === 9) {
-        const val = String(data.cell.raw ?? "");
-        const color: [number, number, number] =
-          val === "Fully Paid" ? [5, 150, 105] :
-          val === "Partial"    ? [180, 83, 9]  :
-                                 [220, 38, 38];
-        data.cell.styles.textColor = color;
-        data.cell.styles.fontStyle = "bold";
-      }
-    },
-    didDrawPage: (hookData) => {
-      const totalPages = (doc.internal as { pages: unknown[] }).pages.length - 1;
-      drawFooter(hookData.pageNumber, totalPages);
-      if (hookData.pageNumber > 1) {
-        drawHeader();
-      }
-    },
-  });
-
-  const totalPages = (doc.internal as { pages: unknown[] }).pages.length - 1;
-  for (let i = 1; i <= totalPages; i++) {
-    doc.setPage(i);
-    drawFooter(i, totalPages);
+async function exportToExcel(rows:PilgrimRow[],label:string,name:string){
+  const report=packageReport(rows,label,name);
+  const {default:ExcelJS}=await import("exceljs");
+  const book=new ExcelJS.Workbook();
+  book.creator="Raudah Travel & Tours";
+  const sheet=book.addWorksheet("Pilgrims",{views:[{state:"frozen",xSplit:3,ySplit:3}],
+    pageSetup:{orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0,printTitlesRow:"1:3"}});
+  [5,19,28,18,15,13,18,15,14,15,16,16,16,14,11,15,24,14,28,32].forEach((width,i)=>sheet.getColumn(i+1).width=width);
+  const fill=(argb:string)=>({type:"pattern" as const,pattern:"solid" as const,fgColor:{argb}});
+  for(const [i,title] of ["RAUDAH   /   "+name,report.summary].entries()){
+    sheet.mergeCells(i+1,1,i+1,report.headers.length);
+    const cell=sheet.getCell(i+1,1);
+    cell.value=title;
+    cell.fill=fill(i?"FFFDECE4":"FF1C1F66");
+    cell.font={bold:true,size:i?10:13,color:{argb:i?"FF1C1F66":"FFFFFFFF"}};
+    cell.alignment={vertical:"middle",indent:1};
+    sheet.getRow(i+1).height=i?21:28;
   }
+  const header=sheet.addRow(report.headers);
+  header.height=20;
+  header.eachCell(cell=>{cell.fill=fill("FF2D3199");cell.font={size:10,bold:true,color:{argb:"FFFFFFFF"}}});
+  for(const line of report.data){
+    const row=sheet.addRow(line);
+    row.eachCell((cell,col)=>{
+      cell.fill=fill(row.number%2?"FFF2F4FC":"FFFFFFFF");
+      cell.font={size:10,bold:col===3||col===13,color:{argb:col===13&&Number(cell.value)>0?"FFB33800":"FF1C1F66"}};
+      cell.alignment={vertical:"middle",wrapText:[3,7,17,19,20].includes(col)};
+      if(col>=11&&col<=13)cell.numFmt="#,##0.00";
+    });
+  }
+  sheet.autoFilter={from:{row:3,column:1},to:{row:3,column:report.headers.length}};
+  const url=URL.createObjectURL(new Blob([await book.xlsx.writeBuffer() as BlobPart],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+  const a=document.createElement("a");
+  a.href=url;a.download=report.file+".xlsx";a.click();
+  window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
 
-  doc.save(`${slugify(pkgName)}-${slugify(label)}-${new Date().toISOString().slice(0, 10)}.pdf`);
+async function exportToPDF(rows:PilgrimRow[],label:string,name:string,_isHajj:boolean){
+  const report=packageReport(rows,label,name);
+  const logo=await loadLogoDataUrl();
+  const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
+  const clean=(value:string|number)=>String(value).replace(/₦/g,"NGN ").replace(/[–—]/g,"-");
+  const title=doc.setFontSize(14).splitTextToSize(clean(name),205);
+  const bar=19+5*title.length;
+  autoTable(doc,{
+    startY:bar+12,margin:{top:bar+12,left:10,right:10,bottom:17},
+    head:[report.headers.slice(0,13)],
+    body:report.data.map(row=>row.slice(0,13).map(v=>typeof v==="number"?report.number(v):clean(v))),
+    theme:"plain",rowPageBreak:"avoid",
+    styles:{fontSize:7.5,cellPadding:1.7,textColor:[28,31,76],overflow:"linebreak",valign:"middle"},
+    headStyles:{fillColor:[45,49,153],textColor:255,fontStyle:"bold"},
+    alternateRowStyles:{fillColor:[242,244,252]},
+    columnStyles:{2:{cellWidth:35,fontStyle:"bold"},10:{halign:"right"},11:{halign:"right"},12:{halign:"right",fontStyle:"bold"}},
+  });
+  const pages=doc.getNumberOfPages();
+  for(let page=1;page<=pages;page++){
+    doc.setPage(page);
+    doc.setFillColor("#F46421").rect(0,0,297,1.5,"F");
+    if(logo)doc.addImage(logo,"PNG",10,5,29,14);
+    doc.setTextColor("#2D3199").setFont("helvetica","bold").setFontSize(9).text("RAUDAH    /    PACKAGE REGISTER",45,9);
+    doc.setTextColor("#1C1F66").setFontSize(14).text(title,45,16);
+    doc.setFontSize(8).text("CONFIDENTIAL",287,10,{align:"right"});
+    doc.setFillColor("#EEF0FF").roundedRect(10,bar,277,9,2,2,"F");
+    doc.setFontSize(9).text(clean(report.summary),14,bar+6);
+    doc.setFillColor("#1C1F66").rect(0,198,297,12,"F");
+    doc.setFont("helvetica","normal").setTextColor(255).setFontSize(8).text("contact@flyraudah.com.ng    |    www.flyraudah.com.ng",10,205);
+    doc.text("Page "+page+" of "+pages,287,205,{align:"right"});
+  }
+  doc.save(report.file+".pdf");
 }
 
 const PAGE_SIZE = 50;
@@ -512,6 +480,7 @@ function PilgrimFilterView({
   packageId: string; pkgName: string; filterKey: FilterKey; filterLabel: string;
   count: number; accentColor: string; isHajj: boolean; onBack: () => void;
 }) {
+  const {toast}=useToast();
   const filterParam = filterKey === "total" ? "" : filterKey;
   const [exporting, setExporting] = useState<"excel" | "pdf" | null>(null);
   const [page, setPage] = useState(1);
@@ -540,8 +509,8 @@ function PilgrimFilterView({
     setExporting("excel");
     try {
       const all = await fetchAllPilgrims(packageId, filterKey);
-      exportToExcel(all, filterLabel, pkgName);
-    } finally { setExporting(null); }
+      await exportToExcel(all, filterLabel, pkgName);
+    } catch {toast({title:"Could not export the complete list. Please retry.",variant:"destructive"})} finally { setExporting(null); }
   };
 
   const handlePDF = async () => {
@@ -549,7 +518,7 @@ function PilgrimFilterView({
     try {
       const all = await fetchAllPilgrims(packageId, filterKey);
       await exportToPDF(all, filterLabel, pkgName, isHajj);
-    } finally { setExporting(null); }
+    } catch {toast({title:"Could not export the complete list. Please retry.",variant:"destructive"})} finally { setExporting(null); }
   };
 
   return (
@@ -590,7 +559,7 @@ function PilgrimFilterView({
         <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8F9FF] px-4 py-2 space-y-1.5">
           {pilgrims.map((p, idx) => {
             const ps      = getPayStatus(p);
-            const name    = p.fullName || p.user?.fullName || "Unknown";
+            const name    = p.fullName || p.user?.fullName || "Restricted details";
             const initials = name.split(" ").map((w: string) => w[0]).slice(0, 2).join("").toUpperCase();
             const rowNum  = rangeStart + idx;
             return (
@@ -610,8 +579,8 @@ function PilgrimFilterView({
                       {p.gender === "male" ? "M" : "F"}
                     </span>
                   )}
-                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${p.passportNumber ? "bg-slate-100 text-slate-600" : "bg-red-50 text-red-600"}`}>
-                    {p.passportNumber ? "✓ Passport" : "No Passport"}
+                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${p.hasPassport ? "bg-slate-100 text-slate-600" : "bg-red-50 text-red-600"}`}>
+                    {p.hasPassport ? "✓ Passport" : "No Passport"}
                   </span>
                   <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
                     ps === "paid" ? "bg-emerald-50 text-emerald-700" : ps === "partial" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-600"
@@ -676,6 +645,7 @@ function PackageStatsDialog({ pkg, onClose }: { pkg: TravelPackage; onClose: () 
     { key: "paid",       label: "Payment is complete.",       value: stats.paid,        badge: "bg-emerald-500" },
   ] : [];
 
+  const {toast}=useToast();
   const [exportingRowKey, setExportingRowKey] = useState<FilterKey | null>(null);
 
   const handleRowExportExcel = async (row: StatRow, e: React.MouseEvent) => {
@@ -683,8 +653,8 @@ function PackageStatsDialog({ pkg, onClose }: { pkg: TravelPackage; onClose: () 
     setExportingRowKey(row.key);
     try {
       const pilgrims = await fetchAllPilgrims(pkg.id, row.key);
-      exportToExcel(pilgrims, row.label, pkg.name);
-    } finally { setExportingRowKey(null); }
+      await exportToExcel(pilgrims, row.label, pkg.name);
+    } catch {toast({title:"Could not export the complete list. Please retry.",variant:"destructive"})} finally { setExportingRowKey(null); }
   };
 
   const activeRow = statRows.find(r => r.key === activeFilter);
