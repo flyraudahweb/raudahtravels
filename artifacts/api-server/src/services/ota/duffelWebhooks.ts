@@ -5,6 +5,7 @@ import {
   otaEventsTable,
 } from "@workspace/db";
 import { randomUUID, createHash } from "node:crypto";
+import { workers } from "../workerActivity";
 import { and, eq, isNull, lt, lte, or, asc, desc, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -124,6 +125,7 @@ export async function receiveDuffel(
         : {}),
     })
     .onConflictDoNothing();
+    workers.wakeMaintenance();
   return { received: true };
 }
 

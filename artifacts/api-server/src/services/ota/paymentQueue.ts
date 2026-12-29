@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { workers } from "../workerActivity";
 import {
   db,
   otaPaymentJobsTable as jobs,
@@ -41,6 +42,7 @@ export async function enqueuePayment(reference: string, bookingId: string) {
   });
   if (!row) return; // Unrelated provider notifications cannot create jobs.
   await db.insert(jobs).values({ reference, bookingId }).onConflictDoNothing();
+  workers.wakeMaintenance();
 }
 export async function processOtaPayments() {
   const deadline = Date.now() + 60000;

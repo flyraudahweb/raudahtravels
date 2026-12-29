@@ -8,6 +8,7 @@ import { processOtaPayments } from "./paymentQueue";
 import { processDuffelEvents } from "./duffelWebhooks";
 import { publishBookingUpdates } from "./bookingUpdates";
 import { otaAppOrigin } from "./appOrigin";
+import { workers } from "../workerActivity";
 
 function escapeEmailText(value: string) {
   return value
@@ -24,45 +25,10 @@ export async function maintainOta() {
   await Promise.all([maintainPackageHolds(), maintainReminders()]);
 }
 
-async function maintainBookings() {
-  await db.transaction(async (tx) => {
-    const expired = await tx.delete(otaPrebookClaimsTable)
-      .where(sql`${otaPrebookClaimsTable.createdAt} < now() - interval '2 minutes'`)
-      .returning({ id: otaPrebookClaimsTable.attemptId });
-    if (expired.length) await tx.update(bookings).set({ checkoutEditClaim: null })
-      .where(inArray(bookings.checkoutEditClaim, expired.map(({ id }) => id)));
-  });
-  const stale = await db
-    .update(bookings)
-    .set({
-      revision: sql`${bookings.revision}+1`,
-      status: "requires_review",
-      issue:
-        "Fulfillment was interrupted. Reconcile with the recorded supplier before any further booking attempt.",
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(bookings.status, "processing"),
-        or(
-          sql`(${bookings.supplier} <> 'bilalsadasub' AND (${bookings.supplier} <> 'nuitee' OR ${bookings.kind} <> 'flight'))`,
-          isNull(bookings.providerBookingId),
-          sql`${bookings.paidAt} < now() - interval '1 day'`,
-        ),
-        lt(bookings.updatedAt, new Date(Date.now() - 10 * 60000)),
-      ),
-    )
-    .returning();
-  for (const row of stale)
-    await audit(row.id, "system", "interrupted_fulfillment_detected");
-  const syncDeadline = Date.now() + 30000;
-  const syncCutoff = sql`now() - CASE
-    WHEN ${bookings.supplier} = 'bilalsadasub' AND ${bookings.status} <> 'confirmed' THEN interval '30 seconds'
-      WHEN ${bookings.supplier} = 'nuitee' AND ${bookings.status} IN ('processing', 'requires_review') THEN interval '2 minutes'
-    ELSE interval '15 minutes' END`;
+function recentTravel() {
   // Skip historical confirmed trips whose final arrival or hotel check-out is >48h in the past
   // so completed bookings do not starve active upcoming trips from supplier refreshes.
-  const travelStillRecent = sql`NOT COALESCE(
+  return sql`NOT COALESCE(
     CASE
       WHEN ${bookings.kind} = 'hotel' THEN (
         COALESCE(
@@ -108,6 +74,45 @@ async function maintainBookings() {
     END,
     false
   )`;
+}
+
+async function maintainBookings() {
+  await db.transaction(async (tx) => {
+    const expired = await tx.delete(otaPrebookClaimsTable)
+      .where(sql`${otaPrebookClaimsTable.createdAt} < now() - interval '2 minutes'`)
+      .returning({ id: otaPrebookClaimsTable.attemptId });
+    if (expired.length) await tx.update(bookings).set({ checkoutEditClaim: null })
+      .where(inArray(bookings.checkoutEditClaim, expired.map(({ id }) => id)));
+  });
+  const stale = await db
+    .update(bookings)
+    .set({
+      revision: sql`${bookings.revision}+1`,
+      status: "requires_review",
+      issue:
+        "Fulfillment was interrupted. Reconcile with the recorded supplier before any further booking attempt.",
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(bookings.status, "processing"),
+        or(
+          sql`(${bookings.supplier} <> 'bilalsadasub' AND (${bookings.supplier} <> 'nuitee' OR ${bookings.kind} <> 'flight'))`,
+          isNull(bookings.providerBookingId),
+          sql`${bookings.paidAt} < now() - interval '1 day'`,
+        ),
+        lt(bookings.updatedAt, new Date(Date.now() - 10 * 60000)),
+      ),
+    )
+    .returning();
+  for (const row of stale)
+    await audit(row.id, "system", "interrupted_fulfillment_detected");
+  const syncDeadline = Date.now() + 30000;
+  const syncCutoff = sql`now() - CASE
+    WHEN ${bookings.supplier} = 'bilalsadasub' AND ${bookings.status} <> 'confirmed' THEN interval '30 seconds'
+      WHEN ${bookings.supplier} = 'nuitee' AND ${bookings.status} IN ('processing', 'requires_review') THEN interval '2 minutes'
+    ELSE interval '15 minutes' END`;
+  const travelStillRecent = recentTravel();
   const sync = await db.query.otaBookingsTable.findMany({
     where: and(
       or(
@@ -281,6 +286,30 @@ async function maintainBookings() {
     }
   }
 }
+// Check persistent work even after a restart. A false positive costs some
+// polling, so err towards keeping the normal cadence for unresolved records.
+export async function pendingWorkerActivity(executor: Pick<typeof db,"execute"> = db) {
+  const result = await executor.execute(sql`
+    SELECT EXISTS(SELECT 1 FROM ai_registration_jobs WHERE status='pending') AS chat,
+      (EXISTS(SELECT 1 FROM ota_payment_jobs WHERE completed_at IS NULL
+        AND (attempts < 10 OR locked_until IS NOT NULL))
+      OR EXISTS(SELECT 1 FROM ota_duffel_events WHERE completed_at IS NULL AND attempts < 10)
+      OR EXISTS(SELECT 1 FROM ota_prebook_claims)
+      OR EXISTS(SELECT 1 FROM ota_bookings WHERE status='processing'
+        OR (status='confirmed' AND ${recentTravel()})
+        OR (status='requires_review' AND paid_at > now() - interval '1 day')
+        OR (status IN ('confirmed','cancelled','requires_review','refunded') AND notification_sent_at IS NULL))
+      OR EXISTS(SELECT 1 FROM bookings WHERE status='pending' AND NOT is_archived
+        AND parent_booking_id IS NULL AND total_price > 0 AND amount_paid=0
+        AND capacity_hold_expires_at IS NOT NULL)
+      OR EXISTS(SELECT 1 FROM package_notices WHERE outcome IS NULL)) AS maintenance
+  `);
+  const row = result.rows[0];
+  if (typeof row?.chat !== "boolean" || typeof row?.maintenance !== "boolean")
+    throw new Error("Worker activity unavailable");
+  return { chat: row.chat, maintenance: row.maintenance };
+}
+
 export function startOtaMaintenance(
   stages: { name: string; run: () => Promise<void> }[] = [
     { name: "payment queue", run: processOtaPayments },
@@ -290,16 +319,22 @@ export function startOtaMaintenance(
     { name: "package notices", run: async () => (await import("../payments/packageNotices")).maintainNotices() },
     { name: "package reminders", run: maintainReminders },
   ],
+  probe = pendingWorkerActivity,
+  activity = workers,
 ) {
   // Slow provider requests in one stage must not stop the other queues or alerts.
-  const timers = stages.map((stage) => {
+  const independent = stages.map((stage) => {
     let running = false;
-    const timer = setInterval(async () => {
-      if (running) return;
+    return async () => {
+      if (running) {
+        activity.wakeMaintenance();
+        return;
+      }
       running = true;
       try {
         await stage.run();
       } catch (err) {
+        activity.wakeMaintenance();
         logger.warn(
           { err, stage: stage.name },
           "OTA worker unavailable; check settings and OTA migrations",
@@ -307,9 +342,31 @@ export function startOtaMaintenance(
       } finally {
         running = false;
       }
-    }, 60000);
-    timer.unref();
-    return timer;
+    };
   });
-  return () => timers.forEach((timer) => clearInterval(timer));
+  let inspecting = false;
+  async function inspect() {
+    if (process.env.FLYRAUDAH_IDLE_MODE === "off" || inspecting) return;
+    inspecting = true;
+    try {
+      const pending = await probe();
+      if (pending.chat) activity.wakeChat();
+      if (pending.maintenance) activity.wakeMaintenance();
+    } catch {
+      // Missing schema and temporary failures must never put workers to sleep.
+      activity.wakeChat();
+      logger.warn("Worker activity check unavailable; keeping workers active");
+    } finally {
+      inspecting = false;
+    }
+  }
+  let first = true;
+  const timer = setInterval(() => {
+    if (!activity.maintenanceDue() && !inspecting && !first) return;
+    first = false;
+    void inspect();
+    for (const run of independent) void run();
+  }, 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
 }

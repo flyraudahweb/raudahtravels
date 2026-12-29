@@ -1,0 +1,44 @@
+// Process-local hints only. PostgreSQL still owns job ordering, leases and retries.
+// Waking a worker never starts a second consumer or runs inside a caller's transaction.
+const minute = 60_000;
+export const idleSweepMs = 15 * minute;
+
+export function workerActivity(clock = Date.now) {
+  let chatUntil = 0;
+  let maintenanceUntil = 0;
+  let nextSweep = 0;
+  let nextChatSweep = 0;
+
+  function wakeMaintenance() {
+    maintenanceUntil = clock() + 2 * minute;
+  }
+
+  function wakeChat() {
+    // A failed send currently backs off for at most 16s before the sixth attempt.
+    chatUntil = clock() + 35_000;
+    wakeMaintenance();
+  }
+
+  function chatDue() {
+    const now = clock();
+    if (now >= nextChatSweep || nextChatSweep - now > idleSweepMs) {
+      nextChatSweep = now + idleSweepMs;
+      return true;
+    }
+    return process.env.FLYRAUDAH_IDLE_MODE === "off" || now < chatUntil;
+  }
+
+  function maintenanceDue() {
+    const now = clock();
+    if (process.env.FLYRAUDAH_IDLE_MODE === "off") return true;
+    if (now >= nextSweep || nextSweep - now > idleSweepMs) {
+      nextSweep = now + idleSweepMs;
+      return true;
+    }
+    return now < maintenanceUntil;
+  }
+
+  return { wakeChat, wakeMaintenance, chatDue, maintenanceDue };
+}
+
+export const workers = workerActivity(() => Date.now());

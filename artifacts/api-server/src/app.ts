@@ -1,4 +1,5 @@
 import { apiError } from "./middlewares/apiError";
+import { workers } from "./services/workerActivity";
 import { servePublicSite } from "./services/publicSite";
 import { db, packagesTable } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
@@ -162,6 +163,19 @@ app.use("/api", (req, res, next) => {
   return activeAccount(req, res, next);
 });
 
+// Resume maintenance after writes, including staff actions, supplier callbacks
+// and payments. Never change the response or run queue work on the request path.
+app.use("/api", (req, res, next) => {
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    const channelAction = req.path.startsWith("/admin/ai-registrations/");
+    res.once("close", () => {
+      if (res.statusCode >= 400 && res.statusCode < 500) return;
+      if (channelAction) workers.wakeChat();
+      else workers.wakeMaintenance();
+    });
+  }
+  next();
+});
 app.use("/api/ota/v1", mobileOtaRouter(otaRouter));
 app.use("/api", otaRouter);
 // Retired demo/unsafe contracts fail closed instead of reaching the SPA fallback.

@@ -1,4 +1,5 @@
 import { holdNotice, inventoryLine } from "./holdTiming";
+import { workers } from "../workerActivity";
 import { maskedPassport } from "../registration/normalizers";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -105,7 +106,9 @@ export async function enqueueOutboundJob(
     VALUES (${dedupeKey}, 'outbound', ${channel}, ${channelUserId}, ${JSON.stringify(reply)}::jsonb, ${sessionId ?? null})
     ON CONFLICT (dedupe_key) DO NOTHING RETURNING id
   `);
-  return rowsOf(inserted).length===1;
+  const queued = rowsOf(inserted).length === 1;
+  if (queued) workers.wakeChat();
+  return queued;
 }
 
 export async function getLinkedChannelsForProfile(

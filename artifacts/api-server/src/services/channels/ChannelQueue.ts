@@ -1,4 +1,5 @@
 import { getRegistrationConfig } from "../registration/config";
+import { workers } from "../workerActivity";
 import { and, eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
@@ -7,7 +8,7 @@ import {
   bookingsTable,
   profilesTable,
 } from "@workspace/db";
-import { registrationDb as db, registrationTransaction, registrationCommitCheckpoint } from "../registration/database";
+import { registrationDb as db, registrationTransaction, registrationCommitCheckpoint, afterRegistrationCommit } from "../registration/database";
 import { handleInboundMessage } from "../registration/RegistrationAgentService";
 import { recordMessage } from "../registration/ConversationService";
 import { hasStaffGrant } from "../../lib/bookingAccess";
@@ -71,12 +72,14 @@ export async function enqueueInbound(messages: NormalizedInboundMessage[]) {
       }
     }
   });
+  if (messages.length) afterRegistrationCommit(workers.wakeChat);
 }
 
 export async function enqueueReply(channel: AiChannel, userId: string, reply: OutboundReply, dedupeKey: string, sessionId?: string) {
   await db.execute(sql`INSERT INTO ai_registration_jobs(dedupe_key, direction, channel, channel_user_id, payload, session_id)
     VALUES (${dedupeKey}, 'outbound', ${channel}, ${userId}, ${JSON.stringify(reply)}::jsonb, ${sessionId ?? null})
     ON CONFLICT (dedupe_key) DO NOTHING`);
+  afterRegistrationCommit(workers.wakeChat);
 }
 
 interface Job {
@@ -466,15 +469,17 @@ export function startChannelWorker() {
       if (!(await getRegistrationConfig()).enabled) return;
       for (let i = 0; !stopped && i < 10; i++) {
         if (!await processNextJob()) break;
+        workers.wakeChat();
       }
     } catch {
+      workers.wakeChat();
       logger.error("AI registration queue is unavailable; check database migrations");
     }
   };
   const timers = Array.from({ length: channelConcurrency() }, () => {
     let running = false;
     const tick = async () => {
-      if (running || stopped) return;
+      if (running || stopped || !workers.chatDue()) return;
       running = true;
       try { await run(); } finally { running = false; }
     };

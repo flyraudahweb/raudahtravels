@@ -2192,6 +2192,26 @@ it("preserves a pilgrim's saved profile name on subsequent sign-ins", async () =
 });
 
 describe("package checkout consistency", () => {
+  it("keeps maintenance active for an outstanding package hold, notice or queued chat", async () => {
+    const { pendingWorkerActivity } = await import("../src/services/ota/maintenance");
+    // The notices table comes from SQL rather than the Drizzle schema.
+    await module.db.transaction(async tx => {
+      await tx.execute(sql`CREATE TEMP TABLE package_notices (outcome text) ON COMMIT DROP`);
+      expect(await pendingWorkerActivity(tx)).toEqual({ chat: false, maintenance: false });
+      const packageId = await packageWithCapacity(3);
+      const result = await legacyRequest("/bookings", "user", { packageId, fullName: "Sample Traveller" });
+      expect(result.status).toBe(201);
+      expect((await pendingWorkerActivity(tx)).maintenance).toBe(true);
+      await tx.execute(sql`UPDATE bookings SET capacity_hold_expires_at = NULL WHERE package_id=${packageId}`);
+      expect((await pendingWorkerActivity(tx)).maintenance).toBe(false);
+      await tx.execute(sql`INSERT INTO package_notices(outcome) VALUES (NULL)`);
+      expect((await pendingWorkerActivity(tx)).maintenance).toBe(true);
+      await tx.execute(sql`CREATE TEMP TABLE ai_registration_jobs (status text) ON COMMIT DROP`);
+      await tx.execute(sql`INSERT INTO ai_registration_jobs VALUES ('pending')`);
+      expect((await pendingWorkerActivity(tx)).chat).toBe(true);
+    });
+  });
+
   it("checks supplied adult and child passport dates before reserving capacity", async () => {
     const packageId = await packageWithCapacity(3);
     const submit = (fields: object) => legacyRequest("/bookings", "user", { packageId, fullName: "Example Traveller", ...fields });

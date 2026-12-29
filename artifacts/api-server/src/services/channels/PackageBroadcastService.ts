@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { workers } from "../workerActivity";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import {
   aiChannelLinksTable,
@@ -780,6 +781,7 @@ export async function sendPackageBroadcast(params: {
     });
   });
 
+  workers.wakeChat();
   return {
     broadcastId,
     queuedCount,

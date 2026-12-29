@@ -11,8 +11,36 @@ vi.mock("@workspace/db", () => ({
 vi.mock("../src/utils/email", () => ({ sendEmail: vi.fn() }));
 vi.mock("../src/lib/logger", () => ({ logger: { warn: vi.fn() } }));
 import { startOtaMaintenance } from "../src/services/ota/maintenance";
+import { workerActivity } from "../src/services/workerActivity";
 
 afterEach(() => vi.useRealTimers());
+it("checks at startup and after writes, falls back to every minute on probe failure, and stops", async () => {
+  vi.useFakeTimers();
+  const workers = workerActivity();
+  const work = vi.fn().mockResolvedValue(undefined);
+  const probe = vi.fn().mockResolvedValue({ chat: false, maintenance: false });
+  const stop = startOtaMaintenance([{ name: "test", run: work }], probe, workers);
+  try {
+    await vi.advanceTimersByTimeAsync(5 * 60000);
+    expect(work).toHaveBeenCalledTimes(1);
+    workers.wakeMaintenance();
+    probe.mockRejectedValueOnce(new Error("unavailable"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(work).toHaveBeenCalledTimes(2);
+    expect(workers.chatDue()).toBe(true);
+    expect(workers.chatDue()).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(work).toHaveBeenCalledTimes(3);
+    probe.mockResolvedValue({ chat: false, maintenance: true });
+    workers.wakeMaintenance();
+    await vi.advanceTimersByTimeAsync(4 * 60000);
+    expect(work).toHaveBeenCalledTimes(7);
+  } finally {
+    stop();
+  }
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(work).toHaveBeenCalledTimes(7);
+});
 it("keeps independent OTA stages running while another stage is blocked or fails", async () => {
   vi.useFakeTimers();
   let release!: () => void;
