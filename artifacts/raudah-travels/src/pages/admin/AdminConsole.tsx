@@ -536,7 +536,9 @@ export default function AdminConsole({ profile }: { profile: UserProfile }) {
               <Route path="/admin"              ><AdminOverview allowedLinks={allowedLinks} queues={queues} /></Route>
               <Route path="/admin/ground-staff" component={AdminGroundStaff} />
               <Route path="/admin/packages"     component={AdminPackages} />
-              <Route path="/admin/bookings"     component={AdminBookings} />
+              <Route path="/admin/bookings">
+                <AdminBookings canRecordPayment={!isStaffOnly || !!myPerms?.permissions?.includes("payments")} />
+              </Route>
               <Route path="/admin/payments"     component={AdminPayments} />
               <Route path="/admin/pilgrims"     component={AdminPilgrims} />
               <Route path="/admin/agents"              component={AdminAgents} />

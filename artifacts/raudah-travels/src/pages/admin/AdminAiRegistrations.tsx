@@ -511,7 +511,7 @@ async function fetchDetail(id: string): Promise<AiSubmissionDetail> {
 }
 
 async function fetchPackages(): Promise<{ packages: PackageOption[] }> {
-  const r = await fetch("/api/packages?status=active&limit=50", { credentials: "include" });
+  const r = await fetch("/api/packages?status=active&limit=100", { credentials: "include" });
   if (!r.ok) throw new Error("Failed to load packages");
   return r.json();
 }
@@ -706,6 +706,9 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
 
   // Dedicated Paystack Payment Link modal state (for Approved submissions — strictly full payment)
   const [paymentModalSub, setPaymentModalSub] = useState<AiSubmission | null>(null);
+  const paymentModalSubIdRef = useRef<string | null>(null);
+  paymentModalSubIdRef.current = paymentModalSub?.id ?? null;
+  const paymentLinkLockRef = useRef(false);
   const [payCustomMessage, setPayCustomMessage] = useState("");
   const [generatedLink, setGeneratedLink] = useState<ActivePaymentLinkSummary | null>(null);
   const [lastSentSuccess, setLastSentSuccess] = useState<string | null>(null);
@@ -808,6 +811,8 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
       toast({ title: "Changes saved" });
       if (reviewingIdRef.current === variables.id) {
         setEditedFields({});
+        setSelectedPackageId("");
+        setAgentSelectionTouched(false);
         setPackageDateTouched(false);
         setSpecialRequestsTouched(false);
       }
@@ -950,34 +955,16 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
       qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
       qc.invalidateQueries({ queryKey: ["admin-ai-registration-detail", variables.id] });
       qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
-      setGeneratedLink(result.paymentCheckout);
       const channelLabel = result.channel === "whatsapp" ? "WhatsApp" : "Telegram";
-      setLastSentSuccess(
-        result.sentToChat
-          ? `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) queued for ${channelLabel}.`
-          : `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) is ready to copy or share.`,
-      );
-      if (approvedOutcome && approvedOutcome.submissionId === variables.id) {
-        setApprovedOutcome((prev) =>
-          prev
-            ? {
-                ...prev,
-                booking: {
-                  ...prev.booking,
-                  ...result.booking,
-                  agentName: result.booking.agentName ?? prev.booking.agentName,
-                  agentCode: result.booking.agentCode ?? prev.booking.agentCode,
-                },
-                paymentCheckout: result.paymentCheckout,
-                paymentCheckoutError: null,
-                walletApprovalRequested: false,
-              }
-            : prev,
+      if (paymentModalSubIdRef.current === variables.id) {
+        setGeneratedLink(result.paymentCheckout);
+        setLastSentSuccess(
+          result.sentToChat
+            ? `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) queued for ${channelLabel}.`
+            : `Full payment link (${formatNgn(result.paymentCheckout.amountNgn)}) is ready to copy or share.`,
         );
-      }
-      if (paymentModalSub && paymentModalSub.id === variables.id) {
         setPaymentModalSub((prev) =>
-          prev
+          prev && prev.id === variables.id
             ? {
                 ...prev,
                 booking: result.booking,
@@ -986,6 +973,22 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
             : prev,
         );
       }
+      setApprovedOutcome((prev) =>
+        prev && prev.submissionId === variables.id
+          ? {
+              ...prev,
+              booking: {
+                ...prev.booking,
+                ...result.booking,
+                agentName: result.booking.agentName ?? prev.booking.agentName,
+                agentCode: result.booking.agentCode ?? prev.booking.agentCode,
+              },
+              paymentCheckout: result.paymentCheckout,
+              paymentCheckoutError: null,
+              walletApprovalRequested: false,
+            }
+          : prev,
+      );
       toast({
         title: result.sentToChat ? `Paystack link sent to ${channelLabel}` : "Paystack payment link ready",
         description: result.sentToChat
@@ -995,6 +998,9 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
     },
     onError: (e: any) => {
       toast({ title: "Payment link failed", description: e?.message || "Could not create Paystack link", variant: "destructive" });
+    },
+    onSettled: () => {
+      paymentLinkLockRef.current = false;
     },
   });
 
@@ -1093,6 +1099,8 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
   }
 
   function openPaymentModal(sub: AiSubmission) {
+    if (paymentLinkLockRef.current || paymentLinkMutation.isPending) return;
+    paymentModalSubIdRef.current = sub.id;
     setPaymentModalSub(sub);
     setPayCustomMessage("");
     setLastSentSuccess(null);
@@ -1100,6 +1108,8 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
   }
 
   function closePaymentModal() {
+    if (paymentLinkLockRef.current || paymentLinkMutation.isPending) return;
+    paymentModalSubIdRef.current = null;
     setPaymentModalSub(null);
     setPayCustomMessage("");
     setLastSentSuccess(null);
@@ -1117,16 +1127,22 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
     }
   }
 
+  function sendPaymentLinkGuarded(
+    id: string,
+    payload: { sendToChat: boolean; regenerate?: boolean; customMessage?: string },
+  ) {
+    if (paymentLinkLockRef.current || paymentLinkMutation.isPending) return;
+    paymentLinkLockRef.current = true;
+    paymentLinkMutation.mutate({ id, payload });
+  }
+
   function handleTriggerPaymentLink(sendToChat: boolean) {
     if (!paymentModalSub) return;
     const isPreviousExpired = Boolean(paymentModalSub.activePaymentLink?.expired);
-    paymentLinkMutation.mutate({
-      id: paymentModalSub.id,
-      payload: {
-        sendToChat,
-        regenerate: isPreviousExpired || undefined,
-        customMessage: payCustomMessage.trim() || undefined,
-      },
+    sendPaymentLinkGuarded(paymentModalSub.id, {
+      sendToChat,
+      regenerate: isPreviousExpired || undefined,
+      customMessage: payCustomMessage.trim() || undefined,
     });
   }
 
@@ -1322,8 +1338,10 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
   }
 
   async function handleConfirmCropAndApprove() {
+    const targetId = reviewingIdRef.current;
+    if (!targetId) return;
     const url = activePhotoUrl || (await uploadConfirmedCrop());
-    if (!url) return;
+    if (!url || reviewingIdRef.current !== targetId) return;
     submitApproval(url);
   }
 
@@ -2077,10 +2095,7 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
                       className="rounded-xl text-xs gap-1.5"
                       disabled={paymentLinkMutation.isPending}
                       onClick={() =>
-                        paymentLinkMutation.mutate({
-                          id: approvedOutcome.submissionId,
-                          payload: { sendToChat: true },
-                        })
+                        sendPaymentLinkGuarded(approvedOutcome.submissionId, { sendToChat: true })
                       }
                     >
                       <Send className="w-3.5 h-3.5" />
@@ -2128,10 +2143,7 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
                       size="sm"
                       disabled={paymentLinkMutation.isPending}
                       onClick={() =>
-                        paymentLinkMutation.mutate({
-                          id: approvedOutcome.submissionId,
-                          payload: { sendToChat: true },
-                        })
+                        sendPaymentLinkGuarded(approvedOutcome.submissionId, { sendToChat: true })
                       }
                       className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs gap-1.5"
                     >
@@ -2794,6 +2806,7 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
                           aspect={portraitAspect}
                           minWidth={24}
                           minHeight={24}
+                          keepSelection
                         >
                           <img
                             ref={cropImgRef}

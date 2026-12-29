@@ -324,3 +324,30 @@
     padding-top: var(--raudah-safe-top);
   }
 }
+
+/* Global safe viewport framing for all ReactCrop modals (desktop + short/landscape mobile).
+   Keeps crop coordinates unscaled and guarantees footer Confirm/Cancel actions stay reachable. */
+[role="dialog"]:has(.ReactCrop) {
+  inset: 0;
+  margin: auto;
+  width: min(100%, 95vw);
+  height: fit-content;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  translate: none;
+  transform: none;
+  animation: none;
+}
+
+[role="dialog"]:has(.ReactCrop) > :has(> .ReactCrop) {
+  min-height: 180px;
+  max-height: 55dvh;
+  flex-shrink: 1;
+  overflow: auto;
+}
+
+[role="dialog"]:has(.ReactCrop) > :last-child {
+  flex-shrink: 0;
+}

@@ -36,7 +36,7 @@ import { roomPreference, parseSpecialRequestAddons, calculateSpecialRequestsTota
 
 const STEPS = ["Package", "Passport", "Personal Info", "Contact", "Payment & Review"];
 
-import { fullyPaid, loadPaystack, payBooking, type PaymentOutcome } from "@/lib/pilgrim-checkout";
+import { fullyPaid, loadPaystack, payBooking, useOptionalQueryClient, type PaymentOutcome } from "@/lib/pilgrim-checkout";
 
 const CIVILITY_OPTIONS = ["Mr", "Mrs", "Miss", "Dr", "Prof", "Alhaji", "Alhaja", "Mal.", "Hajiya"];
 const NATIONALITIES    = ["Nigerian", "Burkinabe", "Nigerien", "Ghanaian", "Senegalese", "Cameroonian", "Other"];
@@ -144,6 +144,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const { user } = useUser();
+  const qc = useOptionalQueryClient();
   const checkoutStorageKey = "package-checkout:" + user?.id + ":" + packageId;
 
   const { data: pkg, isLoading, isFetching, error, refetch } = useGetPackage(packageId, {
@@ -151,17 +152,26 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   });
   const { data: appConfig, isPending: loadingPaymentConfig } = useQuery<{ paystackEnabled: boolean }>({
     queryKey: ["app-config"],
-    queryFn: () => fetch("/api/config").then((r) => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/config", { credentials: "include" });
+      if (!r.ok) throw new Error("Payment configuration unavailable");
+      return r.json();
+    },
     staleTime: 30000,
   });
   const paystackEnabled = appConfig?.paystackEnabled === true;
 
   // Fetch room surcharges and child/infant pricing from settings
-  const { data: settingsData } = useQuery<Record<string, any>>({
+  const { data: settingsData, isPending: loadingSettings, isError: settingsError } = useQuery<Record<string, any>>({
     queryKey: ["public-settings-room"],
-    queryFn: () => fetch("/api/public/settings").then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/public/settings", { credentials: "include" });
+      if (!r.ok) throw new Error("Settings unavailable");
+      return r.json();
+    },
     staleTime: 60000,
   });
+  const settingsReady = !loadingSettings && !settingsError && settingsData !== undefined;
   const childInfantPricing = childPricing(settingsData?.child_infant_pricing);
   const specialRequestAddons = parseSpecialRequestAddons(settingsData?.special_request_addons, pkg?.name, pkg?.type);
 
@@ -353,7 +363,8 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   }
 
   const handleSubmit = async () => {
-    if (!paystackEnabled || isFetching || !isOnline || processing || submitting.current) return;
+    const needsOnlinePayment = fullAmount > 0;
+    if ((needsOnlinePayment && !paystackEnabled) || !settingsReady || isFetching || !isOnline || processing || submitting.current) return;
     if (!schedule.valid(packageDateId) || groupTooLarge) {
       setStep(0);
       toast({ title: "Review your departure and group size", description: "Availability has changed. Check your selections before continuing.", variant: "destructive" });
@@ -440,6 +451,16 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
         if (!bookingId) throw new Error("Open My Bookings to check whether your booking was saved.");
         const reference = (booking as { reference?: string }).reference;
         setSavedBooking({ id: bookingId, reference });
+        void qc?.invalidateQueries({ queryKey: ["/api/bookings"] });
+        void qc?.invalidateQueries({ queryKey: ["/api/packages"] });
+        void qc?.invalidateQueries({ queryKey: ["/api/dashboard/summary"] });
+        const savedTotal = Number((booking as { totalPrice?: number | string }).totalPrice ?? fullAmount);
+        if (fullAmount <= 0 || savedTotal <= 0) {
+          try { sessionStorage.removeItem(checkoutStorageKey); } catch { /* Storage is optional. */ }
+          setDone(true);
+          setProcessing(false);
+          return;
+        }
         try {
           sessionStorage.setItem(checkoutStorageKey, JSON.stringify({
             id: checkoutIdRef.current, bookingId, reference,
@@ -469,6 +490,9 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
       if (result) {
         setOutcome(result);
         setDone(true);
+        void qc?.invalidateQueries({ queryKey: ["/api/bookings"] });
+        void qc?.invalidateQueries({ queryKey: ["/api/payments"] });
+        void qc?.invalidateQueries({ queryKey: ["/api/dashboard/summary"] });
       } else {
         toast({ title: "Checkout closed", description: "Your booking is saved. Check the balance before trying again." });
       }
@@ -512,7 +536,8 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
   }
 
   if (done) {
-    const isPaid = paymentConfirmed;
+    const isZeroBalance = fullAmount <= 0 && !outcome;
+    const isPaid = paymentConfirmed || isZeroBalance;
     return (
       <div className="max-w-lg mx-auto text-center py-16">
         <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 ${isPaid ? "bg-green-100" : "bg-amber-100"}`}>
@@ -525,11 +550,13 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
           Your booking for <strong>{pkg.name}</strong> has been submitted.
         </p>
         <p className="text-muted-foreground mb-8">
-          {isPaid
-            ? "Your payment was received and your booking is fully paid."
-            : outcome?.settlement
-              ? "Check My Bookings for your remaining balance and reservation status."
-              : "Check your payment status before paying again."}
+          {isZeroBalance
+            ? "No payment is due for this booking."
+            : isPaid
+              ? "Your payment was received and your booking is fully paid."
+              : outcome?.settlement
+                ? "Check My Bookings for your remaining balance and reservation status."
+                : "Check your payment status before paying again."}
         </p>
         <div className="flex flex-wrap gap-3 justify-center">
           <BookingSlipDownload settlement={outcome?.settlement} />
@@ -693,7 +720,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                     passportExpiry:    data.passportExpiry    || f.passportExpiry,
                     passportCopyUrl:   data.passportImageDataUrl || f.passportCopyUrl,
                   }));
-                  if (data.firstName || data.lastName) {
+                  if (data.firstName || data.lastName || data.dateOfBirth || data.gender || data.nationality) {
                     setPersonalForm(f => ({
                       ...f,
                       firstName:   data.firstName   || f.firstName,
@@ -1191,9 +1218,15 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
           <Button
             onClick={() => setShowConfirmDialog(true)}
             className="min-h-11 min-w-36 bg-[#C42D00] text-white hover:bg-[#A42700]"
-            disabled={processing || isFetching || !paystackEnabled || !isOnline}
+            disabled={processing || isFetching || !settingsReady || (fullAmount > 0 && !paystackEnabled) || !isOnline}
           >
-            {processing ? "Processing…" : loadingPaymentConfig || isFetching ? "Loading…" : `Pay Online · ₦${fullAmount.toLocaleString()}`}
+            {processing
+              ? "Processing…"
+              : loadingPaymentConfig || loadingSettings || isFetching
+                ? "Loading…"
+                : fullAmount <= 0
+                  ? "Confirm Booking · ₦0"
+                  : `Pay Online · ₦${fullAmount.toLocaleString()}`}
           </Button>
         )}
       </div>
@@ -1242,8 +1275,8 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
           </div>
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setShowConfirmDialog(false)}>Cancel</Button>
-            <Button onClick={() => { setShowConfirmDialog(false); handleSubmit(); }} disabled={processing || isFetching || !paystackEnabled || !isOnline}>
-              {processing ? "Processing…" : "Continue to Paystack"}
+            <Button onClick={() => { setShowConfirmDialog(false); handleSubmit(); }} disabled={processing || isFetching || !settingsReady || (fullAmount > 0 && !paystackEnabled) || !isOnline}>
+              {processing ? "Processing…" : fullAmount <= 0 ? "Confirm Booking" : "Continue to Paystack"}
             </Button>
           </DialogFooter>
         </DialogContent>

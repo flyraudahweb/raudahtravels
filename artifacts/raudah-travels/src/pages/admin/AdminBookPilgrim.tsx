@@ -8,7 +8,7 @@ import WalletApprovals from "@/components/booking/WalletApprovals";
 import { uploadScannedImage } from "@/lib/upload";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { uploadFile } from "@/lib/upload";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -380,7 +380,34 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
   const [batchCropTarget, setBatchCropTarget] = useState<{ index: number; imageUrl: string } | null>(null);
   const [batchCropLoadError, setBatchCropLoadError] = useState(false);
   const [batchCropState, setBatchCropState] = useState<any>(null);
+  const [batchCropUploading, setBatchCropUploading] = useState(false);
+  const batchCropLockRef = useRef(false);
   const batchCropImgRef = useRef<HTMLImageElement>(null);
+  const qc = useQueryClient();
+
+  const invalidateAfterBooking = (bookedCount = 0) => {
+    if (bookedCount > 0 && packageId) {
+      qc.setQueryData<{ packages: PackageOption[] }>(["packages-for-booking"], (prev) => {
+        if (!prev?.packages) return prev;
+        return {
+          ...prev,
+          packages: prev.packages.map((p) =>
+            p.id === packageId && Number.isFinite(p.currentBookings)
+              ? { ...p, currentBookings: p.currentBookings + bookedCount }
+              : p,
+          ),
+        };
+      });
+    }
+    void qc.invalidateQueries({ queryKey: ["/api/packages"] });
+    void qc.invalidateQueries({ queryKey: ["packages-active"] });
+    void qc.invalidateQueries({ queryKey: ["pkg-stats"] });
+    void qc.invalidateQueries({ queryKey: ["/api/bookings"] });
+    void qc.invalidateQueries({ queryKey: ["/api/payments"] });
+    void qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+    void qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+    void qc.invalidateQueries({ queryKey: ["/api/admin/overview"] });
+  };
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
   const [batchResults, setBatchResults] = useState<{ name: string; success: boolean; reference?: string; bookingId?: string; error?: string }[]>([]);
@@ -712,6 +739,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
         toast({ title: "Checkout closed", description: "The booking is saved. Check its status before trying again." });
       } else if (fullyPaid(result.settlement)) {
         setPaidIds(ids => [...ids, bookingId]);
+        invalidateAfterBooking();
       } else {
         setPendingPayments(prev => ({ ...prev, [bookingId]: {
           reference: result.reference, url: result.settlement ? undefined : url ?? pending?.url,
@@ -777,6 +805,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
       const failed = childEntries.length - linked.length;
       if (failed) registering.current = false;
       setResult({ reference: data.reference, bookingId: data.booking.id, linked, failed });
+      invalidateAfterBooking(1 + linked.length);
       setStep(6);
       const savedTotal = Number(data.booking?.totalPrice ?? (singleBaseFare + singleSpecialRequestsTotal));
       if (!failed && canTakePayment && !approvalRequested && savedTotal > 0) await handlePaystackPayment(data.booking.id);
@@ -928,9 +957,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
       if (pending) return <div className="flex flex-wrap justify-center gap-2">
         {pending.url && <a className="rounded-lg bg-indigo-800 px-3 py-2 text-sm text-white" href={pending.url} target="_blank" rel="noopener noreferrer">Open Paystack</a>}
         <Button size="sm" disabled={paying || !isOnline} onClick={() => void handlePaystackPayment(id)}>Check payment status</Button>
-        {!pending.url && <Button variant="outline" size="sm" disabled={paying} onClick={() => setPendingPayments(old => {
+        <Button variant="outline" size="sm" disabled={paying} onClick={() => setPendingPayments(old => {
           const next = { ...old }; delete next[id]; return next;
-        })}>Review payment options</Button>}
+        })}>{pending.url ? "Start new checkout" : "Review payment options"}</Button>
       </div>;
       if (approvalRequested) return <span className="text-sm font-semibold text-indigo-900">Awaiting agent wallet payment</span>;
       return <Button size="sm" disabled={paying || !paystackEnabled || !isOnline} onClick={() => void handlePaystackPayment(id)}>Pay Online</Button>;
@@ -1113,7 +1142,8 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                         if (packageId === pkg.id) return;
                         setPackageId(pkg.id);
                         setPackageDateId("");
-                        setTravel(t => ({ ...t, departureCity: "" }));
+                        setTravel(t => ({ ...t, departureCity: "", specialRequestAddonIds: [] }));
+                        setBatchPilgrims(prev => prev.map(p => ({ ...p, packageDateId: "", specialRequestAddonIds: [] })));
                       }}
                         className={`cursor-pointer rounded-2xl border-2 p-4 transition-all ${packageId === pkg.id ? "border-[#2D3199] bg-[#EEF0FF]" : "border-[#DCE3F0] hover:border-[#2D3199]/30"}`}>
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1517,9 +1547,11 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                 {batchPilgrims.map((p, i) => {
                   const detType = detectPilgrimType(p.dateOfBirth);
                   const unitFare = travellerFare(detType);
-                  const batchAddonIds = p.specialRequestAddonIds || [];
-                  const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, batchAddonIds);
-                  const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && batchAddonIds.includes(a.id));
+                  const validBatchAddons = (p.specialRequestAddonIds || []).filter(id =>
+                    specialRequestAddons.some(a => a.enabled && a.id === id),
+                  );
+                  const specialReqTotal = calculateSpecialRequestsTotal(specialRequestAddons, validBatchAddons);
+                  const selectedBatchAddons = specialRequestAddons.filter(a => a.enabled && validBatchAddons.includes(a.id));
                   const totalPrice = unitFare + specialReqTotal;
                   return (
                     <div key={p.id} className="border border-[#E2E8F0] rounded-2xl p-4 space-y-3 bg-white">
@@ -1527,7 +1559,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                         {p.profilePhotoUrl && <img src={p.profilePhotoUrl} alt="" className="w-10 h-10 rounded-full object-cover" />}
                         <div className="flex-1">
                           <p className="font-black text-[#1C1F66] text-sm">{i + 1}. {`${p.firstName} ${p.lastName}`.trim() || "Pilgrim"}</p>
-                          <p className="text-xs text-[#64748B]">{specialRequestAddons.some(item => item.id === "two_person_room") ? roomPreference(batchAddonIds) + " room" : "No room included"}{detType !== "adult" ? ` · ${detType}` : ""}</p>
+                          <p className="text-xs text-[#64748B]">{specialRequestAddons.some(item => item.id === "two_person_room") ? roomPreference(validBatchAddons) + " room" : "No room included"}{detType !== "adult" ? ` · ${detType}` : ""}</p>
                           {selectedBatchAddons.length > 0 && (
                             <p className="text-[11px] font-semibold text-[#2D3199] mt-0.5">
                               Add-ons: {selectedBatchAddons.map(a => a.name).join(", ")}
@@ -1567,6 +1599,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                     const p = batchPilgrims[i];
                     setBatchProgress(i + 1);
                     const detType = detectPilgrimType(p.dateOfBirth);
+                    const validBatchAddons = (p.specialRequestAddonIds || []).filter(id =>
+                      specialRequestAddons.some(a => a.enabled && a.id === id),
+                    );
                     try {
                       const data = await bookPilgrim({
                         packageId, packageDateId: p.packageDateId || undefined,
@@ -1581,9 +1616,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                         partner: p.partner, underCover: p.underCover, observation: p.observation,
                         passportCopyUrl: p.passportCopyUrl, profilePhotoUrl: p.profilePhotoUrl,
                         phone: p.phone, email: p.email, country: p.country, city: p.city, address: p.address,
-                        roomPreference: roomPreference(p.specialRequestAddonIds),
+                        roomPreference: roomPreference(validBatchAddons),
                         departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId, p.departureCity),
-                        specialRequestAddonIds: p.specialRequestAddonIds || [],
+                        specialRequestAddonIds: validBatchAddons,
                         ...onlineRegistration, pilgrimType: detType, batchId,
                         registrationId: keyFor("row-" + p.id), requestWalletApproval: approvalRequested,
                       });
@@ -1595,7 +1630,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                   setIsBatchSubmitting(false);
                   registering.current = false;
                   const successes = results.filter(r => r.success);
-                  if (successes.length > 0) { setBatchResults(results); setStep(6); }
+                  if (successes.length > 0) { invalidateAfterBooking(successes.length); setBatchResults(results); setStep(6); }
                   const failures = results.filter(r => !r.success);
                   if (failures.length > 0) toast({ title: `${failures.length} booking(s) failed`, description: failures.map(f => f.name).join(", "), variant: "destructive" });
                 }} className="w-full bg-[#FF3B00] hover:bg-[#CC2E00] text-white rounded-xl font-black h-11">
@@ -2281,13 +2316,13 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
 
       {/* Batch Profile Crop Dialog */}
       {batchCropTarget && (
-        <Dialog open={true} onOpenChange={(open) => { if (!open) { setBatchCropTarget(null); setBatchCropLoadError(false); } }}>
+        <Dialog open={true} onOpenChange={(open) => { if (!open && !batchCropUploading && !batchCropLockRef.current) { setBatchCropTarget(null); setBatchCropLoadError(false); } }}>
           <DialogContent className="max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0">
-            <DialogHeader className="p-5 pb-3">
+            <DialogHeader className="p-5 pb-3 shrink-0">
               <DialogTitle className="text-lg font-black text-[#0F172A]">✂ Crop Profile Photo</DialogTitle>
               <DialogDescription className="text-xs text-[#64748B]">Drag to frame the face. Click Confirm to save.</DialogDescription>
             </DialogHeader>
-            <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[300px]">
+            <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[200px]">
               {batchCropLoadError ? (
                 <div className="text-center text-white/90 space-y-2 p-6 max-w-sm">
                   <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
@@ -2295,9 +2330,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                   <p className="text-xs text-white/70">PDF files or unreadable images cannot be cropped. Close this dialog and upload a JPG or PNG image instead.</p>
                 </div>
               ) : (
-                <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
+                <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[55dvh]">
                   <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
-                    className="max-w-full max-h-[60vh] object-contain rounded-lg"
+                    className="max-w-full max-h-[55dvh] object-contain rounded-lg"
                     onLoad={({ currentTarget: img }) => {
                       if (!img.naturalWidth || !img.naturalHeight) {
                         setBatchCropLoadError(true);
@@ -2310,13 +2345,17 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                 </ReactCrop>
               )}
             </div>
-            <DialogFooter className="p-4 bg-white flex items-center justify-between">
-              <Button type="button" variant="outline" onClick={() => { setBatchCropTarget(null); setBatchCropLoadError(false); }} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
-              <Button type="button" disabled={batchCropLoadError || !batchCropState?.width || !batchCropState?.height} onClick={async () => {
+            <DialogFooter className="p-4 bg-white flex items-center justify-between shrink-0">
+              <Button type="button" variant="outline" disabled={batchCropUploading} onClick={() => { if (!batchCropLockRef.current) { setBatchCropTarget(null); setBatchCropLoadError(false); } }} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
+              <Button type="button" disabled={batchCropUploading || batchCropLoadError || !batchCropState?.width || !batchCropState?.height} onClick={async () => {
+                if (batchCropLockRef.current || batchCropUploading) return;
                 if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) {
                   toast({ title: "Image not ready", description: "Wait for the image to load or cancel and upload an image file.", variant: "destructive" });
                   return;
                 }
+                batchCropLockRef.current = true;
+                setBatchCropUploading(true);
+                const targetSnapshot = batchCropTarget;
                 let dataUrl: string;
                 try {
                   const img = batchCropImgRef.current;
@@ -2335,6 +2374,8 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                   fCtx.fillStyle = "#fff"; fCtx.fillRect(0, 0, 400, 480); fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 480);
                   dataUrl = final.toDataURL("image/jpeg", 0.92);
                 } catch (err) {
+                  batchCropLockRef.current = false;
+                  setBatchCropUploading(false);
                   toast({
                     title: "Could not crop image",
                     description: err instanceof Error ? err.message : "Unable to process this image. Please close and upload a photo directly.",
@@ -2352,13 +2393,18 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                   const file = new File([bytes], "profile.jpg", { type: mime });
                   const { uploadFile } = await import("@/lib/upload");
                   const url = await uploadFile(file, "photos");
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: url } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === targetSnapshot.index && p.passportCopyUrl === targetSnapshot.imageUrl ? { ...p, profilePhotoUrl: url } : p));
                 } catch { /* fallback: store dataUrl locally */
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === targetSnapshot.index && p.passportCopyUrl === targetSnapshot.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
+                } finally {
+                  batchCropLockRef.current = false;
+                  setBatchCropUploading(false);
                 }
-                setBatchCropTarget(current => current === batchCropTarget ? null : current);
+                setBatchCropTarget(current => current === targetSnapshot ? null : current);
                 setBatchCropLoadError(false);
-              }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">Confirm Crop</Button>
+              }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">
+                {batchCropUploading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Uploading…</> : "Confirm Crop"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

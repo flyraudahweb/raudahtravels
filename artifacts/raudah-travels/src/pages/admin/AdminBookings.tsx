@@ -1,5 +1,5 @@
 import { RecordPanel } from "@/components/admin/RecordPanel";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useListBookings, getListBookingsQueryKey, useUpdateBooking } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   BookOpen, CalendarDays, Users, Edit2, Plane, CheckCircle2, Clock, XCircle,
   Award, Search, PanelRightOpen, CreditCard, SlidersHorizontal,
-  ChevronLeft, ChevronRight, Plus, BedDouble, Car, TrainFront, Sparkles,
+  ChevronLeft, ChevronRight, Plus, BedDouble, Car, TrainFront, Sparkles, AlertCircle, RefreshCw,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
@@ -148,7 +148,7 @@ function PayProgress({ paid, total }: { paid: number; total: number }) {
   );
 }
 
-export default function AdminBookings() {
+export default function AdminBookings({ canRecordPayment = true }: { canRecordPayment?: boolean } = {}) {
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -163,6 +163,7 @@ export default function AdminBookings() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editStatus, setEditStatus] = useState<"pending" | "confirmed" | "cancelled" | "completed">("confirmed");
   const [editNotes, setEditNotes] = useState("");
+  const updateLockRef = useRef(false);
 
   // Record Payment dialog state
   const [recordPayBookingId, setRecordPayBookingId] = useState<string | null>(null);
@@ -172,9 +173,11 @@ export default function AdminBookings() {
   const [recordPayNotes, setRecordPayNotes] = useState("");
   const [recordPayVerify, setRecordPayVerify] = useState(true);
   const [recordPayLoading, setRecordPayLoading] = useState(false);
+  const recordPayLockRef = useRef(false);
+  const recordPayIdempotencyKeyRef = useRef<string | null>(null);
 
   // Fetch all bookings with a large limit so admin sees everything
-  const { data, isLoading } = useListBookings(
+  const { data, isLoading, isError, refetch } = useListBookings(
     { limit: 500 } as Record<string, unknown>,
     { query: { queryKey: getListBookingsQueryKey({ limit: 500 }) } },
   );
@@ -242,17 +245,48 @@ export default function AdminBookings() {
   useEffect(() => { setCurrentPage(1); }, [statusFilter, specialReqFilter, search, sortKey]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
   const paginatedBookings = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
+  const invalidateBookingRelated = () => {
+    qc.invalidateQueries({ queryKey: getListBookingsQueryKey({ limit: 500 }) });
+    qc.invalidateQueries({ queryKey: ["/api/bookings"] });
+    qc.invalidateQueries({ queryKey: ["/api/payments"] });
+    qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+    qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+    qc.invalidateQueries({ queryKey: ["payments", "booking"] });
+    qc.invalidateQueries({ queryKey: ["/api/packages"] });
+    qc.invalidateQueries({ queryKey: ["packages-for-booking"] });
+    qc.invalidateQueries({ queryKey: ["packages-active"] });
+    qc.invalidateQueries({ queryKey: ["/api/admin/overview"] });
+    qc.invalidateQueries({ queryKey: ["admin-overview"] });
+    qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+    qc.invalidateQueries({ queryKey: ["admin-visa"] });
+    qc.invalidateQueries({ queryKey: ["admin-id-tags"] });
+  };
+
   const handleUpdate = () => {
-    if (!editingId) return;
+    if (!editingId || updateLockRef.current || updateBooking.isPending) return;
+    updateLockRef.current = true;
     updateBooking.mutate({ id: editingId, data: { status: editStatus, notes: editNotes } }, {
       onSuccess: () => {
         toast({ title: "Booking updated" });
-        qc.invalidateQueries({ queryKey: getListBookingsQueryKey({ limit: 500 }) });
+        invalidateBookingRelated();
         setEditingId(null);
       },
-      onError: () => toast({ title: "Update failed", variant: "destructive" }),
+      onError: (err: any) => {
+        const msg =
+          err?.data?.error ||
+          err?.data?.message ||
+          (err instanceof Error ? err.message : undefined) ||
+          "Update failed";
+        toast({ title: "Update failed", description: msg, variant: "destructive" });
+      },
+      onSettled: () => {
+        updateLockRef.current = false;
+      },
     });
   };
 
@@ -263,7 +297,9 @@ export default function AdminBookings() {
   };
 
   const openRecordPay = (b: typeof allBookings[0]) => {
+    if (!canRecordPayment) return;
     const bal = Math.round(Math.max(0, b.totalPrice - b.amountPaid) * 100) / 100;
+    recordPayIdempotencyKeyRef.current = crypto.randomUUID();
     setRecordPayBookingId(b.id);
     setRecordPayAmount(bal > 0 ? bal.toFixed(2) : "");
     setRecordPayMethod("cash");
@@ -273,35 +309,44 @@ export default function AdminBookings() {
   };
 
   const handleRecordPay = async () => {
-    if (!recordPayBookingId) return;
+    if (!recordPayBookingId || !canRecordPayment || recordPayLockRef.current) return;
+    const parsedAmount = parseFloat(recordPayAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      toast({ title: "Enter a valid amount", variant: "destructive" });
+      return;
+    }
+    recordPayLockRef.current = true;
     setRecordPayLoading(true);
     try {
+      const idempotencyKey = recordPayIdempotencyKeyRef.current || (recordPayIdempotencyKeyRef.current = crypto.randomUUID());
       const res = await fetch("/api/payments/admin-record", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
           bookingId: recordPayBookingId,
-          amount: parseFloat(recordPayAmount),
+          amount: parsedAmount,
           method: recordPayMethod,
           reference: recordPayRef || undefined,
           notes: recordPayNotes || undefined,
           markVerified: recordPayVerify,
+          idempotencyKey,
         }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
+        const raw = await res.text().catch(() => "");
+        let err: any = {};
+        try { err = raw ? JSON.parse(raw) : {}; } catch { /* non-JSON 502/504 */ }
         throw new Error(err.error || err.message || "Failed to record payment");
       }
       toast({ title: "Payment recorded successfully" });
-      qc.invalidateQueries({ queryKey: getListBookingsQueryKey({ limit: 500 }) });
-      qc.invalidateQueries({ queryKey: ["/api/payments"] });
-      qc.invalidateQueries({ queryKey: ["payments", "stats"] });
-      qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+      invalidateBookingRelated();
+      recordPayIdempotencyKeyRef.current = null;
       setRecordPayBookingId(null);
     } catch (e: any) {
       toast({ title: e.message || "Failed to record payment", variant: "destructive" });
     } finally {
+      recordPayLockRef.current = false;
       setRecordPayLoading(false);
     }
   };
@@ -466,6 +511,20 @@ export default function AdminBookings() {
       {/* List */}
       {isLoading ? (
         <div className="space-y-3">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}</div>
+      ) : isError ? (
+        <div role="alert" className="flex flex-col items-center py-14 px-6 text-center bg-white rounded-2xl border border-red-200">
+          <div className="w-14 h-14 rounded-2xl bg-red-50 flex items-center justify-center mb-4">
+            <AlertCircle className="w-6 h-6 text-red-600" />
+          </div>
+          <p className="text-[#0F172A] font-bold mb-1">Could not load bookings</p>
+          <p className="text-[#64748B] text-sm mb-4">We encountered an error loading the bookings list. Please try again.</p>
+          <button
+            onClick={() => void refetch()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-sm font-bold transition-colors"
+          >
+            <RefreshCw className="w-4 h-4" /> Retry
+          </button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center py-16 text-center bg-white rounded-2xl border border-dashed border-[#DCE3F0]">
           <div className="w-14 h-14 rounded-2xl bg-[#EEF0FF] flex items-center justify-center mb-4">
@@ -661,7 +720,7 @@ export default function AdminBookings() {
                               className="flex items-center gap-2 min-h-11 px-4 py-2 bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold rounded-xl transition-colors">
                               <Edit2 className="w-3.5 h-3.5" /> Update Status
                             </button>
-                            {balance > 0 && (
+                            {canRecordPayment && balance > 0 && (
                               <button onClick={() => openRecordPay(b)}
                                 className="flex items-center gap-2 min-h-11 px-4 py-2 bg-[#C42D00] hover:bg-[#A12500] text-white text-xs font-bold rounded-xl transition-colors">
                                 <Plus className="w-3.5 h-3.5" /> Record Payment
@@ -728,7 +787,7 @@ export default function AdminBookings() {
       )}
 
       {/* Edit dialog */}
-      <Dialog open={!!editingId} onOpenChange={o => { if (!o) setEditingId(null); }}>
+      <Dialog open={!!editingId} onOpenChange={o => { if (!o && !updateBooking.isPending && !updateLockRef.current) setEditingId(null); }}>
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
             <DialogTitle className="font-black text-[#0F172A]">Update Booking Status</DialogTitle>
@@ -766,8 +825,8 @@ export default function AdminBookings() {
             </div>
           </div>
           <div className="px-6 pb-5 flex gap-3">
-            <button onClick={() => setEditingId(null)}
-              className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors">
+            <button onClick={() => setEditingId(null)} disabled={updateBooking.isPending}
+              className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors disabled:opacity-50">
               Cancel
             </button>
             <button
@@ -783,7 +842,7 @@ export default function AdminBookings() {
       </Dialog>
 
       {/* Record Payment dialog */}
-      <Dialog open={!!recordPayBookingId} onOpenChange={o => { if (!o) setRecordPayBookingId(null); }}>
+      <Dialog open={!!recordPayBookingId} onOpenChange={o => { if (!o && !recordPayLoading && !recordPayLockRef.current) { recordPayIdempotencyKeyRef.current = null; setRecordPayBookingId(null); } }}>
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           {(() => {
             const rpBooking = allBookings.find(bk => bk.id === recordPayBookingId);
@@ -861,8 +920,9 @@ export default function AdminBookings() {
                   </label>
                 </div>
                 <div className="px-6 pb-5 flex gap-3">
-                  <button onClick={() => setRecordPayBookingId(null)}
-                    className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors">
+                  <button onClick={() => { if (!recordPayLoading && !recordPayLockRef.current) { recordPayIdempotencyKeyRef.current = null; setRecordPayBookingId(null); } }}
+                    disabled={recordPayLoading}
+                    className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors disabled:opacity-50">
                     Cancel
                   </button>
                   <button

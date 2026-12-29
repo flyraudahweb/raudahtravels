@@ -199,6 +199,8 @@ export default function AgentClients() {
   const [batchPayments, setBatchPayments] = useState<("paystack" | "wallet")[]>([]);
   const [batchCropTarget, setBatchCropTarget] = useState<{ index: number; imageUrl: string } | null>(null);
   const [batchCropLoadError, setBatchCropLoadError] = useState(false);
+  const [batchCropUploading, setBatchCropUploading] = useState(false);
+  const batchCropLockRef = useRef(false);
   const [aiFields, setAiFields] = useState<string[]>([]);
   const [batchCropState, setBatchCropState] = useState<any>(null);
   const batchCropImgRef = useRef<HTMLImageElement>(null);
@@ -376,22 +378,38 @@ export default function AgentClients() {
     setRegStep(1);
   };
 
+  useEffect(() => {
+    const handlePageShow = () => {
+      openingPayment.current = false;
+      setIsOpeningPayment(false);
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
+
   async function resumeOnlinePayment(bookingId: string) {
     if (openingPayment.current) return;
     openingPayment.current = true;
     setIsOpeningPayment(true);
+    let redirecting = false;
     try {
       if (await openAgentPackagePayment(bookingId)) {
         setSavedOnlineBooking(null);
         await qc.invalidateQueries({ queryKey: ["agent-clients"] });
         await qc.invalidateQueries({ queryKey: ["agent-clients-bookings"] });
+        await qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
         toast({ title: "Payment verified" });
+      } else {
+        // Hosted Paystack redirect initiated — keep lock engaged until pageshow bfcache restore.
+        redirecting = true;
       }
     } catch (error) {
       toast({ title: "Booking saved", description: error instanceof Error ? error.message : "Resume payment from your bookings.", variant: "destructive" });
     } finally {
-      openingPayment.current = false;
-      setIsOpeningPayment(false);
+      if (!redirecting) {
+        openingPayment.current = false;
+        setIsOpeningPayment(false);
+      }
     }
   }
 
@@ -535,9 +553,13 @@ export default function AgentClients() {
       const next = { ...f, [k]: v };
       if (k === "packageId" && v !== f.packageId) {
         next.packageDateId = "";
+        next.specialRequestAddonIds = [];
       }
       return next;
     });
+    if (k === "packageId") {
+      setBatchPilgrims(prev => prev.map(p => ({ ...p, packageDateId: "", specialRequestAddonIds: [] })));
+    }
   }, []);
   const passportWarnLevel = passportWarn(form.passportExpiry);
 
@@ -1323,6 +1345,9 @@ export default function AgentClients() {
                         const p = batchPilgrims[i];
                         setBatchProgress(i + 1);
                         const detType = detectPilgrimType(p.dateOfBirth);
+                        const validBatchAddons = (p.specialRequestAddonIds || []).filter(id =>
+                          specialRequestAddons.some(a => a.enabled && a.id === id),
+                        );
                         try {
                           if (!checkoutIds.has(p.id)) checkoutIds.set(p.id, crypto.randomUUID());
                           const data = await registerMutation.mutateAsync({
@@ -1355,12 +1380,12 @@ export default function AgentClients() {
                             country: p.country || "Nigeria",
                             city: p.city || "",
                             address: p.address || "",
-                            roomPreference: roomPreference(p.specialRequestAddonIds),
+                            roomPreference: roomPreference(validBatchAddons),
                             departureCity: registrationDepartureCity(selectedPkg?.packageDates, p.packageDateId, p.departureCity),
-                            specialRequestAddonIds: p.specialRequestAddonIds || [],
+                            specialRequestAddonIds: validBatchAddons,
                             ...(batchPayments[i] === "wallet" ? { paymentMethod: "wallet", expectedWalletAmount: agentPrice(
                               detType,
-                              calculateSpecialRequestsTotal(specialRequestAddons, p.specialRequestAddonIds || []),
+                              calculateSpecialRequestsTotal(specialRequestAddons, validBatchAddons),
                             ) } : onlineRegistration),
                             checkoutId: checkoutIds.get(p.id),
                             pilgrimType: detType,
@@ -1930,15 +1955,15 @@ export default function AgentClients() {
       </Dialog>
       {/* Batch Profile Crop Dialog */}
       {batchCropTarget && (
-        <Dialog open={true} onOpenChange={(open) => { if (!open) { setBatchCropTarget(null); setBatchCropLoadError(false); } }}>
+        <Dialog open={true} onOpenChange={(open) => { if (!open && !batchCropUploading && !batchCropLockRef.current) { setBatchCropTarget(null); setBatchCropLoadError(false); } }}>
           <DialogContent
             className="max-w-xl max-h-[90dvh] p-0 overflow-y-auto bg-white rounded-3xl gap-0 border-0"
           >
-            <DialogHeader className="p-5 pb-3">
+            <DialogHeader className="p-5 pb-3 shrink-0">
               <DialogTitle className="text-lg font-black text-[#0F172A]">✂ Crop Profile Photo</DialogTitle>
               <DialogDescription className="text-xs text-[#64748B]">Drag to frame the face. Click Confirm to save, or Cancel to close.</DialogDescription>
             </DialogHeader>
-            <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[300px]">
+            <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center min-h-[200px]">
               {batchCropLoadError ? (
                 <div className="text-center text-white/90 space-y-2 p-6 max-w-sm">
                   <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
@@ -1946,9 +1971,9 @@ export default function AgentClients() {
                   <p className="text-xs text-white/70">PDF files or unreadable images cannot be cropped. Close this dialog and upload a JPG or PNG image instead.</p>
                 </div>
               ) : (
-                <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[60vh]">
+                <ReactCrop crop={batchCropState} onChange={(_: any, pct: any) => setBatchCropState(pct)} aspect={portraitAspect} keepSelection className="max-h-[55dvh]">
                   <img ref={batchCropImgRef} src={batchCropTarget.imageUrl} alt="Passport"
-                    className="max-w-full max-h-[60vh] object-contain rounded-lg"
+                    className="max-w-full max-h-[55dvh] object-contain rounded-lg"
                     onLoad={({ currentTarget: img }) => {
                       if (!img.naturalWidth || !img.naturalHeight) {
                         setBatchCropLoadError(true);
@@ -1961,13 +1986,17 @@ export default function AgentClients() {
                 </ReactCrop>
               )}
             </div>
-            <DialogFooter className="p-4 bg-white flex items-center justify-between gap-2">
-              <Button type="button" variant="outline" onClick={() => { setBatchCropTarget(null); setBatchCropLoadError(false); }} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
-              <Button type="button" disabled={batchCropLoadError || !batchCropState?.width || !batchCropState?.height} onClick={async () => {
+            <DialogFooter className="p-4 bg-white flex items-center justify-between gap-2 shrink-0">
+              <Button type="button" variant="outline" disabled={batchCropUploading} onClick={() => { if (!batchCropLockRef.current) { setBatchCropTarget(null); setBatchCropLoadError(false); } }} className="rounded-xl border-[#E2E8F0] font-bold h-11 px-6">Cancel</Button>
+              <Button type="button" disabled={batchCropUploading || batchCropLoadError || !batchCropState?.width || !batchCropState?.height} onClick={async () => {
+                if (batchCropLockRef.current || batchCropUploading) return;
                 if (!batchCropImgRef.current?.naturalWidth || !batchCropState?.width || !batchCropState.height) {
                   toast({ title: "Image not ready", description: "Wait for the image to load or cancel and upload an image file.", variant: "destructive" });
                   return;
                 }
+                batchCropLockRef.current = true;
+                setBatchCropUploading(true);
+                const targetSnapshot = batchCropTarget;
                 let dataUrl: string;
                 try {
                   const img = batchCropImgRef.current;
@@ -1986,6 +2015,8 @@ export default function AgentClients() {
                   fCtx.fillStyle = "#fff"; fCtx.fillRect(0, 0, 400, 480); fCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 400, 480);
                   dataUrl = final.toDataURL("image/jpeg", 0.92);
                 } catch (err) {
+                  batchCropLockRef.current = false;
+                  setBatchCropUploading(false);
                   toast({
                     title: "Could not crop image",
                     description: err instanceof Error ? err.message : "Unable to process this image. Please close and upload a photo directly.",
@@ -2003,13 +2034,18 @@ export default function AgentClients() {
                   const file = new File([bytes], "profile.jpg", { type: mime });
                   const { uploadFile } = await import("@/lib/upload");
                   const url = await uploadFile(file, "photos");
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: url } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === targetSnapshot.index && p.passportCopyUrl === targetSnapshot.imageUrl ? { ...p, profilePhotoUrl: url } : p));
                 } catch { /* fallback: store dataUrl locally */
-                  setBatchPilgrims(prev => prev.map((p, i) => i === batchCropTarget!.index && p.passportCopyUrl === batchCropTarget.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
+                  setBatchPilgrims(prev => prev.map((p, i) => i === targetSnapshot.index && p.passportCopyUrl === targetSnapshot.imageUrl ? { ...p, profilePhotoUrl: dataUrl } : p));
+                } finally {
+                  batchCropLockRef.current = false;
+                  setBatchCropUploading(false);
                 }
-                setBatchCropTarget(current => current === batchCropTarget ? null : current);
+                setBatchCropTarget(current => current === targetSnapshot ? null : current);
                 setBatchCropLoadError(false);
-              }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">Confirm Crop</Button>
+              }} className="rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white font-black h-11 px-6">
+                {batchCropUploading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Uploading…</> : "Confirm Crop"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

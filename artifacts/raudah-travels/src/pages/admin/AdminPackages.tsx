@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useListPackages, getListPackagesQueryKey, useCreatePackage, useUpdatePackage, useDeletePackage } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,15 @@ const emptyForm: PackageForm = {
   durationDays: "", departureDate: "", returnDate: "", maxCapacity: "", starRating: "4", inclusions: "",
   countdownEnabled: false, countdownExpiry: "", countdownAction: "disable" as const,
 };
+
+function invalidatePackageRelatedQueries(qc: ReturnType<typeof useQueryClient>) {
+  void qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+  void qc.invalidateQueries({ queryKey: ["/api/packages"] });
+  void qc.invalidateQueries({ queryKey: ["packages-for-booking"] });
+  void qc.invalidateQueries({ queryKey: ["packages-active"] });
+  void qc.invalidateQueries({ queryKey: ["pkg-stats"] });
+  void qc.invalidateQueries({ queryKey: ["pkg-pilgrims"] });
+}
 
 function PackageWriter({form,id,apply}:{form:PackageForm;id?:string;apply:(value:string)=>void}){
   const {data}=useListPackages({}, {query:{queryKey:getListPackagesQueryKey()}});
@@ -80,6 +89,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
   const qc = useQueryClient();
   const createPackage = useCreatePackage();
   const updatePackage = useUpdatePackage();
+  const submitLockRef = useRef(false);
   const [form, setForm] = useState<PackageForm>(initial ? {
     name: initial.name, type: initial.type, description: initial.description,
     price: String(initial.price), depositAmount: String(initial.depositAmount),
@@ -107,6 +117,8 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || createPackage.isPending || updatePackage.isPending) return;
+    submitLockRef.current = true;
     const data = {
       name: form.name, type: form.type, description: form.description,
       price: Number(form.price), depositAmount: Number(form.depositAmount),
@@ -132,12 +144,18 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
     const opts = {
       onSuccess: () => {
         toast({ title: initial ? "Package updated" : "Package created" });
-        qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+        invalidatePackageRelatedQueries(qc);
         if (!initial) setForm(emptyForm);
         setPricingOverrides({});
         onClose();
       },
-      onError: () => toast({ title: "Error saving package", variant: "destructive" as const }),
+      onError: (err: any) => {
+        const msg = err?.data?.error || err?.data?.message || (err instanceof Error ? err.message : undefined);
+        toast({ title: "Error saving package", description: msg, variant: "destructive" as const });
+      },
+      onSettled: () => {
+        submitLockRef.current = false;
+      },
     };
     if (initial) updatePackage.mutate({ id: initial.id, data }, opts);
     else createPackage.mutate({ data }, opts);
@@ -762,6 +780,7 @@ export default function AdminPackages() {
   const { data, isLoading } = useListPackages({}, { query: { queryKey: getListPackagesQueryKey() } });
   const deletePackage = useDeletePackage();
   const updatePackage = useUpdatePackage();
+  const actionLockRef = useRef(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [datesOpen, setDatesOpen] = useState(false);
   const [editing, setEditing] = useState<TravelPackage | null>(null);
@@ -772,20 +791,32 @@ export default function AdminPackages() {
   const packages = allPackages.filter(p => tab === "archived" ? p.status === "archived" : p.status !== "archived");
 
   const handleDelete = (id: string) => {
+    if (actionLockRef.current || deletePackage.isPending) return;
+    actionLockRef.current = true;
     deletePackage.mutate({ id }, {
-      onSuccess: () => { toast({ title: "Package deleted" }); qc.invalidateQueries({ queryKey: getListPackagesQueryKey() }); },
-      onError: () => toast({ title: "Could not delete package", variant: "destructive" }),
+      onSuccess: () => { toast({ title: "Package deleted" }); invalidatePackageRelatedQueries(qc); },
+      onError: (err: any) => {
+        const msg = err?.data?.error || err?.data?.message || (err instanceof Error ? err.message : undefined);
+        toast({ title: "Could not delete package", description: msg, variant: "destructive" });
+      },
+      onSettled: () => { actionLockRef.current = false; },
     });
   };
 
   const handleArchive = (pkg: TravelPackage) => {
+    if (actionLockRef.current || updatePackage.isPending) return;
+    actionLockRef.current = true;
     const isArchived = pkg.status === "archived";
     updatePackage.mutate({ id: pkg.id, data: { status: isArchived ? "active" : "archived", isActive: isArchived } as any }, {
       onSuccess: () => {
         toast({ title: isArchived ? "Package restored" : "Package archived" });
-        qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+        invalidatePackageRelatedQueries(qc);
       },
-      onError: () => toast({ title: "Error updating package", variant: "destructive" }),
+      onError: (err: any) => {
+        const msg = err?.data?.error || err?.data?.message || (err instanceof Error ? err.message : undefined);
+        toast({ title: "Error updating package", description: msg, variant: "destructive" });
+      },
+      onSettled: () => { actionLockRef.current = false; },
     });
   };
 
@@ -875,7 +906,7 @@ export default function AdminPackages() {
       ) : (
         <div className="space-y-4">
           {packages.map((pkg) => {
-            const fillPct = Math.min(100, (pkg.currentBookings / pkg.maxCapacity) * 100);
+            const fillPct = pkg.maxCapacity > 0 ? Math.min(100, (pkg.currentBookings / pkg.maxCapacity) * 100) : 0;
             const isHajj = pkg.type === "hajj";
             const isArchived = pkg.status === "archived";
             return (

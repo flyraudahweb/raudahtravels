@@ -13,7 +13,7 @@ import { useToast } from "@/hooks/use-toast";
 import { CreditCard, CheckCircle2, CalendarDays, Users, ChevronLeft, Printer } from "lucide-react";
 import { printReceipt } from "@/utils/printReceipt";
 
-import { checkPayment, fullyPaid, loadPaystack, payBooking, type PaymentOutcome } from "@/lib/pilgrim-checkout";
+import { checkPayment, fullyPaid, loadPaystack, payBooking, useOptionalQueryClient, type PaymentOutcome } from "@/lib/pilgrim-checkout";
 
 export default function DashboardPayExisting() {
   const [, params] = useRoute("/dashboard/bookings/:id/pay");
@@ -28,7 +28,8 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
   const [, setLocation] = useLocation();
   const { user } = useUser();
   const { toast } = useToast();
-  const { data: booking, isLoading, error, refetch } = useGetBooking(bookingId);
+  const qc = useOptionalQueryClient();
+  const { data: booking, isLoading, isFetching, error, refetch } = useGetBooking(bookingId);
   const [processing, setProcessing] = useState(!!reference);
   const [outcome, setOutcome] = useState<PaymentOutcome>();
   const settlement = outcome?.settlement;
@@ -38,9 +39,19 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
   const active = useRef(false);
   const submitting = useRef(false);
 
+  const invalidatePilgrimCaches = () => {
+    void qc?.invalidateQueries({ queryKey: ["/api/bookings"] });
+    void qc?.invalidateQueries({ queryKey: ["/api/payments"] });
+    void qc?.invalidateQueries({ queryKey: ["/api/dashboard/summary"] });
+  };
+
   const { data: appConfig, isPending: loadingPaymentConfig } = useQuery<{ paystackEnabled: boolean }>({
     queryKey: ["app-config"],
-    queryFn: () => fetch("/api/config").then(r => r.json()),
+    queryFn: async () => {
+      const r = await fetch("/api/config", { credentials: "include" });
+      if (!r.ok) throw new Error("Payment configuration unavailable");
+      return r.json();
+    },
     staleTime: 30000,
   });
   const paystackEnabled = appConfig?.paystackEnabled === true;
@@ -55,9 +66,12 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
     if (!reference || !booking || outcome || submitting.current) return;
     submitting.current = true;
     void checkPayment(bookingId, reference).then(result => {
+      submitting.current = false;
+      if (!active.current) return;
       setOutcome(result);
       setProcessing(false);
-      submitting.current = false;
+      void refetch?.();
+      invalidatePilgrimCaches();
     });
   }, [bookingId, reference, booking, outcome]);
 
@@ -81,7 +95,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
   }, [user?.id, booking?.packageId, bookingId, paymentVerified, amountDue]);
 
   const handleSubmit = async () => {
-    if (submitting.current || !canPay || processing) return;
+    if (submitting.current || isFetching || !canPay || processing) return;
     submitting.current = true;
     setProcessing(true);
     try {
@@ -90,6 +104,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
       if (result) setOutcome(result);
       else toast({ title: "Checkout closed", description: "Check your booking before trying again." });
       void refetch?.();
+      invalidatePilgrimCaches();
     } catch (error) {
       toast({ title: "Payment unavailable", description: error instanceof Error ? error.message : "Check your booking before trying again.", variant: "destructive" });
     } finally {
@@ -103,11 +118,14 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
     submitting.current = true;
     setProcessing(true);
     try {
-      setOutcome(await checkPayment(bookingId, donePaymentRef));
+      const result = await checkPayment(bookingId, donePaymentRef);
+      if (!active.current) return;
+      setOutcome(result);
       void refetch?.();
+      invalidatePilgrimCaches();
     } finally {
       submitting.current = false;
-      setProcessing(false);
+      if (active.current) setProcessing(false);
     }
   };
 
@@ -301,10 +319,10 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
 
       <Button
         onClick={handleSubmit}
-        disabled={processing || !canPay}
+        disabled={processing || isFetching || !canPay}
         className="w-full rounded-xl bg-[#C42D00] hover:bg-[#A42700] text-white font-semibold py-6 text-base"
       >
-        {processing ? "Processing…" : loadingPaymentConfig ? "Loading…" : `Pay Online · ₦${amountDue.toLocaleString()}`}
+        {processing ? "Processing…" : loadingPaymentConfig || isFetching ? "Loading…" : `Pay Online · ₦${amountDue.toLocaleString()}`}
       </Button>
     </div>
   );

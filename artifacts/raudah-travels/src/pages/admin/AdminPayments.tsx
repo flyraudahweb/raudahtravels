@@ -1,7 +1,7 @@
 import { useSearch } from "wouter";
 import { RecordPanel } from "@/components/admin/RecordPanel";
 import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useListPayments, getListPaymentsQueryKey, useVerifyPayment } from "@workspace/api-client-react";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -41,6 +41,35 @@ const METHOD_CONFIG: Record<string, { label: string; icon: string; bg: string }>
 };
 
 const OUTSTANDING_PAGE_SIZE = 100;
+
+async function readJsonSafe(r: Response): Promise<Record<string, any>> {
+  const raw = await r.text().catch(() => "");
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isPdfProofUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return url.startsWith("data:application/pdf") || /\.pdf(?:$|[?#])/i.test(url);
+}
+
+function invalidatePaymentRelatedQueries(qc: ReturnType<typeof useQueryClient>) {
+  qc.invalidateQueries({ queryKey: ["/api/payments"] });
+  qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+  qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+  qc.invalidateQueries({ queryKey: ["payments", "booking"] });
+  qc.invalidateQueries({ queryKey: ["/api/bookings"] });
+  qc.invalidateQueries({ queryKey: ["admin-visa"] });
+  qc.invalidateQueries({ queryKey: ["wallet-approvals"] });
+  qc.invalidateQueries({ queryKey: ["admin-ai-registrations"] });
+  qc.invalidateQueries({ queryKey: ["/api/admin/overview"] });
+  qc.invalidateQueries({ queryKey: ["admin-overview"] });
+}
 
 /* ─── Types ─────────────────────────────────────────────────────────── */
 
@@ -125,17 +154,21 @@ function OutstandingBalancesTab() {
   const [page, setPage] = useState(1);
 
   // Debounce search
-  const [searchTimer, setSearchTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+  }, []);
   const handleSearch = (val: string) => {
     setSearch(val);
-    if (searchTimer) clearTimeout(searchTimer);
-    const t = setTimeout(() => { setDebouncedSearch(val); setPage(1); }, 300);
-    setSearchTimer(t);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => { setDebouncedSearch(val); setPage(1); }, 300);
   };
 
   // Dialog state
   const [recordBooking, setRecordBooking] = useState<OutstandingBooking | null>(null);
   const [historyBookingId, setHistoryBookingId] = useState<string | null>(null);
+  const recordSubmitLockRef = useRef(false);
+  const recordIdempotencyKeyRef = useRef<string | null>(null);
 
   // Record payment form
   const [rpAmount, setRpAmount] = useState("");
@@ -180,6 +213,7 @@ function OutstandingBalancesTab() {
       proofUrl: string;
       notes: string;
       markVerified: boolean;
+      idempotencyKey?: string;
     }) => {
       const r = await fetch("/api/payments/admin-record", {
         method: "POST",
@@ -187,32 +221,35 @@ function OutstandingBalancesTab() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      const data = await readJsonSafe(r);
       if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        throw new Error(err.error || err.message || "Failed to record payment");
+        throw new Error(data.error || data.message || "Failed to record payment");
       }
-      return r.json();
+      return data;
     },
     onSuccess: () => {
       toast({ title: "Payment recorded ✓" });
-      qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
-      qc.invalidateQueries({ queryKey: ["payments", "booking"] });
-      qc.invalidateQueries({ queryKey: ["/api/payments"] });
-      qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+      invalidatePaymentRelatedQueries(qc);
+      recordIdempotencyKeyRef.current = null;
       setRecordBooking(null);
     },
     onError: (err: Error) => {
       toast({ title: err.message || "Failed to record payment", variant: "destructive" });
     },
+    onSettled: () => {
+      recordSubmitLockRef.current = false;
+    },
   });
 
   const handleRecordSubmit = () => {
-    if (!recordBooking) return;
+    if (!recordBooking || recordSubmitLockRef.current || recordMutation.isPending) return;
     const amount = parseFloat(rpAmount);
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({ title: "Enter a valid amount", variant: "destructive" });
       return;
     }
+    recordSubmitLockRef.current = true;
+    const idempotencyKey = recordIdempotencyKeyRef.current || (recordIdempotencyKeyRef.current = crypto.randomUUID());
     recordMutation.mutate({
       bookingId: recordBooking.id,
       amount,
@@ -221,11 +258,13 @@ function OutstandingBalancesTab() {
       proofUrl: "",
       notes: rpNotes,
       markVerified: rpMarkVerified,
+      idempotencyKey,
     });
   };
 
   const openRecordDialog = (b: OutstandingBooking) => {
     const roundedBal = Math.round(Math.max(0, Number(b.balance || 0)) * 100) / 100;
+    recordIdempotencyKeyRef.current = crypto.randomUUID();
     setRecordBooking(b);
     setRpAmount(roundedBal > 0 ? roundedBal.toFixed(2) : "");
     setRpMethod("cash");
@@ -238,6 +277,12 @@ function OutstandingBalancesTab() {
   const bookings = outstandingQuery.data?.bookings || [];
   const totalResults = outstandingQuery.data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(totalResults / OUTSTANDING_PAGE_SIZE));
+
+  useEffect(() => {
+    if (!outstandingQuery.isLoading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [outstandingQuery.isLoading, page, totalPages]);
 
   const HISTORY_STATUS = STATUS_CONFIG;
 
@@ -425,7 +470,7 @@ function OutstandingBalancesTab() {
       )}
 
       {/* ─── Record Payment Dialog ───────────────────────────────────── */}
-      <Dialog open={!!recordBooking} onOpenChange={o => { if (!o) setRecordBooking(null); }}>
+      <Dialog open={!!recordBooking} onOpenChange={o => { if (!o && !recordMutation.isPending && !recordSubmitLockRef.current) { recordIdempotencyKeyRef.current = null; setRecordBooking(null); } }}>
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
             <DialogTitle className="font-black text-[#0F172A]">Record Payment</DialogTitle>
@@ -640,16 +685,50 @@ export default function AdminPayments() {
   const [filterArchived, setFilterArchived] = useState(false);
 
   useEffect(() => {
+    const paramStatus = new URLSearchParams(routeSearch).get("status");
+    if (paramStatus && ["all", "pending", "verified", "rejected", "refunded"].includes(paramStatus)) {
+      setStatusFilter(paramStatus);
+      setPage(1);
+    }
+  }, [routeSearch]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(search.trim());
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
 
+  // Convert legacy data:application/pdf URIs to Blob URLs for CSP compatibility (object-src blob:)
+  const [proofBlobUrl, setProofBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!viewingProof || !viewingProof.startsWith("data:application/pdf")) {
+      setProofBlobUrl(null);
+      return undefined;
+    }
+    try {
+      const commaIdx = viewingProof.indexOf(",");
+      if (commaIdx < 0) return undefined;
+      const b64 = viewingProof.slice(commaIdx + 1);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      setProofBlobUrl(url);
+      return () => URL.revokeObjectURL(url);
+    } catch {
+      setProofBlobUrl(null);
+      return undefined;
+    }
+  }, [viewingProof]);
+
   // Reinstate rejected payment state
   const [reinstateId, setReinstateId] = useState<string | null>(null);
   const [reinstateReason, setReinstateReason] = useState("");
   const [isReinstating, setIsReinstating] = useState(false);
+  const verifyLockRef = useRef(false);
+  const reinstateLockRef = useRef(false);
 
   /* ── Tab state ── */
   const [activeTab, setActiveTab] = useState<"all" | "outstanding">("all");
@@ -689,34 +768,44 @@ export default function AdminPayments() {
   const totalPages = Math.max(1, Math.ceil(totalPayments / PAGE_SIZE));
   const paginatedPayments = payments;
 
+  useEffect(() => {
+    if (!isLoading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [isLoading, page, totalPages]);
+
+  const isAutomatedMethod = reviewingPayment?.method === "paystack" || reviewingPayment?.method === "wallet";
+
   const handleVerify = async (action: "verified" | "rejected") => {
-    if (!verifyingId || isGatewayVerifying || verifyPayment.isPending) return;
-    if (action === "verified" && reviewingPayment?.method === "wallet") return;
+    if (!verifyingId || verifyLockRef.current || isGatewayVerifying || verifyPayment.isPending) return;
+    if (reviewingPayment?.method === "wallet") return;
+    if (action === "rejected" && reviewingPayment?.method === "paystack") return;
     if (action === "verified" && reviewingPayment?.method === "paystack") {
+      verifyLockRef.current = true;
       setIsGatewayVerifying(true);
       try {
         const response = await fetch("/api/payments/paystack/verify", {
           method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ reference: reviewingPayment.reference }),
         });
-        const result = await response.json();
-        if (!response.ok || !result.verified) throw new Error(result.error || "Gateway verification failed");
+        const result = await readJsonSafe(response);
+        if (!response.ok || !result.verified) throw new Error(result.error || result.message || "Gateway verification failed");
         toast({ title: "Payment verified with Paystack" });
-        await qc.invalidateQueries({ queryKey: ["/api/payments"] });
-        await qc.invalidateQueries({ queryKey: ["payments", "stats"] });
-        await qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+        invalidatePaymentRelatedQueries(qc);
         setVerifyingId(null); setNotes("");
       } catch (error) {
         toast({ title: "Payment remains unverified", description: error instanceof Error ? error.message : "Try again later", variant: "destructive" });
-      } finally { setIsGatewayVerifying(false); }
+      } finally {
+        verifyLockRef.current = false;
+        setIsGatewayVerifying(false);
+      }
       return;
     }
+    verifyLockRef.current = true;
     verifyPayment.mutate({ id: verifyingId, data: { status: action, notes } }, {
       onSuccess: () => {
         toast({ title: action === "verified" ? "Payment verified ✓" : "Payment rejected" });
-        qc.invalidateQueries({ queryKey: ["/api/payments"] });
-        qc.invalidateQueries({ queryKey: ["payments", "stats"] });
-        qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+        invalidatePaymentRelatedQueries(qc);
         setVerifyingId(null); setNotes("");
       },
       onError: (err: any) => {
@@ -727,11 +816,15 @@ export default function AdminPayments() {
           "Action failed";
         toast({ title: "Action failed", description: serverMsg, variant: "destructive" });
       },
+      onSettled: () => {
+        verifyLockRef.current = false;
+      },
     });
   };
 
   const handleReinstate = async () => {
-    if (!reinstateId || isReinstating) return;
+    if (!reinstateId || reinstateLockRef.current || isReinstating) return;
+    reinstateLockRef.current = true;
     setIsReinstating(true);
     try {
       const res = await fetch(`/api/payments/${reinstateId}/reinstate`, {
@@ -741,18 +834,17 @@ export default function AdminPayments() {
         body: JSON.stringify({ reason: reinstateReason }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: "Failed" }));
-        throw new Error(err.error || "Failed to reinstate");
+        const err = await readJsonSafe(res);
+        throw new Error(err.error || err.message || "Failed to reinstate");
       }
       toast({ title: "Payment reinstated", description: "The payment is now pending review again." });
-      qc.invalidateQueries({ queryKey: ["/api/payments"] });
-      qc.invalidateQueries({ queryKey: ["payments", "stats"] });
-      qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
+      invalidatePaymentRelatedQueries(qc);
       setReinstateId(null);
       setReinstateReason("");
     } catch (e: any) {
       toast({ title: e.message || "Failed to reinstate", variant: "destructive" });
     } finally {
+      reinstateLockRef.current = false;
       setIsReinstating(false);
     }
   };
@@ -986,7 +1078,7 @@ export default function AdminPayments() {
                         {payment.status === "rejected" &&
                           !filterArchived &&
                           !(payment as any).isArchived &&
-                          (payment.method === "bank_transfer" || payment.method === "cash") && (
+                          (payment.method === "bank_transfer" || payment.method === "cash" || payment.method === "ussd") && (
                           <button onClick={() => { setReinstateId(payment.id); setReinstateReason(""); }}
                             className="flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl transition-colors"
                             data-testid={`button-reinstate-${payment.id}`}>
@@ -1056,11 +1148,11 @@ export default function AdminPayments() {
       )}
 
       {/* Review dialog */}
-      <Dialog open={!!verifyingId} onOpenChange={o => { if (!o) { setVerifyingId(null); setNotes(""); } }}>
+      <Dialog open={!!verifyingId} onOpenChange={o => { if (!o && !verifyPayment.isPending && !isGatewayVerifying && !verifyLockRef.current) { setVerifyingId(null); setNotes(""); } }}>
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
             <DialogTitle className="font-black text-[#0F172A]">Review Payment</DialogTitle>
-            <p className="text-[#94A3B8] text-sm mt-0.5">{reviewingPayment?.method === "paystack" ? "Verify this transaction directly with Paystack." : reviewingPayment?.method === "wallet" ? "Wallet credits require a completed wallet debit. Manual approval is unavailable." : "Verify or reject this payment submission"}</p>
+            <p className="text-[#94A3B8] text-sm mt-0.5">{reviewingPayment?.method === "paystack" ? "Verify this transaction directly with Paystack. Online checkouts cannot be manually rejected." : reviewingPayment?.method === "wallet" ? "Wallet credits require a completed wallet debit. Manual approval or rejection is unavailable." : "Verify or reject this payment submission"}</p>
           </DialogHeader>
           <div className="px-6 py-5 space-y-4">
             <div>
@@ -1077,7 +1169,8 @@ export default function AdminPayments() {
                 data-testid="button-confirm-verify">
                 <CheckCircle2 className="w-4 h-4" /> {isGatewayVerifying ? "Checking…" : reviewingPayment?.method === "paystack" ? "Check Paystack" : "Verify"}
               </button>
-              <button onClick={() => handleVerify("rejected")} disabled={verifyPayment.isPending || isGatewayVerifying}
+              <button onClick={() => handleVerify("rejected")} disabled={verifyPayment.isPending || isGatewayVerifying || isAutomatedMethod}
+                title={isAutomatedMethod ? "Paystack and wallet transactions cannot be manually rejected" : undefined}
                 className="flex items-center justify-center gap-2 py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl transition-colors disabled:opacity-50"
                 data-testid="button-confirm-reject">
                 <XCircle className="w-4 h-4" /> Reject
@@ -1093,13 +1186,31 @@ export default function AdminPayments() {
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
             <DialogTitle className="font-black text-[#0F172A]">Payment Receipt</DialogTitle>
           </DialogHeader>
-          <div className="p-6 bg-[#F8FAFC] flex justify-center max-h-[85vh] overflow-y-auto">
-            {viewingProof?.startsWith("data:application/pdf") ? (
-              <object data={viewingProof} type="application/pdf" className="w-full h-[70vh] rounded-lg">
-                <iframe src={viewingProof} className="w-full h-[70vh] border-0 rounded-lg">
-                  This browser does not support PDFs. Please download the PDF to view it.
-                </iframe>
-              </object>
+          <div className="p-6 bg-[#F8FAFC] flex flex-col items-center gap-3 max-h-[85vh] overflow-y-auto">
+            {isPdfProofUrl(viewingProof) ? (
+              (() => {
+                const pdfSrc = viewingProof?.startsWith("data:application/pdf") ? proofBlobUrl : viewingProof;
+                return pdfSrc ? (
+                  <>
+                    <object data={pdfSrc} type="application/pdf" className="w-full h-[65vh] rounded-lg bg-white border border-[#DCE3F0]">
+                      <iframe src={pdfSrc} title="Payment Receipt PDF" className="w-full h-[65vh] border-0 rounded-lg">
+                        This browser does not support inline PDF previews.
+                      </iframe>
+                    </object>
+                    <a
+                      href={pdfSrc}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={viewingProof?.startsWith("data:application/pdf") ? "payment-receipt.pdf" : undefined}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-xs font-bold transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Open / Download PDF
+                    </a>
+                  </>
+                ) : (
+                  <p className="text-sm text-[#64748B] py-8">Could not load PDF receipt preview.</p>
+                );
+              })()
             ) : (
               <img src={viewingProof || ""} alt="Payment Proof" className="max-w-full rounded-lg shadow-sm" />
             )}
@@ -1108,7 +1219,7 @@ export default function AdminPayments() {
       </Dialog>
 
       {/* Reinstate rejected payment dialog */}
-      <Dialog open={!!reinstateId} onOpenChange={o => { if (!o) { setReinstateId(null); setReinstateReason(""); } }}>
+      <Dialog open={!!reinstateId} onOpenChange={o => { if (!o && !isReinstating && !reinstateLockRef.current) { setReinstateId(null); setReinstateReason(""); } }}>
         <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-4 border-b border-[#F1F5F9]">
             <DialogTitle className="font-black text-[#0F172A]">Reinstate Payment</DialogTitle>

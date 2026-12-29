@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useRef, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useState, useRef, type FormEvent } from "react";
 import { useLocation, useSearch } from "wouter";
 import { SignInButton, useUser } from "@clerk/react";
 import { LockKeyhole, ArrowRight } from "lucide-react";
@@ -30,7 +30,10 @@ export default function TravelCheckout({
     [error, setError] = useState(""),
     [previousFare, setPreviousFare] = useState<number>(),
     [busy, setBusy] = useState(false),
-    [config, setConfig] = useState<any>(null);
+    [config, setConfig] = useState<any>(null),
+    [configError, setConfigError] = useState(""),
+    [configLoading, setConfigLoading] = useState(true),
+    [configAttempt, setConfigAttempt] = useState(0);
   const [passportNumbers, setPassportNumbers] = useState<
     Record<number, string>
   >({});
@@ -46,7 +49,6 @@ export default function TravelCheckout({
     setData(null);
     setError("");
     setPreviousFare(undefined);
-    setConfig(null);
     setPassportNumbers({});
     if (!isLoaded || (kind === "hotel" && !isSignedIn)) return;
     const abort = new AbortController();
@@ -107,12 +109,6 @@ export default function TravelCheckout({
         if (!abort.signal.aborted && requestEpoch.current === epoch)
           setError(e.message);
       });
-    ota("/config", undefined, undefined, abort.signal)
-      .then((result) => {
-        if (!abort.signal.aborted && requestEpoch.current === epoch)
-          setConfig(result);
-      })
-      .catch(() => {});
     return () => {
       activeCheckout.current = null;
       requestEpoch.current++;
@@ -127,6 +123,27 @@ export default function TravelCheckout({
     isSignedIn,
     user?.id,
   ]);
+  useEffect(() => {
+    if (!isLoaded || (kind === "hotel" && !isSignedIn)) return;
+    const abort = new AbortController();
+    setConfigLoading(true);
+    setConfigError("");
+    ota("/config", undefined, undefined, abort.signal)
+      .then((result) => {
+        if (!abort.signal.aborted) {
+          setConfig(result);
+          setConfigLoading(false);
+        }
+      })
+      .catch((e: any) => {
+        if (!abort.signal.aborted) {
+          setConfig(null);
+          setConfigError(e instanceof Error ? e.message : "Could not load checkout configuration.");
+          setConfigLoading(false);
+        }
+      });
+    return () => abort.abort();
+  }, [configAttempt, isLoaded, isSignedIn, kind, user?.id]);
   const offer =
     data?.checkoutKey === checkoutKey ? data?.offer || data?.quote : null;
   const passportRequired = Boolean(offer?.passenger_identity_documents_required);
@@ -234,7 +251,7 @@ export default function TravelCheckout({
         navigate(`/travel/bookings/${booking.id}`);
     } catch (e: any) {
       if (requestEpoch.current !== epoch) return;
-      if (nFlight && e instanceof OtaRequestError && e.code === "flight_fare_changed") {
+      if ((nFlight || tpFlight) && e instanceof OtaRequestError && e.code === "flight_fare_changed") {
         try {
           const current = await ota(`/flights/offers/${encodeURIComponent(offerId)}`);
           if (requestEpoch.current !== epoch) return;
@@ -615,7 +632,18 @@ export default function TravelCheckout({
                     ? `Continue at ${money(data.pricing.totalKobo)}` : "Save and continue to payment"}
                   <ArrowRight size={16} />
                 </button>
-                {!salesEnabled && (
+                {configError ? (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                    <span>Could not load checkout settings ({configError}).</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfigAttempt((n) => n + 1)}
+                      className="rounded-lg bg-red-700 px-3 py-1 text-xs font-bold text-white hover:bg-red-800"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : !configLoading && !salesEnabled && (
                   <p className="text-sm text-amber-800">
                     Online sales are currently unavailable. Please contact
                     support.

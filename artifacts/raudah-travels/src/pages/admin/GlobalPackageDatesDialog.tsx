@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { 
   useListPackageDates, 
@@ -47,19 +47,43 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
   const createDate = useCreatePackageDate();
   const updateDate = useUpdatePackageDate();
   const deleteDate = useDeletePackageDate();
+  const saveLockRef = useRef(false);
+  const deleteLockRef = useRef(false);
   
   const [form, setForm] = useState<DateForm | null>(null);
 
+  useEffect(() => {
+    if (!open) setForm(null);
+  }, [open]);
+
   const dates = datesResp?.dates || [];
+
+  const invalidatePackageAndDateQueries = () => {
+    void qc.invalidateQueries({ queryKey: getListPackageDatesQueryKey() });
+    void qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+    void qc.invalidateQueries({ queryKey: ["/api/packages"] });
+    void qc.invalidateQueries({ queryKey: ["packages-for-booking"] });
+    void qc.invalidateQueries({ queryKey: ["packages-active"] });
+    void qc.invalidateQueries({ queryKey: ["pkg-stats"] });
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form) return;
+    if (!form || saveLockRef.current || createDate.isPending || updateDate.isPending) return;
+    if (!form.outbound || !form.returnDate) {
+      toast({ title: "Dates required", description: "Please enter both outbound and return dates.", variant: "destructive" });
+      return;
+    }
+    if (form.returnDate < form.outbound) {
+      toast({ title: "Invalid return date", description: "Return date must be on or after the outbound date.", variant: "destructive" });
+      return;
+    }
+    saveLockRef.current = true;
 
     const data = {
       outbound: form.outbound,
       outboundRoute: form.outboundRoute || "",
-      returnDate: form.returnDate || "",
+      returnDate: form.returnDate,
       returnRoute: form.returnRoute || "",
       airline: form.airline || "",
       islamicDate: form.islamicDate || "",
@@ -69,11 +93,16 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
     const opts = {
       onSuccess: () => {
         toast({ title: form.id ? "Schedule updated" : "Schedule added" });
-        qc.invalidateQueries({ queryKey: getListPackageDatesQueryKey() });
-        qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+        invalidatePackageAndDateQueries();
         setForm(null);
       },
-      onError: () => toast({ title: "Failed to save schedule", variant: "destructive" as const }),
+      onError: (err: any) => {
+        const msg = err?.data?.error || err?.data?.message || (err instanceof Error ? err.message : undefined);
+        toast({ title: "Failed to save schedule", description: msg, variant: "destructive" as const });
+      },
+      onSettled: () => {
+        saveLockRef.current = false;
+      },
     };
 
     if (form.id) {
@@ -84,19 +113,31 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
   };
 
   const handleDelete = (id: string) => {
+    if (deleteLockRef.current || deleteDate.isPending) return;
     if (!confirm("Delete this flight schedule?")) return;
+    deleteLockRef.current = true;
     deleteDate.mutate({ id }, {
       onSuccess: () => {
         toast({ title: "Schedule deleted" });
-        qc.invalidateQueries({ queryKey: getListPackageDatesQueryKey() });
-        qc.invalidateQueries({ queryKey: getListPackagesQueryKey() });
+        invalidatePackageAndDateQueries();
       },
-      onError: () => toast({ title: "Failed to delete", variant: "destructive" as const }),
+      onError: (err: any) => {
+        const msg = err?.data?.error || err?.data?.message || (err instanceof Error ? err.message : undefined);
+        toast({ title: "Failed to delete", description: msg, variant: "destructive" as const });
+      },
+      onSettled: () => {
+        deleteLockRef.current = false;
+      },
     });
   };
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    <Dialog open={open} onOpenChange={(isOpen) => {
+      if (!isOpen && !createDate.isPending && !updateDate.isPending && !deleteDate.isPending) {
+        setForm(null);
+        onClose();
+      }
+    }}>
       <DialogContent className="sm:max-w-4xl max-h-[90vh] overflow-hidden flex flex-col rounded-3xl p-0">
         <div className="p-6 border-b border-[#E2E8F0] flex items-center justify-between bg-white shrink-0">
           <div>
@@ -154,7 +195,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-500 uppercase">Return Date</Label>
-                  <Input type="date" value={form.returnDate} onChange={e => setForm({ ...form, returnDate: e.target.value })} className="rounded-xl h-10" />
+                  <Input type="date" value={form.returnDate} min={form.outbound || undefined} onChange={e => setForm({ ...form, returnDate: e.target.value })} required className="rounded-xl h-10" />
                 </div>
 
                 {(form.outboundRoute !== "KANO-JEDDAH" || form.returnRoute !== "JEDDAH-KANO") && 

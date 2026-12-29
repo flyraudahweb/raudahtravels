@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from "react";
+import { useLocation } from "wouter";
 
 const retryKey = "flyraudah:last-module-reload";
 const moduleError = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css|loading chunk .+ failed/i;
@@ -17,11 +18,17 @@ function canReload() {
   }
 }
 
-export default class RouteErrorBoundary extends Component<{ children: ReactNode }> {
+class RouteErrorBoundaryInner extends Component<{ children: ReactNode; resetKey: string }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+
+  componentDidUpdate(prevProps: { children: ReactNode; resetKey: string }) {
+    if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ failed: false });
+    }
   }
 
   componentDidCatch(error: Error) {
@@ -51,4 +58,9 @@ export default class RouteErrorBoundary extends Component<{ children: ReactNode 
       </main>
     );
   }
+}
+
+export default function RouteErrorBoundary({ children }: { children: ReactNode }) {
+  const [location] = useLocation();
+  return <RouteErrorBoundaryInner resetKey={location}>{children}</RouteErrorBoundaryInner>;
 }

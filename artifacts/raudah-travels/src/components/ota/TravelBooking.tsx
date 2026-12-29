@@ -7,7 +7,7 @@ import {
 import { Link, useSearch } from "wouter";
 import { SignInButton, useUser } from "@clerk/react";
 import { CheckCircle2, Clock3, Printer, RefreshCw } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookingSteps,
   BookingStatus,
@@ -34,7 +34,8 @@ type FlightFareQuote = {
 
 export default function TravelBooking({ bookingId }: { bookingId: string }) {
   const { isLoaded, isSignedIn, user } = useUser(),
-    search = useSearch();
+    search = useSearch(),
+    qc = useQueryClient();
   const { data: profile } = useGetProfile({
     query: { queryKey: getGetProfileQueryKey(), enabled: !!isSignedIn },
   });
@@ -53,8 +54,11 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
     [fareError, setFareError] = useState(""),
     [recoveryCabin, setRecoveryCabin] = useState("");
   function acceptBooking(next: any) {
-    if (activeBookingId.current === next.id)
+    if (activeBookingId.current === next.id) {
       setBooking((previous: any) => newestBooking(previous, next));
+      void qc.invalidateQueries({ queryKey: ["ota", "timeline", bookingId] });
+      void qc.invalidateQueries({ queryKey: ["ota", "my-bookings"] });
+    }
   }
   const timeline = useQuery({
     queryKey: ["ota", "timeline", bookingId],
@@ -66,9 +70,17 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
     queryKey: ["ota", "public-config"],
     queryFn: () => ota("/config"),
   });
+  useEffect(() => {
+    const handlePageShow = () => {
+      actionInFlight.current = false;
+      setBusy(false);
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
   async function runAction(
     request: () => Promise<any>,
-    apply: (data: any) => void,
+    apply: (data: any) => boolean | void,
     handleError?: (error: unknown) => boolean,
   ) {
     if (actionInFlight.current) return;
@@ -76,13 +88,16 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
     actionInFlight.current = true;
     setBusy(true);
     setError("");
+    let keepLockForRedirect = false;
     try {
       const data = await request();
-      if (requestEpoch.current === epoch) apply(data);
+      if (requestEpoch.current === epoch) {
+        keepLockForRedirect = apply(data) === true;
+      }
     } catch (e: any) {
       if (requestEpoch.current === epoch && !handleError?.(e)) setError(e.message);
     } finally {
-      if (requestEpoch.current === epoch) {
+      if (requestEpoch.current === epoch && !keepLockForRedirect) {
         actionInFlight.current = false;
         setBusy(false);
       }
@@ -120,10 +135,11 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
     };
   }, [bookingId, isSignedIn, user?.id]);
   useEffect(() => {
-    if (!isSignedIn || !new URLSearchParams(search).has("reference")) return;
+    const params = new URLSearchParams(search);
+    if (!isSignedIn || !(params.has("reference") || params.has("trxref"))) return;
     void runAction(
       () => ota(`/bookings/${bookingId}/complete`, {}),
-      (data) => acceptBooking(data.booking),
+      (data) => { acceptBooking(data.booking); },
     );
   }, [bookingId, search, isSignedIn, user?.id]);
   useEffect(() => {
@@ -156,7 +172,13 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
   async function pay() {
     await runAction(
       () => ota(`/bookings/${bookingId}/pay`, {}),
-      (data) => window.location.assign(data.authorizationUrl),
+      (data) => {
+        if (data?.authorizationUrl) {
+          window.location.assign(data.authorizationUrl);
+          return true;
+        }
+        return false;
+      },
       handlePayError,
     );
   }
@@ -196,7 +218,11 @@ export default function TravelBooking({ bookingId }: { bookingId: string }) {
       setFareReview(undefined);
       return ota(`/bookings/${bookingId}/pay`, {});
     }, (data) => {
-      if (data) window.location.assign(data.authorizationUrl);
+      if (data?.authorizationUrl) {
+        window.location.assign(data.authorizationUrl);
+        return true;
+      }
+      return false;
     }, (error) => {
       setFareQuote(undefined);
       if (handlePayError(error)) return showFareError(error);

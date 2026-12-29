@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { VisaApp } from "./AdminVisaManagement";
 
@@ -67,6 +67,7 @@ export function DocumentDelivery({
   const [channel, setChannel] = useState(
     initial === "telegram" ? "telegram" : "whatsapp",
   );
+  const sendLockRef = useRef(false);
   const delivery = useMutation({
     mutationFn: async (kind: string) => {
       const response = await fetch(
@@ -78,10 +79,22 @@ export function DocumentDelivery({
           body: JSON.stringify({ version: visa.updatedAt, kind, channel }),
         },
       );
-      const result = await response.json();
+      const raw = await response.text().catch(() => "");
+      let result: Record<string, any> = {};
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") result = parsed;
+        } catch {
+          // Non-JSON proxy error (e.g. 502/504 HTML)
+        }
+      }
       if (!response.ok)
-        throw new Error(result.error || "Please refresh and try again.");
-      return result.message as string;
+        throw new Error(result.error || result.message || "Please refresh and try again.");
+      return (result.message as string) || "Delivery requested.";
+    },
+    onSettled: () => {
+      sendLockRef.current = false;
     },
   });
   if (
@@ -118,6 +131,7 @@ export function DocumentDelivery({
             className="mb-1 block w-full rounded-lg bg-primary px-2 py-2 text-white disabled:opacity-50"
             disabled={delivery.isPending}
             onClick={() => {
+              if (sendLockRef.current || delivery.isPending) return;
               if (
                 window.confirm(
                   "Send the saved " +
@@ -128,8 +142,11 @@ export function DocumentDelivery({
                     (channel === "whatsapp" ? "WhatsApp" : "Telegram") +
                     "?",
                 )
-              )
+              ) {
+                if (sendLockRef.current || delivery.isPending) return;
+                sendLockRef.current = true;
                 delivery.mutate(kind);
+              }
             }}
           >
             Send {kind}

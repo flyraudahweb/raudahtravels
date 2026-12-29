@@ -314,7 +314,7 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
       {/* Upload area */}
       {pilgrims.length < maxPilgrims && (
         <div className="border-2 border-dashed border-[#2D3199]/30 rounded-2xl bg-[#F8FAFF] p-6">
-          <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={handleFiles} className="hidden" />
+          <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handleFiles} className="hidden" />
           <div className="flex flex-col items-center gap-3">
             {isProcessing ? (
               <>
@@ -539,15 +539,15 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
                 <div className="flex items-center gap-4">
                   <div className="flex-1">
                     <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("passportCopyUrl", "Passport Copy")}</Label>
-                    <Input type="file" accept="image/*,.pdf" disabled={uploading || isProcessing}
+                    <Input type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.pdf" disabled={uploading || isProcessing}
                       onChange={e => replaceDocument(e, selected.id, "passportCopyUrl")} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
                   </div>
                   {selected.passportCopyUrl && (
                     <div className="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center overflow-hidden border border-[#DCE3F0]">
-                      {selected.passportCopyUrl.startsWith("data:image") ? (
-                        <img src={selected.passportCopyUrl} alt="Passport" className="w-full h-full object-cover" />
-                      ) : (
+                      {selected.passportCopyUrl.startsWith("data:application/pdf") || /\.pdf(?:$|[?#])/i.test(selected.passportCopyUrl) ? (
                         <span className="text-[8px] font-bold text-gray-500">PDF</span>
+                      ) : (
+                        <img src={selected.passportCopyUrl} alt="Passport" className="w-full h-full object-cover" />
                       )}
                     </div>
                   )}
@@ -557,7 +557,7 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
                 <div className="flex items-center gap-4">
                   <div className="flex-1">
                     <Label className="text-[10px] font-bold text-[#64748B] uppercase">{lbl("profilePhotoUrl", "Profile Photo (Passport size)")}</Label>
-                    <Input type="file" accept="image/*" disabled={uploading || isProcessing}
+                    <Input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading || isProcessing}
                       onChange={e => replaceDocument(e, selected.id, "profilePhotoUrl")} className="rounded-xl text-xs cursor-pointer bg-white file:bg-[#EEF0FF] file:text-[#2D3199] file:font-bold file:border-0 file:rounded-lg file:mr-2 file:px-2 file:py-1" />
                   </div>
                   {selected.profilePhotoUrl && (
@@ -638,20 +638,17 @@ export default function BatchPassportUpload({ initialPilgrims = [], maxPilgrims 
               alert(`Please fill in the name for all pilgrims. ${invalid.length} pilgrim(s) are missing names.`);
               return;
             }
-            // Validate passport copy
-            const noPassport = ready.filter(p => !p.passportCopyUrl);
-            if (noPassport.length > 0) {
-              setSelectedPilgrim(noPassport[0].id);
-              alert(`${noPassport.length} pilgrim(s) are missing a passport copy. Please upload passport documents for all pilgrims.`);
-              return;
+            // Validate passport copy only when required by formConfig (or when no formConfig is provided)
+            const requirePassportCopy = !formConfig || (show("passportCopyUrl") && formConfig("passportCopyUrl").required);
+            if (requirePassportCopy) {
+              const noPassport = ready.filter(p => !p.passportCopyUrl);
+              if (noPassport.length > 0) {
+                setSelectedPilgrim(noPassport[0].id);
+                alert(`${noPassport.length} pilgrim(s) are missing a passport copy. Please upload passport documents for all pilgrims.`);
+                return;
+              }
             }
-            // Validate profile photo
-            const noPhoto = ready.filter(p => !p.profilePhotoUrl);
-            if (noPhoto.length > 0) {
-              setSelectedPilgrim(noPhoto[0].id);
-              alert(`${noPhoto.length} pilgrim(s) are missing a profile photo. Please upload profile photos for all pilgrims.`);
-              return;
-            }
+            // Note: profilePhotoUrl can be cropped from the passport in the next Details step, so do not block proceeding here.
             // Check passport expiry for each pilgrim
             const expired = ready.filter(p => {
               if (!p.passportExpiry) return false;

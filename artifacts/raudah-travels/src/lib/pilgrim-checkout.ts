@@ -1,3 +1,16 @@
+import * as ReactQuery from "@tanstack/react-query";
+
+export function useOptionalQueryClient(): ReactQuery.QueryClient | null {
+  try {
+    if ("useQueryClient" in ReactQuery && typeof ReactQuery.useQueryClient === "function") {
+      return ReactQuery.useQueryClient();
+    }
+  } catch {
+    // Isolated tests may mock @tanstack/react-query without useQueryClient.
+  }
+  return null;
+}
+
 type Settlement = {
   payment: { id: string; bookingId: string; reference: string; amount: number; method: "paystack"; status: "verified"; createdAt: string };
   balance: { totalPrice: number; amountPaid: number; status: string; archived: boolean };
@@ -15,8 +28,17 @@ export async function packagePayment(action: "initialize" | "verify", body: obje
     method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body), signal: AbortSignal.timeout(65000),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Check your booking before retrying.");
+  const raw = await response.text().catch(() => "");
+  let data: Record<string, any> = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") data = parsed;
+    } catch {
+      // Non-JSON upstream proxy error (e.g. 502/504 HTML)
+    }
+  }
+  if (!response.ok) throw new Error(data.error || data.message || "Check your booking before retrying.");
   return data;
 }
 

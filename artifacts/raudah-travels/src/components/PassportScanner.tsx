@@ -214,7 +214,9 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
   const [pendingCrop, setPendingCrop] = useState<{ imageUrl: string; result: PassportScanResult; bbox?: BBox | null } | null>(null);
   const [cropOrigin, setCropOrigin] = useState<'ai' | 'error' | 'recrop'>('ai');
   const [crop, setCrop] = useState<Crop>();
+  const [cropLoadError, setCropLoadError] = useState(false);
   const [isUploadingCrop, setIsUploadingCrop] = useState(false);
+  const confirmCropLockRef = useRef(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
   const reset = () => {
@@ -233,6 +235,9 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
   const openManualCrop = (origin: 'error' | 'recrop') => {
     if (!lastPassportImage) return;
     setCropOrigin(origin);
+    setCrop(undefined);
+    setCropLoadError(false);
+    setPhotoUploadError(false);
     setPendingCrop({
       imageUrl: lastPassportImage,
       result: {},                              // empty – won't overwrite existing form data
@@ -311,6 +316,9 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
       // Always show crop dialog if onProfilePhoto is provided — even on AI failure
       if (onProfilePhoto) {
         setCropOrigin('ai');
+        setCrop(undefined);
+        setCropLoadError(false);
+        setPhotoUploadError(false);
         setPendingCrop({
           imageUrl: passportDataUrl,
           result,
@@ -332,14 +340,32 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
     }
   };
 
+  const closeCropWithoutPhoto = () => {
+    if (isUploadingCrop || confirmCropLockRef.current) return;
+    if (cropOrigin === "ai" && pendingCrop) {
+      applyScan(pendingCrop.result);
+      setExtractedName(
+        aiExtractionFailed
+          ? "Enter passport details manually"
+          : (`${pendingCrop.result.firstName} ${pendingCrop.result.lastName}`.trim() || "Passport scanned")
+      );
+      setStatus("done");
+    } else if (cropOrigin === "error") {
+      setStatus("idle");
+    }
+    setCropLoadError(false);
+    setPhotoUploadError(false);
+    setPendingCrop(null);
+  };
+
   const renderCropDialog = () => (
-    <Dialog open={!!pendingCrop} onOpenChange={() => { /* forced — cannot dismiss */ }}>
+    <Dialog open={!!pendingCrop} onOpenChange={(open) => { if (!open && cropLoadError) closeCropWithoutPhoto(); }}>
       <DialogContent
         className="max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0 [&>button]:hidden"
-        onInteractOutside={(e: Event) => e.preventDefault()}
-        onEscapeKeyDown={(e: KeyboardEvent) => e.preventDefault()}
+        onInteractOutside={(e: Event) => { if (!cropLoadError) e.preventDefault(); }}
+        onEscapeKeyDown={(e: KeyboardEvent) => { if (!cropLoadError) e.preventDefault(); }}
       >
-        <DialogHeader className="p-5 pb-3">
+        <DialogHeader className="p-5 pb-3 shrink-0">
           <DialogTitle className="text-lg font-black text-[#0F172A] flex items-center gap-2">
             <CropIcon className="w-5 h-5 text-[#2D3199]" />
             Crop Profile Picture
@@ -351,48 +377,61 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
           </DialogDescription>
         </DialogHeader>
 
-        <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center relative min-h-[300px]">
-          {pendingCrop && (
+        <div className="bg-[#1e293b] border-y border-[#334155] p-4 flex justify-center items-center relative min-h-[200px]">
+          {cropLoadError ? (
+            <div role="alert" className="text-center text-white/90 space-y-2 p-5 max-w-sm">
+              <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+              <p className="text-sm font-bold">Could not load this image for cropping</p>
+              <p className="text-xs text-white/75">
+                This file format (such as HEIC) or corrupted image cannot be displayed by your browser. Close this dialog and upload a JPG, PNG, or WebP photo separately.
+              </p>
+            </div>
+          ) : pendingCrop && (
             <ReactCrop
               crop={crop}
               onChange={(_, percentCrop) => setCrop(percentCrop)}
               aspect={portraitAspect}
-              className="max-h-[60vh]"
+              className="max-h-[55dvh]"
               keepSelection
             >
               <img
                 ref={imgRef}
                 src={pendingCrop.imageUrl}
                 alt="Passport"
-                className="max-w-full max-h-[60vh] object-contain rounded-lg shadow-xl"
+                className="max-w-full max-h-[55dvh] object-contain rounded-lg shadow-xl"
                 onLoad={(e) => {
                   const img = e.currentTarget;
+                  if (!img.naturalWidth || !img.naturalHeight) {
+                    setCropLoadError(true);
+                    setCrop(undefined);
+                    return;
+                  }
+                  setCropLoadError(false);
                   setCrop(portraitCrop(pendingCrop.bbox, img.naturalWidth, img.naturalHeight));
+                }}
+                onError={() => {
+                  setCropLoadError(true);
+                  setCrop(undefined);
                 }}
               />
             </ReactCrop>
           )}
         </div>
 
-        <DialogFooter className="p-4 bg-white flex items-center justify-end">
+        <DialogFooter className="p-4 bg-white flex flex-wrap items-center justify-end gap-2 shrink-0">
           {photoUploadError && (
             <p role="alert" className="mr-auto text-sm text-destructive">Could not save the photo. Retry the upload or close this window and upload it manually.</p>
           )}
-          {requirePrivateUpload && (
-            <Button type="button" variant="outline" disabled={isUploadingCrop} onClick={() => {
-              if (cropOrigin === "ai" && pendingCrop) applyScan(pendingCrop.result);
-              setStatus(cropOrigin === "error" ? "idle" : "done");
-              setPhotoUploadError(false);
-              setPendingCrop(null);
-            }}>
-              Upload photo separately
-            </Button>
-          )}
+          <Button type="button" variant="outline" disabled={isUploadingCrop} onClick={closeCropWithoutPhoto}>
+            {requirePrivateUpload ? "Upload photo separately" : "Cancel / Upload separately"}
+          </Button>
           <Button
             type="button"
-            disabled={isUploadingCrop}
+            disabled={isUploadingCrop || cropLoadError || !crop || !crop.width || !crop.height}
             onClick={async () => {
-              if (pendingCrop && imgRef.current && crop) {
+              if (confirmCropLockRef.current || isUploadingCrop || cropLoadError) return;
+              if (pendingCrop && imgRef.current && crop && imgRef.current.naturalWidth > 0) {
+                confirmCropLockRef.current = true;
                 let keepCropOpen = false;
                 try {
                   setIsUploadingCrop(true);
@@ -417,6 +456,7 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
                     setPhotoUploadError(true);
                   }
                 } finally {
+                  confirmCropLockRef.current = false;
                   setIsUploadingCrop(false);
                   if (!keepCropOpen && cropOrigin === 'ai') {
                     applyScan(pendingCrop.result);
@@ -430,7 +470,10 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
                     setStatus("idle");
                   }
                   // recrop: just update photo, don't change status
-                  if (!keepCropOpen) setPendingCrop(null);
+                  if (!keepCropOpen) {
+                    setCropLoadError(false);
+                    setPendingCrop(null);
+                  }
                 }
               }
             }}
@@ -453,7 +496,7 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
       <>
       {uploadWarning}
       <div className="flex flex-wrap items-center gap-2">
-        <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+        <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleFile} />
 
         {status === "done" && aiExtractionFailed ? (
           <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-900">
@@ -513,7 +556,7 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
   return (
     <>
     <div className={`rounded-2xl overflow-hidden transition-all ${status === "dismissed" ? "border border-[#E2E8F0]" : "border-2 border-dashed border-[#2D3199]/30 bg-[#F8FAFF]"}`}>
-      <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+      <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleFile} />
 
       {/* Dismissed — collapsed strip */}
       {status === "dismissed" && (

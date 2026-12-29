@@ -171,7 +171,7 @@ export default function AgentBookings() {
         for (const key of ["reference", "trxref", "paidBookingId"]) url.searchParams.delete(key);
         window.history.replaceState(window.history.state, "", url);
       }
-      await Promise.all(["agent-clients-bookings", "agent-clients"].map(key =>
+      await Promise.all(["agent-clients-bookings", "agent-clients", "wallet-approvals", "agent-wallet"].map(key =>
         queryClient.invalidateQueries({ queryKey: [key] })));
     } catch {
       toast({ title: "Payment confirmation pending", description: "Check this payment before paying again." });
@@ -180,6 +180,15 @@ export default function AgentBookings() {
       setChecking(false);
     }
   }
+
+  useEffect(() => {
+    const handlePageShow = () => {
+      onlinePaymentInFlight.current = false;
+      setOpeningOnline(null);
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   useEffect(() => {
     if (!returned || checkedReturn.current) return;
@@ -191,16 +200,23 @@ export default function AgentBookings() {
     if (onlinePaymentInFlight.current || (returned && (!returned.bookingId || returned.bookingId === bookingId))) return;
     onlinePaymentInFlight.current = true;
     setOpeningOnline(bookingId);
+    let redirecting = false;
     try {
       if (await openAgentPackagePayment(bookingId)) {
         toast({ title: "Payment verified" });
-        await queryClient.invalidateQueries({ queryKey: ["agent-clients-bookings"] });
+        await Promise.all(["agent-clients-bookings", "agent-clients", "wallet-approvals"].map(key =>
+          queryClient.invalidateQueries({ queryKey: [key] })));
+      } else {
+        // Hosted Paystack redirect initiated — keep lock engaged until pageshow bfcache restore.
+        redirecting = true;
       }
     } catch (error) {
       toast({ title: "Checkout unavailable", description: error instanceof Error ? error.message : "Check the booking before trying again.", variant: "destructive" });
     } finally {
-      onlinePaymentInFlight.current = false;
-      setOpeningOnline(null);
+      if (!redirecting) {
+        onlinePaymentInFlight.current = false;
+        setOpeningOnline(null);
+      }
     }
   }
   // Record Payment state
@@ -218,6 +234,9 @@ export default function AgentBookings() {
   const [historyBookingId, setHistoryBookingId] = useState<string | null>(null);
   const [historyData, setHistoryData] = useState<PaymentRecord[] | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const historyAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => { historyAbortRef.current?.abort(); }, []);
 
   // Agent wallet balance
   const { data: walletData } = useQuery<{ balance: number }>({
@@ -292,6 +311,8 @@ export default function AgentBookings() {
           : "Payment has been submitted for admin verification.",
       });
       queryClient.invalidateQueries({ queryKey: ["agent-clients-bookings"] });
+      queryClient.invalidateQueries({ queryKey: ["agent-clients"] });
+      queryClient.invalidateQueries({ queryKey: ["wallet-approvals"] });
       if (isWallet) queryClient.invalidateQueries({ queryKey: ["agent-wallet"] });
       setRecordPayBooking(null);
     } catch (err: any) {
@@ -303,19 +324,24 @@ export default function AgentBookings() {
   };
 
   const openPaymentHistory = async (bookingId: string) => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
     setHistoryBookingId(bookingId);
     setHistoryData(null);
     setHistoryLoading(true);
     try {
-      const res = await fetch(`/api/payments/booking/${bookingId}`, { credentials: "include" });
+      const res = await fetch(`/api/payments/booking/${bookingId}`, { credentials: "include", signal: controller.signal });
       if (!res.ok) throw new Error("Failed to load payment history");
       const json = await res.json();
+      if (controller.signal.aborted) return;
       setHistoryData(json.payments || json || []);
-    } catch {
+    } catch (err: any) {
+      if (err?.name === "AbortError" || controller.signal.aborted) return;
       toast({ title: "Error", description: "Could not load payment history.", variant: "destructive" });
       setHistoryBookingId(null);
     } finally {
-      setHistoryLoading(false);
+      if (!controller.signal.aborted) setHistoryLoading(false);
     }
   };
 
@@ -485,31 +511,33 @@ export default function AgentBookings() {
                           <p className="text-[10px] text-[#94A3B8]">Paid: ₦{b.amountPaid.toLocaleString()}</p>
                           <p className="text-[10px] text-[#94A3B8]">Total: ₦{b.totalPrice.toLocaleString()}</p>
                         </div>
-                        {(b.status === "pending" || b.status === "confirmed") && b.totalPrice > b.amountPaid && (
-                          <div className="flex flex-wrap items-center gap-2 mt-2">
-                            <Button variant="outline" size="sm" disabled={!!openingOnline || checking || !!(returned && (!returned.bookingId || returned.bookingId === b.id))}
-                              className="rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
-                              onClick={() => void payOnline(b.id)}>
-                              <CreditCard className="w-3.5 h-3.5" />
-                              {openingOnline === b.id ? "Opening…" : "Pay full balance online"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              className="bg-[#FF3B00] hover:bg-[#D63200] text-white rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
-                              disabled={checking || !!openingOnline || !!(returned && (!returned.bookingId || returned.bookingId === b.id))} onClick={() => openRecordPayment(b)}
-                            >
-                              <Plus className="w-3.5 h-3.5" /> Add Payment
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1 border-[#E2E8F0] text-[#64748B] hover:text-[#2D3199] hover:border-[#2D3199]/40"
-                              onClick={() => openPaymentHistory(b.id)}
-                            >
-                              <History className="w-3.5 h-3.5" /> View History
-                            </Button>
-                          </div>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          {(b.status === "pending" || b.status === "confirmed") && b.totalPrice > b.amountPaid && (
+                            <>
+                              <Button variant="outline" size="sm" disabled={!!openingOnline || checking || !!(returned && (!returned.bookingId || returned.bookingId === b.id))}
+                                className="rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
+                                onClick={() => void payOnline(b.id)}>
+                                <CreditCard className="w-3.5 h-3.5" />
+                                {openingOnline === b.id ? "Opening…" : "Pay full balance online"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                className="bg-[#FF3B00] hover:bg-[#D63200] text-white rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1"
+                                disabled={checking || !!openingOnline || !!(returned && (!returned.bookingId || returned.bookingId === b.id))} onClick={() => openRecordPayment(b)}
+                              >
+                                <Plus className="w-3.5 h-3.5" /> Add Payment
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="rounded-lg text-[11px] font-bold h-7 px-2.5 gap-1 border-[#E2E8F0] text-[#64748B] hover:text-[#2D3199] hover:border-[#2D3199]/40"
+                            onClick={() => openPaymentHistory(b.id)}
+                          >
+                            <History className="w-3.5 h-3.5" /> View History
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -547,7 +575,7 @@ export default function AgentBookings() {
       )}
 
       {/* Record Payment Dialog */}
-      <Dialog open={!!recordPayBooking} onOpenChange={(open) => { if (!open) setRecordPayBooking(null); }}>
+      <Dialog open={!!recordPayBooking} onOpenChange={(open) => { if (!open && !recordPayLoading && !recordingPayment.current) setRecordPayBooking(null); }}>
         <DialogContent className="sm:max-w-md rounded-2xl">
           <DialogHeader>
             <DialogTitle className="font-black text-[#1C1F66] text-lg flex items-center gap-2">
@@ -680,7 +708,7 @@ export default function AgentBookings() {
                 <Button
                   className={`flex-1 rounded-xl font-black gap-2 ${recordPayMethod === "wallet" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-[#2D3199] hover:bg-[#1C1F66] text-white"}`}
                   onClick={handleSubmitPayment}
-                  disabled={recordPayLoading}
+                  disabled={recordPayLoading || (recordPayMethod === "wallet" && walletBalance < parseFloat(recordPayAmount || "0"))}
                 >
                   {recordPayLoading ? "Processing..." : recordPayMethod === "wallet" ? "Pay from Wallet" : "Submit Payment"}
                 </Button>
