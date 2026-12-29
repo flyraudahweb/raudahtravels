@@ -482,7 +482,7 @@ it("uses the brand gradient without loading hero photography on mobile", async (
   expect(hero.textContent).toContain("Raudah Travel & Tours");
   expect(container.textContent).toContain("Travel search");
 });
-it("provides retry on catalogue errors and preserves deposit and booking routes on detail", async () => {
+it("provides retry on catalogue errors and shows full online payment and preserves booking routes on detail", async () => {
   state.error = true;
   await render(h(Packages));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -493,7 +493,8 @@ it("provides retry on catalogue errors and preserves deposit and booking routes 
   state.error = false;
   await render(h(PackageDetail));
   expect(container.textContent).toContain("Our unchanged package description");
-  expect(container.textContent).toContain("Required Deposit: ₦400,000");
+  expect(container.textContent).toContain("Full payment required online");
+  expect(container.textContent).not.toContain("Required Deposit");
   const policy = container.querySelector("table")!;
   expect(policy.caption?.textContent).toBe("Package cancellation and refund rules");
   expect(policy.tBodies[0].rows).toHaveLength(4);

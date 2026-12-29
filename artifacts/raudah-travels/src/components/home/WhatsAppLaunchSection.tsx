@@ -37,7 +37,11 @@ export function useRegistrationLinks() {
     staleTime: 60_000,
   });
 
-  return channels;
+  if (!channels || channels.enabled === false) return null;
+  return {
+    whatsappUrl: channels.whatsappEnabled && !channels.whatsappSandbox ? channels.whatsappUrl : null,
+    telegramUrl: channels.telegramEnabled ? channels.telegramUrl : null,
+  };
 }
 
 export default function WhatsAppLaunchSection() {
@@ -71,10 +75,8 @@ export default function WhatsAppLaunchSection() {
     });
   };
 
-  const whatsappUrl = channels?.whatsappEnabled ? channels.whatsappUrl : null;
-  const whatsappSandbox = Boolean(channels?.whatsappSandbox);
-  const whatsappStartText = channels?.whatsappStartText || "Join total-lead";
-  const telegramUrl = channels?.telegramEnabled ? channels.telegramUrl : null;
+  const whatsappUrl = channels?.whatsappUrl;
+  const telegramUrl = channels?.telegramUrl;
   const film = isDesktop ? WEB_VIDEO_SRC : MOBILE_VIDEO_SRC;
   const hostedFilm = `https://media.flyraudah.com.ng${film}`;
 
@@ -147,17 +149,18 @@ export default function WhatsAppLaunchSection() {
         <div className="mx-auto max-w-2xl text-center">
           <span className="inline-flex items-center gap-2 rounded-full border border-[#DCE3F0] bg-[#EEF0FF] px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-[#2D3199]">
             <span className="h-2 w-2 rounded-full bg-[#F46421]" />
-            New · WhatsApp &amp; Telegram
+            {whatsappUrl ? (telegramUrl ? "WhatsApp & Telegram" : "WhatsApp") : "Feature preview"}
           </span>
           <h2
             id="whatsapp-launch-heading"
             className="mt-3 text-balance text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl md:text-4xl"
           >
-            Register for Hajj &amp; Umrah inside WhatsApp
+            {whatsappUrl ? "Register for Hajj & Umrah inside WhatsApp" : "See how WhatsApp registration works"}
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 md:text-base">
-            Snap a passport photo, choose your package, and complete payment via
-            Paystack — with instant official receipts and live updates.
+            {whatsappUrl
+              ? "Choose your package, upload your passport and pay securely with Paystack."
+              : "Watch the walkthrough. To book today, choose a package on our website."}
           </p>
         </div>
 
@@ -232,20 +235,11 @@ export default function WhatsAppLaunchSection() {
               className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:border-[#2D3199] hover:text-[#2D3199]"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              Also on Telegram
+              Register on Telegram
             </a>
           )}
         </div>
 
-        {whatsappUrl && whatsappSandbox && /^join\s+/i.test(whatsappStartText) && (
-          <p className="mt-3 text-center text-xs text-slate-500">
-            First time on WhatsApp? Tap Send on{" "}
-            <span className="font-mono font-semibold text-slate-700">
-              {whatsappStartText}
-            </span>
-            , then reply <span className="font-semibold text-slate-700">Hi</span> to begin.
-          </p>
-        )}
       </div>
     </section>
   );

@@ -108,6 +108,8 @@ def run_case(browser, build, out, size, case, baseline_only):
             reply = travel_cases.response(case, req.method, url.path, calls)
             if reply is not None:
                 return route.fulfill(json=reply)
+        if case == "contact" and req.method == "POST" and url.netloc == "localhost:4187" and url.path == "/api/contact":
+            return route.fulfill(json={"success": True})
         if req.method != "GET":
             errors.append(f"Unexpected {req.method} {url.path}")
             return route.abort()
@@ -118,6 +120,8 @@ def run_case(browser, build, out, size, case, baseline_only):
             return route.fulfill(body="", content_type="text/css" if req.resource_type == "stylesheet" else "text/plain")
         if req.resource_type == "media":
             return route.fulfill(status=204)
+        if case == "imagery" and url.path == "/api/public/channel-registration":
+            return route.fulfill(json=dict(enabled=True, whatsappEnabled=True, whatsappSandbox=True, whatsappUrl=CHAT))
         if url.path.startswith("/api/"):
             return route.fulfill(json=api(url, case != "disabled", case == "imagery"))
         f = (build / ("index.html" if req.resource_type == "document" else url.path[1:])).resolve()
@@ -243,7 +247,8 @@ def run_case(browser, build, out, size, case, baseline_only):
                 page.locator("#raudah-app-heading").evaluate("el=>el.scrollIntoView({block:'center'})")
                 snap("services")
                 metrics["maxInteractionMs"] = page.evaluate("window.vitals.maxInteractionMs ?? null")
-            elif case == "disabled" and not baseline_only:
+            elif case in ("disabled", "imagery") and not baseline_only:
+                expect(page.locator("#whatsapp-experience")).to_contain_text("Feature preview")
                 expect(page.locator('#whatsapp-experience a[href^="https://wa.me"], a[aria-label="Chat on WhatsApp"]')).to_have_count(0)
         elif case == "catalogue":
             visit("/packages", "article")
@@ -309,6 +314,17 @@ def run_case(browser, build, out, size, case, baseline_only):
         else:
             visit("/"+case, "h1")
             snap("info")
+            if case == "contact" and not baseline_only:
+                form = page.locator("form").filter(has=page.locator("textarea"))
+                form.locator("input").first.fill("QA Traveller")
+                form.locator("textarea").fill("Private booking question")
+                form.get_by_text("Send enquiry").click()
+                expect(form.get_by_role("alert")).to_be_visible()
+                form.locator('input[type="email"]').fill("qa@example.com")
+                form.get_by_text("Send enquiry").click()
+                expect(page.get_by_role("link", name="Open WhatsApp")).to_have_attribute("href", "https://wa.me/2348035378973")
+            if case == "terms" and not baseline_only:
+                expect(page.get_by_text("full outstanding balance", exact=False)).to_be_visible()
     except Exception as exc:
         errors.append(str(exc)[:1000])
         if not page.is_closed():

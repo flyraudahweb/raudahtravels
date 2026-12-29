@@ -1,3 +1,4 @@
+import { publicCategory } from "@/lib/publicPackage";
 import { useRouteMetadata } from "@/lib/routeMetadata";
 import { BookingHelp } from "@/components/BookingHelp";
 import {
@@ -100,7 +101,7 @@ export default function PackageDetail() {
             <div className="flex flex-col justify-between gap-3 md:flex-row md:items-end">
               <div className="min-w-0">
                 <p className="mb-2 text-sm font-bold capitalize text-[#2D3199]">
-                  {packageTypeLabels[pkg.type] ?? pkg.type} · {pkg.category}
+                  {packageTypeLabels[pkg.type] ?? pkg.type} · {publicCategory(pkg)}
                 </p>
                 <h1 className="text-3xl font-bold tracking-tight text-[#1C1F66] wrap-anywhere md:text-4xl">
                   {pkg.name}
@@ -250,7 +251,7 @@ export default function PackageDetail() {
                       ₦{pkg.price.toLocaleString()}
                     </div>
                     <div className="text-sm text-white/85 mt-2">
-                      Required Deposit: ₦{pkg.depositAmount.toLocaleString()}
+                      Full payment required online
                     </div>
                   </div>
 

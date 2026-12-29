@@ -19,9 +19,9 @@ export default function Terms() {
             Bookings and Payments
           </h2>
           <p>
-            All bookings are subject to availability. A deposit is required to
-            secure your spot, with full payment due before the visa processing
-            deadline.
+            Bookings are subject to availability. Online package payments through
+            Paystack require the full outstanding balance in one transaction.
+            If you have already paid, check your booking status before paying again.
           </p>
           <h2
             id="package-cancellations"

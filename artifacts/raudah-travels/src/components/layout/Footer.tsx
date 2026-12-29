@@ -1,7 +1,7 @@
 import { Link, useLocation } from "wouter";
 import { Phone, Mail, MapPin, ArrowRight } from "lucide-react";
 import { SiFacebook, SiInstagram, SiX, SiYoutube, SiWhatsapp } from "react-icons/si";
-import { useState } from "react";
+import { publicContact } from "@/lib/publicContact";
 import { useQuery } from "@tanstack/react-query";
 
 const QUICK_LINKS = [
@@ -28,23 +28,12 @@ const SOCIAL_DEFS = [
   { key: "youtube",   icon: SiYoutube,   label: "YouTube",    color: "hover:bg-[#FF0000]" },
 ];
 
-const DEF_CONTACT = {
-  phone:    "+234 800 RAUDAH (728-324)",
-  whatsapp: "2348001234567",
-  email:    "info@raudahtravels.com",
-  address:  "14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria",
-};
-
 type SocialLinks  = Record<string, string>;
 type ContactInfo  = { phone?: string; whatsapp?: string; email?: string; address?: string };
-type Badge        = { icon: string; label: string };
-type PubSettings  = { contact_info?: ContactInfo; social_links?: SocialLinks; trust_badges?: Badge[] };
+type PubSettings  = { contact_info?: ContactInfo; social_links?: SocialLinks };
 
 export function Footer() {
   const [location] = useLocation();
-  const [email, setEmail]       = useState("");
-  const [subscribed, setSubscribed] = useState(false);
-
   const { data: pub } = useQuery<PubSettings>({
     queryKey: ["public-settings"],
     queryFn: async () => {
@@ -56,17 +45,9 @@ export function Footer() {
 
   const ci      = pub?.contact_info  ?? {};
   const sl      = pub?.social_links  ?? {};
-  const badges  = pub?.trust_badges ?? [];
-
-  const phone   = ci.phone    || DEF_CONTACT.phone;
-  const whatsapp = ci.whatsapp || DEF_CONTACT.whatsapp;
-  const emailAddr = ci.email  || DEF_CONTACT.email;
-  const address = ci.address  || DEF_CONTACT.address;
-
-  const primaryPhoneHref = phone.split(",")[0].replace(/[^\d+]/g, "") || phone.replace(/\s/g, "");
-  const primaryWhatsappHref = whatsapp.split(",")[0].replace(/\D/g, "") || whatsapp.replace(/\D/g, "");
-
-  const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] || "#" }));
+  const { phones, chats, email: emailAddr, address } = publicContact(ci);
+  const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] }))
+    .filter(({ href }) => typeof href === "string" && /^https:\/\/[^\s/]+/i.test(href));
 
   return (
     <footer className="relative overflow-hidden print:hidden"
@@ -113,20 +94,22 @@ export function Footer() {
               Contact &amp; Offices
             </h3>
             <div className="space-y-2.5 text-xs text-white/75 leading-snug">
-              <a href={`tel:${primaryPhoneHref}`}
+              {phones.map(({ display }) => (
+              <a key={display} href={`tel:${display}`}
                 className="flex items-start gap-2.5 hover:text-white transition-colors group">
                 <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
                   <Phone className="w-3 h-3 text-[#FF3B00]" />
                 </span>
-                <span className="pt-0.5 font-medium break-words">{phone}</span>
-              </a>
-              <a href={`https://wa.me/${primaryWhatsappHref}`} target="_blank" rel="noopener noreferrer"
+                <span className="pt-0.5 font-medium break-words">{display}</span>
+              </a>))}
+              {chats.map(({ digits }) => (
+              <a key={digits} href={`https://wa.me/${digits}`} target="_blank" rel="noopener noreferrer"
                 className="flex items-start gap-2.5 hover:text-white transition-colors group">
                 <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#25D366]/20 transition-colors">
                   <SiWhatsapp className="w-3 h-3 text-[#25D366]" />
                 </span>
-                <span className="pt-0.5 font-medium break-words">WhatsApp: +{whatsapp}</span>
-              </a>
+                <span className="pt-0.5 font-medium break-words">WhatsApp: +{digits}</span>
+              </a>))}
               <a href={`mailto:${emailAddr}`}
                 className="flex items-start gap-2.5 hover:text-white transition-colors group">
                 <span className="w-6 h-6 rounded-lg bg-white/5 border border-white/8 flex items-center justify-center shrink-0 group-hover:bg-[#2D3199]/50 transition-colors">
@@ -209,65 +192,35 @@ export function Footer() {
             </ul>
           </div>
 
-          {/* Newsletter + Social */}
+          {/* Package discovery and social links */}
           <div className="sm:col-span-2 lg:col-span-1">
             <h3 className="text-white font-black text-sm uppercase tracking-widest mb-4 flex items-center gap-2">
               <span className="w-4 h-0.5 bg-[#FF3B00] inline-block" />
-              Stay Updated
+              Plan your trip
             </h3>
             <p className="text-white/75 text-xs leading-relaxed mb-3.5">
-              Get early access to new packages, Hajj dates, and exclusive agent offers.
+              Compare travel dates, package prices and accommodation.
             </p>
-            {subscribed ? (
-              <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-sm font-semibold">
-                <span className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-xs">✓</span>
-                You're subscribed!
-              </div>
-            ) : (
-              <form onSubmit={(e) => { e.preventDefault(); if (email) setSubscribed(true); }}
-                className="flex flex-col gap-2">
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  aria-label="Email for updates"
-                  placeholder="your@email.com"
-                  className="w-full px-4 py-2.5 rounded-xl bg-white/6 border border-white/10 text-white text-base md:text-sm placeholder:text-white/70 focus:outline-none focus:border-[#FF3B00]/50 focus:bg-white/8 transition-all"
-                />
-                <button type="submit"
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 min-h-11 bg-[#C42D00] hover:bg-[#D63200] text-white text-sm font-bold rounded-xl transition-colors">
-                  Subscribe <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            )}
+            <Link href="/packages" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C42D00] px-4 text-sm font-bold text-white">
+              View packages <ArrowRight className="size-4" />
+            </Link>
 
             {/* Dynamic social icons */}
-            <div className="mt-5">
+            {socials.length > 0 && <div className="mt-5">
               <p className="text-white/75 text-[10px] uppercase tracking-widest font-bold mb-2.5">Follow Us</p>
               <div className="flex flex-wrap items-center gap-2">
                 {socials.map(({ icon: Icon, label, href, color }) => (
                   <a key={label} href={href} aria-label={label}
-                    target={href !== "#" ? "_blank" : undefined}
-                    rel={href !== "#" ? "noopener noreferrer" : undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className={`w-11 h-11 rounded-xl bg-white/6 border border-white/8 flex items-center justify-center text-white/75 hover:text-white ${color} hover:border-transparent transition-all duration-200 hover:scale-110`}>
                     <Icon className="w-3.5 h-3.5" />
                   </a>
                 ))}
               </div>
-            </div>
+            </div>}
           </div>
         </div>
-
-        {/* Only display badges configured by Raudah. */}
-        {badges.length > 0 && <div className="flex flex-wrap items-center gap-3 py-6 border-b border-white/8">
-          {badges.map((badge, i) => (
-            <span key={i}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/8 text-white/75 text-xs font-semibold">
-              <span>{badge.icon}</span>
-              {badge.label}
-            </span>
-          ))}
-        </div>}
 
         {/* Bottom bar */}
         <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-6">

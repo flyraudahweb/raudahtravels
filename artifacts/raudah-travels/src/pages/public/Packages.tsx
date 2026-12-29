@@ -1,3 +1,4 @@
+import { publicCategory } from "@/lib/publicPackage";
 import { useState } from "react";
 import {
   useListPackages,
@@ -40,9 +41,7 @@ export default function Packages() {
   const initialType = searchParams.get("type") as "hajj" | "umrah" | null;
 
   const [typeFilter, setTypeFilter] = useState<string>(initialType || "all");
-  const [categoryFilter, setCategoryFilter] = useState<
-    "premium" | "standard" | "budget" | "all"
-  >("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [seasonFilter, setSeasonFilter] = useState<string | "all">("all");
   const [priceRange, setPriceRange] = useState([0, 10_000_000]);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
@@ -62,8 +61,9 @@ export default function Packages() {
     },
   );
 
+  const categories = Array.from(new Set((data?.packages ?? []).map(publicCategory)));
   const packages = (data?.packages ?? []).filter((pkg) => {
-    if (categoryFilter !== "all" && pkg.category !== categoryFilter)
+    if (categoryFilter !== "all" && publicCategory(pkg) !== categoryFilter)
       return false;
     if (seasonFilter !== "all") {
       if (seasonFilter === "hajj" && pkg.type !== "hajj") return false;
@@ -99,7 +99,7 @@ export default function Packages() {
               key={t}
               type="button"
               aria-pressed={typeFilter === t}
-              onClick={() => setTypeFilter(t)}
+              onClick={() => { setTypeFilter(t); setCategoryFilter("all"); }}
               className={`flex min-h-11 items-center justify-between px-2 py-2 rounded-xl text-sm font-medium transition-colors ${
                 typeFilter === t
                   ? "bg-[#EEF0FF] text-[#2D3199]"
@@ -114,7 +114,7 @@ export default function Packages() {
             value={
               ["hajj", "umrah", "all"].includes(typeFilter) ? "" : typeFilter
             }
-            onValueChange={(v) => setTypeFilter(v)}
+            onValueChange={(v) => { setTypeFilter(v); setCategoryFilter("all"); }}
           >
             <SelectTrigger
               aria-label="Other services"
@@ -150,7 +150,7 @@ export default function Packages() {
       <div>
         <p className="text-sm font-semibold text-slate-700 mb-3">Category</p>
         <div className="grid grid-cols-2 gap-1">
-          {(["all", "premium", "standard", "budget"] as const).map((c) => (
+          {["all", ...categories].map((c) => (
             <button
               key={c}
               type="button"
@@ -247,6 +247,7 @@ export default function Packages() {
                     onClick={() => {
                       if (type === "all" && season === "all") return clearAll();
                       setTypeFilter(type);
+                      setCategoryFilter("all");
                       setSeasonFilter(season);
                     }}
                     className="min-h-11 min-w-11 rounded-full border border-[#DCE3F0] bg-white px-2 text-[13px] font-bold text-[#334155] sm:px-4 sm:text-sm hover:border-[#2D3199] focus-visible:outline-offset-[-4px] aria-pressed:border-[#2D3199] aria-pressed:bg-[#2D3199] aria-pressed:text-white">

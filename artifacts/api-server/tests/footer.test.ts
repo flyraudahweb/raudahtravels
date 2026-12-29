@@ -50,7 +50,7 @@ describe("Public Footer layout and alignment", () => {
     expect(inner.className).not.toContain("container");
   });
 
-  it("places phone numbers, WhatsApp, and offices in a separate Contact & Offices column alongside Brand, Packages, Support, and Stay Updated", async () => {
+  it("places phone numbers, WhatsApp, and offices in a separate Contact & Offices column alongside Brand, Packages, Support, and Plan your trip", async () => {
     await act(async () => root.render(h(Footer)));
     const footer = container.querySelector("footer")!;
     const topGrid = footer.querySelector(".grid") as HTMLElement;
@@ -60,10 +60,14 @@ describe("Public Footer layout and alignment", () => {
     const contactCol = topGrid.children[1] as HTMLElement;
     expect(brandCol.querySelector("a[href^='tel:']")).toBeNull();
     expect(contactCol.textContent).toContain("Contact & Offices");
+    expect(contactCol.querySelector("a[href='tel:08036264607']")).not.toBeNull();
+    expect(contactCol.querySelector("a[href='https://wa.me/2348034803504']")).not.toBeNull();
+    expect(contactCol.querySelector("a[href='mailto:contact@flyraudah.com.ng']")).not.toBeNull();
+    expect(footer.querySelector("form")).toBeNull();
     expect(contactCol.textContent).toContain("Head Office");
     expect(contactCol.textContent).toContain("Abuja Office");
     expect(contactCol.textContent).toContain("Niger Republic Office");
     expect(contactCol.querySelector("a[href='tel:08034803504']")).not.toBeNull();
-    expect(contactCol.querySelector("a[href='https://wa.me/08035378973']")).not.toBeNull();
+    expect(contactCol.querySelector("a[href='https://wa.me/2348035378973']")).not.toBeNull();
   });
 });

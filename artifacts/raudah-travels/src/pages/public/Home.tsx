@@ -7,7 +7,6 @@ import {
   getListPackagesQueryKey,
 } from "@workspace/api-client-react";
 import {
-  Star,
   MessageCircle,
   Compass, FileUp, CreditCard, FileCheck2, PlaneTakeoff,
   ArrowRight,
@@ -21,30 +20,6 @@ import WhatsAppLaunchSection, { useRegistrationLinks } from "@/components/home/W
 import FeaturedHotelDestinations from "@/components/home/FeaturedHotelDestinations";
 import OtaSearchWidget from "@/components/ota/OtaSearchWidget";
 import ExchangeRates from "@/components/ota/ExchangeRates";
-const TESTIMONIALS = [
-  {
-    name: "Hajiya Fatima Usman",
-    city: "Abuja",
-    rating: 5,
-    text: "Raudah Travels made our Hajj journey absolutely seamless. The hotels were excellent, the guides were knowledgeable, and the team was always reachable. Alhamdulillah, it was a life-changing experience.",
-    trip: "Hajj 2024",
-  },
-  {
-    name: "Alhaji Musa Ibrahim",
-    city: "Kano",
-    rating: 5,
-    text: "I have used other operators before, but Raudah Travels stands apart. Their transparency in pricing and service quality from Lagos to Medina was outstanding. Highly recommended.",
-    trip: "Umrah 2024",
-  },
-  {
-    name: "Dr. Amina Bello",
-    city: "Lagos",
-    rating: 5,
-    text: "My elderly parents needed extra care and Raudah's team went above and beyond. Visa processing was smooth, the group was well-organised, and we felt safe throughout.",
-    trip: "Hajj 2023",
-  },
-];
-
 const HERO_IMAGES = [
   "https://images.pexels.com/photos/28209449/pexels-photo-28209449.jpeg",
   "https://images.pexels.com/photos/26436662/pexels-photo-26436662.jpeg",
@@ -84,7 +59,7 @@ function JourneyStrip() {
 
 export default function Home() {
   const channels = useRegistrationLinks();
-  const chatHref = channels?.whatsappEnabled ? channels.whatsappUrl : null;
+  const chatHref = channels?.whatsappUrl;
   const [featuredType, setFeaturedType] = useState<"all" | "hajj" | "umrah">(
     "all",
   );
@@ -372,120 +347,6 @@ export default function Home() {
         </section>
         <AppSection />
 
-        {/* ── TESTIMONIALS ── */}
-        <section
-          className="relative py-20 md:py-24 overflow-hidden"
-          style={{ background: "#1C1F66" }}
-        >
-          <div className="relative mx-auto w-full max-w-7xl px-4 md:px-8">
-            {/* Header */}
-            <div className="text-center mb-16 max-w-2xl mx-auto">
-              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-white/15 bg-white/8 text-white/70 text-xs font-bold uppercase tracking-widest mb-5">
-                <Star className="w-3 h-3 fill-[#FF3B00] text-[#FF3B00]" />{" "}
-                Testimonials
-              </div>
-              <h2 className="text-4xl md:text-5xl font-black text-white mb-4 leading-tight">
-                What Our Pilgrims Say
-              </h2>
-            </div>
-
-            {Array.isArray(pubSettings?.landing_stats) && pubSettings.landing_stats.length > 0 && (
-              <div className="mb-14 flex flex-wrap items-center justify-center gap-6 md:gap-12">
-                  {pubSettings.landing_stats.map((s: { val: string; label: string }) => (
-                    <div key={s.label} className="text-center">
-                      <p className="text-2xl font-black text-white leading-none">
-                        {s.val}
-                      </p>
-                      <p className="text-white/80 text-xs mt-1 font-medium">
-                        {s.label}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-            )}
-
-            {/* Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
-              {TESTIMONIALS.map((t, i) => (
-                <div
-                  key={i}
-                  className={`relative rounded-3xl p-7 border transition-all duration-300 group ${
-                    i === 1
-                      ? "border-white/20 bg-white/10"
-                      : "border-white/20 bg-white/5"
-                  }`}
-                  style={{ backdropFilter: "blur(12px)" }}
-                >
-                  {/* Featured badge on center card */}
-                  {i === 1 && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 bg-[#C42D00] rounded-full text-white text-[10px] font-black uppercase tracking-wider whitespace-nowrap shadow-[0_4px_12px_rgba(255,59,0,0.4)]">
-                      Most Helpful
-                    </div>
-                  )}
-
-                  {/* Giant quote mark */}
-                  <div
-                    className="text-7xl font-black leading-none mb-2 select-none"
-                    style={{
-                      color:
-                        i === 1
-                          ? "rgba(255,59,0,0.25)"
-                          : "rgba(255,255,255,0.08)",
-                      fontFamily: "Georgia, serif",
-                    }}
-                  >
-                    "
-                  </div>
-
-                  {/* Stars */}
-                  <div className="flex gap-0.5 mb-4">
-                    {Array.from({ length: t.rating }).map((_, j) => (
-                      <Star
-                        key={j}
-                        className="w-4 h-4 fill-[#FF3B00] text-[#FF3B00]"
-                      />
-                    ))}
-                  </div>
-
-                  {/* Quote text */}
-                  <p className="text-white/80 leading-relaxed text-sm mb-7 font-medium">
-                    {t.text}
-                  </p>
-
-                  {/* Author */}
-                  <div className="flex items-center gap-3 pt-5 border-t border-white/10">
-                    <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-lg shrink-0 shadow-lg ${
-                        i === 0
-                          ? "bg-gradient-to-br from-[#2D3199] to-[#4C56B8]"
-                          : i === 1
-                            ? "bg-gradient-to-br from-[#FF3B00] to-[#FF6B35]"
-                            : "bg-gradient-to-br from-[#1C1F66] to-[#2D3199]"
-                      } text-white`}
-                    >
-                      {t.name.charAt(0)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-white text-sm leading-tight truncate">
-                        {t.name}
-                      </p>
-                      <p className="text-white/80 text-xs mt-0.5">{t.city}</p>
-                    </div>
-                    <span
-                      className={`text-[10px] font-bold px-3 py-1.5 rounded-full shrink-0 ${
-                        i === 1
-                          ? "bg-white/10 text-white border border-[#FF3B00]/30"
-                          : "bg-white/8 text-white/60 border border-white/10"
-                      }`}
-                    >
-                      {t.trip}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
       </main>
 
       <Footer />

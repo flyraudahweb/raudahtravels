@@ -1,3 +1,4 @@
+import { publicContact } from "@/lib/publicContact";
 import { useState } from "react";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
@@ -31,12 +32,10 @@ export default function Contact() {
 
   const ci      = pub?.contact_info  ?? {};
   const sl      = pub?.social_links  ?? {};
-  const phone   = ci.phone    || "+234 800 RAUDAH (728-324)";
-  const whatsapp = ci.whatsapp || "2348001234567";
-  const email   = ci.email    || "info@raudahtravels.com";
-  const address = ci.address  || "14 Admiralty Way, Lekki Phase 1, Lagos, Nigeria";
+  const { phones, chats, email, address } = publicContact(ci);
 
-  const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] || "#" }));
+  const socials = SOCIAL_DEFS.map(s => ({ ...s, href: sl[s.key] }))
+    .filter(({ href }) => typeof href === "string" && /^https:\/\/[^\s/]+/i.test(href));
 
   const search = useSearch();
   const [form, setForm] = useState<FormState>(() => {
@@ -49,7 +48,7 @@ export default function Contact() {
     };
   });
   const { toast } = useToast();
-  const [sent, setSent] = useState(false);
+  const [followUp, setFollowUp] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -61,6 +60,10 @@ export default function Contact() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!form.name.trim() || !form.message.trim() || (!form.phone.trim() && !form.email.trim())) {
+      setSubmitError("Enter your name, message and either a phone number or an email address.");
+      return;
+    }
     setSubmitError(null);
     setSubmitting(true);
     try {
@@ -70,23 +73,20 @@ export default function Contact() {
         body: JSON.stringify({
           name: form.name,
           email: form.email || null,
-          phone: form.phone || null,
+          phone: form.phone.trim() || null,
           subject: form.subject,
           message: form.message,
         }),
       });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const msg = errData?.error || errData?.message || "Could not send your message. Please try again.";
+      const response = await res.json().catch(() => ({}));
+      if (!res.ok || response?.success !== true) {
+        const msg = response?.error || response?.message || "Could not send your message. Please try again.";
         setSubmitError(msg);
         toast({ title: "Message not sent", description: msg, variant: "destructive" });
         return;
       }
-      const text = encodeURIComponent(
-        `Assalamu Alaikum! My name is ${form.name}.\nSubject: ${form.subject}\n\nMessage: ${form.message}\n\nPhone: ${form.phone || "—"}\nEmail: ${form.email || "—"}`
-      );
-      window.open(`https://wa.me/${whatsapp}?text=${text}`, "_blank");
-      setSent(true);
+      // Avoid copying private form fields into a third-party URL.
+      setFollowUp("https://wa.me/" + chats[0].digits);
     } catch {
       const msg = "Network error — could not send your message. Please check your connection and try again.";
       setSubmitError(msg);
@@ -97,26 +97,26 @@ export default function Contact() {
   };
 
   const METHODS = [
-    {
+    ...phones.map(({ display }) => ({
       icon: Phone,
       label: "Call Us",
-      value: phone,
+      value: display,
       sub: "Mon – Sat, 8am – 6pm",
-      href: `tel:${phone.replace(/\s/g, "")}`,
+      href: `tel:${display}`,
       color: "bg-[#EEF0FF]",
       iconColor: "text-[#2D3199]",
       accent: "#2D3199",
-    },
-    {
+    })),
+    ...chats.map(({ digits }) => ({
       icon: MessageCircle,
       label: "WhatsApp",
-      value: `+${whatsapp}`,
+      value: `+${digits}`,
       sub: "Quick responses",
-      href: `https://wa.me/${whatsapp}`,
+      href: `https://wa.me/${digits}`,
       color: "bg-[#F0FDF4]",
       iconColor: "text-[#25D366]",
       accent: "#25D366",
-    },
+    })),
     {
       icon: Mail,
       label: "Email Us",
@@ -171,9 +171,9 @@ export default function Contact() {
       {/* ── CONTACT METHODS ── */}
       <section className="py-20 bg-white">
         <div className="mx-auto max-w-7xl px-4 md:px-8">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 max-w-5xl mx-auto">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-5 max-w-5xl mx-auto ${METHODS.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
             {METHODS.map((m) => (
-              <a key={m.label} href={m.href}
+              <a key={m.href} href={m.href}
                 target={m.href.startsWith("http") ? "_blank" : undefined}
                 rel={m.href.startsWith("http") ? "noopener noreferrer" : undefined}
                 className="group flex flex-col gap-4 p-6 rounded-2xl border border-[#DCE3F0] hover:border-[#2D3199]/30 hover:-translate-y-1 hover:shadow-[0_8px_32px_rgba(45,49,153,0.12)] transition-all bg-white">
@@ -201,19 +201,20 @@ export default function Contact() {
               <div className="mb-8">
                 <p className="text-[#2D3199] text-sm font-bold uppercase tracking-widest mb-1">Reach Out</p>
                 <h2 className="text-2xl font-black text-[#0F172A]">Send Us a Message</h2>
-                <p className="text-[#64748B] text-sm mt-1">We'll respond via WhatsApp within a few hours.</p>
+                <p className="text-[#64748B] text-sm mt-1">Include a phone number or email so our team can reply.</p>
               </div>
 
-              {sent ? (
+              {followUp ? (
                 <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">
                   <div className="w-16 h-16 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center">
                     <CheckCircle2 className="w-8 h-8 text-emerald-500" />
                   </div>
                   <div>
                     <p className="text-lg font-black text-[#0F172A] mb-1">Message Sent!</p>
-                    <p className="text-[#64748B] text-sm">We've opened WhatsApp with your message. Jazakallahu Khayran.</p>
+                    <p className="text-[#64748B] text-sm">Our team has received your enquiry. You can also chat with us directly.</p>
+                    <a className="mt-3 inline-flex min-h-11 items-center font-semibold text-[#2D3199] underline" href={followUp} target="_blank" rel="noopener noreferrer">Open WhatsApp</a>
                   </div>
-                  <Button onClick={() => { setSent(false); setSubmitError(null); }} variant="outline" className="rounded-xl border-[#DCE3F0]">
+                  <Button onClick={() => { setFollowUp(""); setForm({ name: "", email: "", phone: "", subject: "General Enquiry", message: "" }); setSubmitError(null); }} variant="outline" className="rounded-xl border-[#DCE3F0]">
                     Send Another
                   </Button>
                 </div>
@@ -259,10 +260,10 @@ export default function Contact() {
                   )}
                   <Button type="submit" disabled={submitting}
                     className="min-h-11 w-full bg-[#C42D00] hover:bg-[#D63200] text-white font-bold py-6 rounded-xl gap-2 shadow-[0_4px_20px_rgba(255,59,0,0.35)] hover:-translate-y-0.5 transition-all disabled:opacity-60">
-                    <Send className="w-4 h-4" /> {submitting ? "Sending…" : "Send via WhatsApp"}
+                    <Send className="w-4 h-4" /> {submitting ? "Sending…" : "Send enquiry"}
                   </Button>
                   <p className="text-xs text-[#94A3B8] text-center">
-                    Your message will open in WhatsApp for a fast, personal response.
+                    You can open WhatsApp after sending your enquiry.
                   </p>
                 </form>
               )}
@@ -299,20 +300,20 @@ export default function Contact() {
               </div>
 
               {/* Social Links */}
-              <div className="bg-white rounded-2xl border border-[#DCE3F0] p-6">
+              {socials.length > 0 && <div className="bg-white rounded-2xl border border-[#DCE3F0] p-6">
                 <h3 className="font-black text-[#0F172A] text-sm mb-4">Follow Us</h3>
                 <div className="grid grid-cols-2 gap-3">
                   {socials.map(({ icon: Icon, label, href, color }) => (
                     <a key={label} href={href}
-                      target={href !== "#" ? "_blank" : undefined}
-                      rel={href !== "#" ? "noopener noreferrer" : undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl ${color} text-white text-xs font-bold hover:opacity-90 hover:scale-[1.02] transition-all`}>
                       <Icon className="w-3.5 h-3.5 shrink-0" />
                       {label}
                     </a>
                   ))}
                 </div>
-              </div>
+              </div>}
 
               {/* Quick CTA */}
               <div className="rounded-2xl p-6 text-white"

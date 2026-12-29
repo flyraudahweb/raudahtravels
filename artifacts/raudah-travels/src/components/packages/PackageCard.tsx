@@ -1,3 +1,4 @@
+import { publicCategory } from "@/lib/publicPackage";
 import { Link } from "wouter";
 import { useUser } from "@clerk/react";
 import type { TravelPackage } from "@workspace/api-client-react";
@@ -43,7 +44,7 @@ export default function PackageCard({
             <Star size={16} className="text-[#2D3199]" aria-hidden="true" />
             {pkg.starRating} Star
           </span>
-          <span className="capitalize">{pkg.category}</span>
+          <span className="capitalize">{publicCategory(pkg)}</span>
           {pkg.season && <span>{pkg.season}</span>}
         </div>
         <h3 className="text-xl font-bold leading-snug text-[#1C1F66]">
@@ -149,9 +150,9 @@ export default function PackageCard({
               </span>
               <span className="text-xs text-slate-500">per person</span>
             </p>
-            {pkg.depositAmount > 0 && !closed && (
+            {!closed && (
               <p className="mt-1 text-xs text-slate-600">
-                Deposit · ₦{pkg.depositAmount.toLocaleString()}
+                Full payment online
               </p>
             )}
             {detailed && pkg.agentDiscount > 0 && (
