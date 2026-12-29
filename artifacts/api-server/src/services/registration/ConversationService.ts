@@ -6,7 +6,7 @@ import {
   aiRegistrationAuditTable,
   type AiRegistrationSession,
 } from "@workspace/db";
-import { and, eq, gt, lt, ne, sql, or, desc } from "drizzle-orm";
+import { and, eq, gt, lt, lte, isNull, ne, sql, or, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 export type AiChannel = "whatsapp" | "telegram";
@@ -31,6 +31,7 @@ export const TRANSIENT_UI_KEYS = new Set([
   "flightDateMenu",
   "packageDateSkipped",
   "awaitingBulkCount",
+  "umrahPartySize",
   "awaitingAgentSelect",
   "agentSearchQuery",
   "agentPage",
@@ -48,6 +49,26 @@ async function newExpiry(): Promise<Date> {
   return new Date(Date.now() + (await getRegistrationConfig()).sessionTtlHours * 60 * 60 * 1000);
 }
 
+async function lockChat(channel: AiChannel, channelUserId: string) {
+  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${channel}:${channelUserId}`}, 0))`);
+}
+
+// Check replays under the same lock as session creation. A late retry of
+// /new, /cancel or a confirmation must not open or resume another draft.
+export async function beginInboundTurn(channel: AiChannel, channelUserId: string, messageId: string) {
+  await lockChat(channel, channelUserId);
+  const [existing] = await db.select({ session: aiRegistrationSessionsTable })
+    .from(aiRegistrationMessagesTable)
+    .innerJoin(aiRegistrationSessionsTable, eq(aiRegistrationSessionsTable.id, aiRegistrationMessagesTable.sessionId))
+    .where(and(
+      eq(aiRegistrationMessagesTable.channelMessageId, `${channel}:${messageId}`),
+      eq(aiRegistrationSessionsTable.channel, channel),
+      eq(aiRegistrationSessionsTable.channelUserId, channelUserId),
+    )).limit(1);
+  if (existing) return { session: existing.session, deduped: true };
+  return { session: await findOrCreateLocked(channel, channelUserId, false), deduped: false };
+}
+
 /**
  * Find the active (collecting, unexpired) session for a channel user, or
  * create a new one. This is the resume entry point every inbound message
@@ -58,7 +79,11 @@ export async function getOrCreateSession(
   channelUserId: string,
   startNextPilgrim = false,
 ): Promise<AiRegistrationSession> {
-  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${channel}:${channelUserId}`}, 0))`);
+  await lockChat(channel, channelUserId);
+  return findOrCreateLocked(channel, channelUserId, startNextPilgrim);
+}
+
+async function findOrCreateLocked(channel: AiChannel, channelUserId: string, startNextPilgrim: boolean) {
   if (!startNextPilgrim) {
     const activeTakeover = await db.query.aiRegistrationSessionsTable.findFirst({
       where: and(
@@ -70,17 +95,22 @@ export async function getOrCreateSession(
     });
     if (activeTakeover) return activeTakeover;
   }
-  const previous = await db.query.aiRegistrationSessionsTable.findFirst({
-    where: and(eq(aiRegistrationSessionsTable.channel, channel), eq(aiRegistrationSessionsTable.channelUserId, channelUserId)),
-    orderBy: desc(aiRegistrationSessionsTable.createdAt),
-  });
+  // Serialize status/data edits with expiry and staff writes. Wallet audit
+  // inserts use a second connection and must still be able to take KEY SHARE
+  // on the session for their foreign key while this turn awaits them.
+  const [previous] = await db.select().from(aiRegistrationSessionsTable)
+    .where(and(eq(aiRegistrationSessionsTable.channel, channel), eq(aiRegistrationSessionsTable.channelUserId, channelUserId)))
+    .orderBy(desc(aiRegistrationSessionsTable.createdAt)).limit(1).for("no key update");
   if (!startNextPilgrim && previous) {
     if (previous.humanTakeover) return previous;
     if (previous.status === "pending_review") return previous;
     if (previous.status === "collecting" && previous.expiresAt && previous.expiresAt > new Date()) return previous;
-    if (previous.status === "collecting" || previous.status === "expired") {
+    if (previous.status === "expired") return previous;
+    if (previous.status === "collecting") {
       const [expired] = await db.update(aiRegistrationSessionsTable).set({ status: "expired" })
-        .where(eq(aiRegistrationSessionsTable.id, previous.id)).returning();
+        .where(and(eq(aiRegistrationSessionsTable.id, previous.id), eq(aiRegistrationSessionsTable.status, "collecting"),
+          or(isNull(aiRegistrationSessionsTable.expiresAt), lte(aiRegistrationSessionsTable.expiresAt, new Date())))).returning();
+      if (!expired) throw new Error("Registration changed during expiry");
       return expired;
     }
   }
@@ -125,14 +155,6 @@ export async function recordMessage(params: {
   mediaMimeType?: string;
   metadata?: unknown;
 }): Promise<{ created: boolean }> {
-  const [existing] = await db
-    .select({ id: aiRegistrationMessagesTable.id })
-    .from(aiRegistrationMessagesTable)
-    .where(eq(aiRegistrationMessagesTable.channelMessageId, params.channelMessageId))
-    .limit(1);
-
-  if (existing) return { created: false };
-
   const inserted = await db.insert(aiRegistrationMessagesTable).values({
     id: randomUUID(),
     sessionId: params.sessionId,
@@ -194,7 +216,7 @@ export async function mergeCollectedData(
     }
   }
   const missingFields = REQUIRED_FIELDS.filter((f) => !collectedData[f]);
-  const currentStep = nextStep(missingFields, Boolean(collectedData.passportExtracted || collectedData.manualReview));
+  const currentStep = nextStep(missingFields, collectedData);
 
   const [updated] = await db
     .update(aiRegistrationSessionsTable)
@@ -211,11 +233,12 @@ export async function mergeCollectedData(
   return updated;
 }
 
-function nextStep(missingFields: string[], passportExtracted: boolean): AiSessionStep {
+function nextStep(missingFields: string[], data: Record<string, unknown>): AiSessionStep {
+  if (data.umrahPartySize && missingFields.includes("packageId")) return "awaiting_package";
   if (missingFields.includes("fullName")) return "awaiting_name";
   if (missingFields.includes("phone")) return "awaiting_contact";
   if (missingFields.includes("packageId")) return "awaiting_package";
-  if (!passportExtracted) return "awaiting_passport_image";
+  if (!data.passportExtracted && !data.manualReview) return "awaiting_passport_image";
   return "awaiting_confirmation";
 }
 
@@ -269,7 +292,7 @@ export async function recordExtractionResult(
     passportExtracted: true,
   };
   const missingFields = REQUIRED_FIELDS.filter((f) => !collectedData[f]);
-  const currentStep = nextStep(missingFields, true);
+  const currentStep = nextStep(missingFields, collectedData);
 
   const [updated] = await db
     .update(aiRegistrationSessionsTable)
@@ -309,8 +332,9 @@ export async function transitionStatus(
   const [updated] = await db
     .update(aiRegistrationSessionsTable)
     .set({ status, updatedAt: new Date() })
-    .where(eq(aiRegistrationSessionsTable.id, sessionId))
+    .where(and(eq(aiRegistrationSessionsTable.id, sessionId), eq(aiRegistrationSessionsTable.status, current.status)))
     .returning();
+  if (!updated) throw new Error("Registration changed during status transition");
 
   await recordAudit(sessionId, undefined, `status_changed:${status}`, actor);
   return updated;

@@ -7,7 +7,7 @@ import {
   bookingsTable,
   profilesTable,
 } from "@workspace/db";
-import { registrationDb as db, registrationTransaction } from "../registration/database";
+import { registrationDb as db, registrationTransaction, registrationCommitCheckpoint } from "../registration/database";
 import { handleInboundMessage } from "../registration/RegistrationAgentService";
 import { recordMessage } from "../registration/ConversationService";
 import { hasStaffGrant } from "../../lib/bookingAccess";
@@ -141,6 +141,7 @@ export async function processNextJob(): Promise<boolean> {
       // Retain the row lock while reversing partial work and scheduling a retry.
       // Otherwise another worker could claim this job between rollback and backoff.
       await db.execute(sql`SAVEPOINT channel_attempt`);
+      const discardAttemptCallbacks = registrationCommitCheckpoint();
       try {
         const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
         if (job.direction === "inbound") {
@@ -263,6 +264,7 @@ export async function processNextJob(): Promise<boolean> {
         return true;
       } catch (error) {
         await db.execute(sql`ROLLBACK TO SAVEPOINT channel_attempt`);
+        discardAttemptCallbacks();
         return recordFailure(job, error);
       }
     });

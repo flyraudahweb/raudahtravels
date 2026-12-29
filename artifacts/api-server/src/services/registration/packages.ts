@@ -1,8 +1,8 @@
 import { packagesTable, siteSettingsTable } from "@workspace/db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { registrationDb as db } from "./database";
 
-export async function availablePackages() {
+export async function availablePackages(umrahPlaces?: number) {
   const setting = await db.query.siteSettingsTable.findFirst({ where: eq(siteSettingsTable.key, "ai_registration_package_allowlist") });
   let allowlist: string[] | null = null;
   if (setting?.value) {
@@ -16,8 +16,16 @@ export async function availablePackages() {
     price: packagesTable.price,
     type: packagesTable.type,
     pricingOverrides: packagesTable.pricingOverrides,
+    countdownEnabled: packagesTable.countdownEnabled,
+    countdownExpiry: packagesTable.countdownExpiry,
   }).from(packagesTable)
-    .where(and(eq(packagesTable.status, "active"), eq(packagesTable.isActive, true), sql`${packagesTable.currentBookings} < ${packagesTable.capacity}`))
+    .where(and(
+      eq(packagesTable.status, "active"),
+      eq(packagesTable.isActive, true),
+      allowlist === null ? undefined : inArray(packagesTable.id, allowlist),
+      umrahPlaces ? eq(packagesTable.type, "umrah") : undefined,
+      sql`${packagesTable.capacity} - ${packagesTable.currentBookings} >= ${umrahPlaces ?? 1}`,
+    ))
     .orderBy(packagesTable.departureDate, packagesTable.name, packagesTable.id).limit(100);
-  return allowlist === null ? rows : rows.filter((p) => allowlist.includes(p.id));
+  return rows.filter(p => !(p.countdownEnabled && p.countdownExpiry && new Date(p.countdownExpiry) <= new Date()));
 }

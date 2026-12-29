@@ -72,6 +72,17 @@ For automated testing, run `pnpm --filter @workspace/api-server test`. This star
 
 For live chat testing, use a staging deployment or dedicated test package and consenting testers. Send `/start` for a single pilgrim and `/bulk 2` for a group. Review drafts before any approval. **Live approval creates a real booking and consumes capacity**; on production, reject test drafts unless the registration is intended to be real. There is no simulated-approval button in the production admin panel.
 
+## WhatsApp Umrah group requests
+
+In a new WhatsApp chat, send **Umrah for two, please** or **Book Umrah for 2 adults**. The bot lists active Umrah packages with enough places for the requested group of 1–20. It uses configured prices, including applicable agency rates. The totals shown before registration assume adult fares and exclude optional upgrades. For children or infants, ask staff for help with `/human`.
+
+1. Choose a package by number or name. **Luxury** and **Economy** work when they identify one option on the displayed page.
+2. If the package offers departure choices, send a number or a date from the list, such as **18 February**. When several flights share that date, use the number for the correct city and airline.
+3. Enter the first pilgrim’s details, check the summary and confirm. Use a separate passport for each remaining pilgrim. The bot carries the phone, package and selected departure forward.
+4. Each booking has its own reference, availability check and payment. Selecting a group size does not reserve the whole group. Pay the full balance for each booking using its own link. Use `/payment_help` if a link is missing and `/track` for progress.
+
+To test this locally with disposable PostgreSQL and simulated channels and payments, run `pnpm --filter @workspace/api-server exec vitest run tests/twilio-whatsapp-registration.test.ts -t "Umrah request"`.
+
 ## Live smoke checks
 
 - Send `/start` from a consenting test user in each configured channel; select a real active package and upload a test passport image with permission.

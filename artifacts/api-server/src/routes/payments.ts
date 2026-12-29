@@ -971,6 +971,8 @@ router.post("/payments/paystack/initialize", async (req, res) => {
             samePayerAndAmount,
             bookingReference: booking.reference,
             pilgrimName: booking.fullName,
+            ownerId: booking.userId,
+            agentId: booking.agentId,
             action: "check_published" as const,
           };
         }
@@ -1062,9 +1064,20 @@ router.post("/payments/paystack/initialize", async (req, res) => {
           : previousTimeout === 0 || startedAt + previousTimeout * 1000 > Date.now();
         if (attempt.samePayerAndAmount && gateway && sessionActive &&
             packageSalesModeAllowed(verificationMode) && ["abandoned", "failed"].includes(gateway.status)) {
-          const current = await db.query.paymentsTable.findFirst({
-            where: and(eq(paymentsTable.id, payment.id), eq(paymentsTable.status, payment.status),
-              eq(paymentsTable.isArchived, false), isNull(paymentsTable.checkoutRetiredAt)),
+          // The gateway lookup runs outside the lock. Recheck both records
+          // before handing a previously published checkout back to the payer.
+          const current = await db.transaction(async (tx) => {
+            const [latest] = await tx.select().from(bookingsTable)
+              .where(eq(bookingsTable.id, bookingId)).for("update");
+            if (!latest || !canPayPackage(latest) || packageBalanceKobo(latest) !== attempt.balance ||
+                latest.userId !== attempt.ownerId || latest.agentId !== attempt.agentId) return;
+            return tx.query.paymentsTable.findFirst({
+              where: and(eq(paymentsTable.id, payment.id), eq(paymentsTable.status, payment.status),
+                eq(paymentsTable.bookingId, bookingId), eq(paymentsTable.userId, profile.id),
+                eq(paymentsTable.amount, payment.amount), eq(paymentsTable.reference, payment.reference!),
+                eq(paymentsTable.checkoutUrl, payment.checkoutUrl!),
+                eq(paymentsTable.isArchived, false), isNull(paymentsTable.checkoutRetiredAt)),
+            });
           });
           if (current) return send(current);
         }

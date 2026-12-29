@@ -7,7 +7,8 @@ import { maskedPassport, normalizePassport } from "./normalizers";
 import { botText } from "../channels/messageStyle";
 import { textCheck, inspectMedia } from "../payments/slipReader";
 import { checkPayment } from "../payments/channelChecks";
-import { registrationDb as db, runOutsideTransaction } from "./database";
+import { registrationDb as db, registrationTransaction, runOutsideTransaction, afterRegistrationCommit } from "./database";
+import { requestedPlaces, typedDeparture, umrahPartySize, umrahTier } from "./umrahIntent";
 import { getRegistrationConfig, getPublicTelegramUsername } from "./config";
 import { availablePackages } from "./packages";
 import { extractionFields, reviewFieldsSchema } from "./validation";
@@ -93,6 +94,7 @@ import type { NormalizedInboundMessage, OutboundReply } from "../channels/Channe
 import {
   TRANSIENT_UI_KEYS,
   getOrCreateSession,
+  beginInboundTurn,
   recordMessage,
   mergeCollectedData,
   attachPassportImage,
@@ -433,7 +435,7 @@ function effectiveAgentIdFor(
 function hasStartedDraft(session: AiRegistrationSession): boolean {
   if (session.status !== "collecting") return false;
   const data = (session.collectedData as Record<string, any>) || {};
-  return Boolean(data.fullName || data.phone || session.passportImageR2Key || data.bulkId);
+  return Boolean(data.fullName || data.phone || session.passportImageR2Key || data.bulkId || data.umrahPartySize);
 }
 
 async function findBookingByIdOrRef(idOrRef: string) {
@@ -577,6 +579,7 @@ async function syncActorToSession(
 
 function bulkCarryoverFlightPatch(data: Record<string, unknown>): Record<string, unknown> {
   return {
+    ...(data.umrahPartySize ? { umrahPartySize: data.umrahPartySize } : {}),
     ...(typeof data.packageDateId === "string" && data.packageDateId
       ? { packageDateId: data.packageDateId }
       : {}),
@@ -853,6 +856,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor, channel: AiChannel): st
     "• /menu — Show the main menu anytime (keeps your active draft)",
     "• /new or /start — Start a new pilgrim registration (register as many as you need)",
     "• /bulk 3 — Register a group (2–20 pilgrims)",
+    ...(channel === "whatsapp" ? ["• Try “Umrah for two, please” to choose a package before entering names."] : []),
     ...(actor.actorRole === "staff"
       ? [
           "• /for_agent [code or name] — Register on behalf of a Travel Agent",
@@ -932,9 +936,9 @@ function schedulePostCommitPaystackLink(
   const initialBalance = Math.round((Number(booking.totalPrice || 0) - Number(booking.amountPaid || 0)) * 100);
   if (!Number.isFinite(initialBalance) || initialBalance <= 0) return;
 
-  const run = async (attempt = 0) => {
+  const run = async () => {
     try {
-      // Wait for the outer registrationTransaction to commit so rootDb sees the booking row
+      // Reload the balance after commit, outside the chat and booking locks.
       const committed = await rootDb.query.bookingsTable.findFirst({
         where: eq(bookingsTable.id, booking.id),
         columns: {
@@ -953,20 +957,7 @@ function schedulePostCommitPaystackLink(
           specialRequestAddons: true,
         },
       });
-      if (!committed) {
-        if (attempt < 10) {
-          runOutsideTransaction(() => {
-            const retryTimer = setTimeout(() => void run(attempt + 1), 150);
-            retryTimer.unref();
-          });
-        } else {
-          logger.warn(
-            { bookingId: booking.id, sessionId: session.id },
-            "Post-commit Paystack link skipped: booking not visible after retries",
-          );
-        }
-        return;
-      }
+      if (!committed) return;
 
       const checkout = await createChannelPaystackCheckout(committed);
       if (!checkout) {
@@ -1013,10 +1004,7 @@ function schedulePostCommitPaystackLink(
       );
     }
   };
-  runOutsideTransaction(() => {
-    const timer = setTimeout(() => void run(0), 100);
-    timer.unref();
-  });
+  afterRegistrationCommit(() => void run());
 }
 
 /**
@@ -1027,8 +1015,14 @@ function schedulePostCommitPaystackLink(
  * creates an instant booking.
  */
 export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTurnResult> {
+  return registrationTransaction(() => processInboundTurn(msg));
+}
+
+async function processInboundTurn(msg: InboundMessage): Promise<AgentTurnResult> {
+  const turn = await beginInboundTurn(msg.channel, msg.channelUserId, msg.channelMessageId);
+  if (turn.deduped) return turn;
+  let session = turn.session;
   let actor = await resolveChannelActor(msg.channel, msg.channelUserId);
-  let session = await getOrCreateSession(msg.channel, msg.channelUserId);
 
   const rawText = msg.text?.trim() ?? "";
   let effectiveCmd =
@@ -1053,9 +1047,13 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   // Resolve exact menu choices first. Suggestions never run a command or
   // replace pending quick choices, and never interpret uploaded media IDs.
   const typed = msg.type === "text" && effectiveCmd === rawText;
+  const partySize = typed && msg.channel === "whatsapp" &&
+    !sessionDataPre.awaitingDeptInput && !sessionDataPre.awaitingAgentSelect &&
+    !sessionDataPre.awaitingSpecialRequest && !sessionDataPre.activeBookingAction
+    ? umrahPartySize(rawText) : undefined;
   const botName = typed && msg.channel === "telegram" && /^[/@]\w+@/.test(rawText)
     ? getPublicTelegramUsername(await getRegistrationConfig()) : undefined;
-  const parsedCommand = typed ? interpretCommand(rawText, {
+  const parsedCommand = typed && partySize === undefined ? interpretCommand(rawText, {
     staff: isLinkedStaff(actor), hub: canUseBookingHub(actor),
     agent: actor.actorRole === "agent", wallet: actor.canChargeApprovedWallet,
     whatsapp: msg.channel === "whatsapp", botName, paused: session.humanTakeover,
@@ -1155,6 +1153,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       /^\/bulk(?:_custom|\s|$)/i.test(effectiveCmd) ||
       (actor.actorRole === "staff" && (FOR_AGENT_CMD_RE.test(effectiveCmd) || DIRECT_CMD_RE.test(effectiveCmd))) ||
       PKG_DEEPLINK_RE.test(effectiveCmd) ||
+      (partySize !== undefined && partySize >= 1 && partySize <= 20) ||
       ((msg.type === "image" || msg.type === "document") && Boolean(msg.mediaBase64)));
 
   if (wantsNewFromSubmitted) {
@@ -1691,7 +1690,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     const pkgDeepLink = trimmedCmd.match(PKG_DEEPLINK_RE);
     if (pkgDeepLink && session.status === "collecting") {
       const requestedPkgId = pkgDeepLink[1];
-      const pkg = (await availablePackages()).find((p) => p.id === requestedPkgId);
+      const pkg = (await availablePackages(requestedPlaces(sessionDataPre))).find((p) => p.id === requestedPkgId);
       if (!pkg) {
         const built = await buildReplyWithChoices(session, actor, true);
         session = await persistQuickChoices(session, built.quickChoices);
@@ -1708,7 +1707,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       const curData = (session.collectedData as Record<string, unknown>) || {};
       const prunedAddons = await pruneAddonsForPackage(curData.specialRequestAddonIds, pkg.id);
       const alreadyHasPhone = typeof curData.phone === "string" && Boolean(curData.phone.trim());
-      const deepFlightPatch = alreadyHasPhone ? (await resolvePackageDatePatch(pkg.id)).patch : {
+      const deepFlightPatch = alreadyHasPhone || curData.umrahPartySize ? (await resolvePackageDatePatch(pkg.id, requestedPlaces(curData))).patch : {
         packageDateId: undefined, departureCity: undefined, packageDateSkipped: undefined,
         awaitingFlightDate: undefined, flightDatePage: undefined, flightDateMenu: undefined,
       };
@@ -2004,9 +2003,28 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   }
 
   const activeData = (session.collectedData as Record<string, any>) || {};
-  const hasStartedCurrent = Boolean(
-    activeData.fullName || activeData.phone || session.passportImageR2Key || activeData.bulkId,
-  );
+  const hasStartedCurrent = hasStartedDraft(session);
+
+  if (partySize !== undefined && session.status === "collecting") {
+    if (partySize < 1 || partySize > 20) {
+      return { session, deduped: false, reply: { text: "Please choose 1–20 pilgrims, e.g. “Umrah for two”. For a larger group send /human." } };
+    }
+    const inProgress = hasStartedCurrent || activeData.packageId;
+    if (!inProgress) {
+      session = await mergeCollectedData(session.id, {
+        ...CLEAR_MODAL_FLAGS_PATCH,
+        umrahPartySize: partySize,
+        ...(partySize > 1 ? { bulkId: randomUUID(), bulkSize: partySize, bulkIndex: 1 } : {}),
+        packagePage: 0,
+        quickChoices: undefined,
+      });
+    }
+    const built = await buildReplyWithChoices(session, actor);
+    session = await persistQuickChoices(session, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
+    const notice = inProgress && activeData.umrahPartySize !== partySize
+      ? "You already have a registration in progress. Continue below or send /cancel to start over.\n\n" : "";
+    return { session, deduped: false, reply: { ...built.reply, text: notice + (built.reply?.text ?? "Send /status to continue.") } };
+  }
 
   /* ── 3. Flow Control & Staff Agent Selection Commands ────────────────────── */
 
@@ -2249,6 +2267,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         activeBookingAction: undefined,
         awaitingDeptInput: undefined,
         bulkId: undefined,
+        umrahPartySize: undefined,
         bulkSize: undefined,
         bulkIndex: undefined,
         quickChoices: undefined,
@@ -2457,7 +2476,11 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           break;
         case "awaiting_package":
           stepped = await mergeCollectedData(session.id, {
-            phone: undefined,
+            ...(activeData.umrahPartySize
+              ? activeData.fullName || activeData.phone || session.passportImageR2Key
+                ? { umrahPartySize: undefined }
+                : { umrahPartySize: undefined, bulkId: undefined, bulkSize: undefined, bulkIndex: undefined }
+              : { phone: undefined }),
             packagePage: undefined,
             quickChoices: undefined,
             lastFeedback: undefined,
@@ -2769,7 +2792,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       ? /^compare\s+([1-5])\s+(?:and\s+|vs\s+)?([1-5])$/i.exec(trimmedCmd) : null;
     if (compare && !(current.collectedData as Record<string,unknown>)?.awaitingFlightDate) {
       const ids = compare.slice(1).map(key => resolveQuickChoice(current, key));
-      const available = await availablePackages();
+      const available = await availablePackages(requestedPlaces(curData));
       const selected = ids.map(id => available.find(pkg => pkg.id === id));
       if (!selected[0] || !selected[1] || ids[0] === ids[1]) {
         const built = await buildReplyWithChoices(current, actor);
@@ -2797,17 +2820,14 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     }
 
     // Company Q&A interception (never hijacks exact package choices or slash commands other than /ask)
-    const isExactPackageChoice =
-      current.currentStep === "awaiting_package" &&
-      (await availablePackages()).some(
+    const isExactPackageChoice = current.currentStep === "awaiting_package" &&
+      (Boolean(umrahTier(trimmedCmd)) || (await availablePackages(requestedPlaces(curData))).some(
         (pkg) => pkg.id === trimmedCmd || pkg.name.toLowerCase() === trimmedCmd.toLowerCase(),
-      );
+      ));
 
     if (!isExactPackageChoice && isCompanyQuestion(trimmedCmd, current.currentStep, current.status)) {
       const answer = await answerCompanyQuestion(trimmedCmd);
-      const data = (current.collectedData as Record<string, any>) || {};
-      const hasStarted = Boolean(data.fullName || data.phone || current.passportImageR2Key || data.bulkId);
-      if (hasStarted) {
+      if (hasStartedDraft(current)) {
         const built = await buildReplyWithChoices(current, actor);
         current = await persistQuickChoices(current, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
         return {
@@ -2869,7 +2889,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       typeof curData.packageId === "string" &&
       curData.packageId !== "staff_assign"
     ) {
-      const openPackages = await availablePackages();
+      const openPackages = await availablePackages(requestedPlaces(curData));
       if (!openPackages.some((p) => p.id === curData.packageId)) {
         const cleared = await mergeCollectedData(current.id, {
           packageId: undefined,
@@ -2890,9 +2910,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
         return { session: saved, deduped: false, reply: built.reply };
       }
-      if (typeof curData.packageDateId === "string" && curData.packageDateId.trim()) {
-        const { dates } = await getAvailableFlightDates(curData.packageId);
-        if (!dates.some((d) => d.id === curData.packageDateId)) {
+      if (curData.packageDateId || (curData.umrahPartySize && !curData.packageDateSkipped)) {
+        const { dates, groupFull } = await getAvailableFlightDates(curData.packageId, requestedPlaces(curData));
+        if (groupFull || (curData.umrahPartySize && curData.packageDateId && dates.length === 0)) {
+          return reopenGroupPackages(current, actor);
+        }
+        if (curData.packageDateId && !dates.some((d) => d.id === curData.packageDateId)) {
           const cleared = await mergeCollectedData(current.id, {
             packageDateId: undefined,
             departureCity: undefined,
@@ -4841,16 +4864,17 @@ function formatFlightButtonLabel(d: OpenFlightDateRow): string {
   return base.length > 44 ? `${base.slice(0, 41)}...` : base;
 }
 
-async function getAvailableFlightDates(packageId: string | null | undefined): Promise<{
-  pkg: { id: string; name: string; type: string } | null;
+async function getAvailableFlightDates(packageId: string | null | undefined, minPlaces = 1): Promise<{
+  pkg: { id: string; name: string; type: string; price: string } | null;
   dates: OpenFlightDateRow[];
+  groupFull?: boolean;
 }> {
   if (!packageId || packageId === "staff_assign") {
     return { pkg: null, dates: [] };
   }
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, packageId),
-    columns: { id: true, name: true, type: true, capacity: true, currentBookings: true, isActive: true, status: true },
+    columns: { id: true, name: true, type: true, price: true, capacity: true, currentBookings: true, isActive: true, status: true },
   });
   if (!pkg) return { pkg: null, dates: [] };
 
@@ -4886,13 +4910,30 @@ async function getAvailableFlightDates(packageId: string | null | undefined): Pr
     );
 
   const withPlaces = await scheduleAvailability(db, rows);
-  return { pkg, dates: rows.map(row => withPlaces(pkg, row)).filter(d => !("placesLeft" in d) || d.placesLeft !== 0) };
+  const dates = rows.map(row => withPlaces(pkg, row)).filter(d => !("placesLeft" in d) || Number(d.placesLeft) >= minPlaces);
+  return { pkg, dates, groupFull: minPlaces > 1 && rows.length > 0 && !dates.length };
 }
 
-async function resolvePackageDatePatch(packageId: string): Promise<{
+const GROUP_FULL_PATCH = {
+  packageId: undefined, packageDateId: undefined, packageDateSkipped: undefined, departureCity: undefined,
+  awaitingFlightDate: undefined, flightDatePage: undefined, flightDateMenu: undefined,
+  specialRequestAddonIds: undefined, displayedQuote: undefined, confirmed: false,
+  packagePage: 0, quickChoices: undefined,
+  lastFeedback: "No listed departure has enough places for your group. Choose another package or send /human for help.",
+};
+
+async function reopenGroupPackages(session: AiRegistrationSession, actor: ResolvedChannelActor): Promise<AgentTurnResult> {
+  const updated = await mergeCollectedData(session.id, GROUP_FULL_PATCH);
+  const built = await buildReplyWithChoices(updated, actor);
+  const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
+  return { session: saved, deduped: false, reply: built.reply };
+}
+
+async function resolvePackageDatePatch(packageId: string, minPlaces = 1): Promise<{
   patch: Record<string, unknown>;
 }> {
-  const { dates } = await getAvailableFlightDates(packageId);
+  const { dates, groupFull } = await getAvailableFlightDates(packageId, minPlaces);
+  if (groupFull) return { patch: GROUP_FULL_PATCH };
   if (dates.length === 0) {
     return {
       patch: {
@@ -4955,6 +4996,7 @@ function buildFlightDatePickerPayload(params: {
     "",
     ...listLines,
     "",
+    ...(session.channel === "whatsapp" ? ["You can also type a departure date shown above."] : []),
     ...(navHints.length ? [`${navHints.join(" · ")} · Send /back to change package`] : ["Reply with a number above (e.g. 1), or send /back to change package."]),
   ];
 
@@ -4998,7 +5040,8 @@ async function renderFlightDatePicker(
       },
     };
   }
-  const { pkg, dates } = await getAvailableFlightDates(packageId);
+  const { pkg, dates, groupFull } = await getAvailableFlightDates(packageId, requestedPlaces(rawData));
+  if (groupFull) return reopenGroupPackages(session, actor);
   if (!pkg || dates.length === 0) {
     const cleared = await mergeCollectedData(session.id, {
       awaitingFlightDate: undefined,
@@ -5077,7 +5120,8 @@ async function handleFlightDateInput(
     return { session: saved, deduped: false, reply: built.reply };
   }
 
-  const { pkg, dates } = await getAvailableFlightDates(packageId);
+  const { pkg, dates, groupFull } = await getAvailableFlightDates(packageId, requestedPlaces(data));
+  if (groupFull || (data.umrahPartySize && dates.length === 0)) return reopenGroupPackages(session, actor);
 
   if (!pkg || dates.length === 0) {
     const cleared = await mergeCollectedData(session.id, {
@@ -5126,7 +5170,19 @@ async function handleFlightDateInput(
   }
 
   let chosen: OpenFlightDateRow | undefined;
-  if (FD_PICK_CB_RE.test(trimmed)) {
+  const departure = session.channel === "whatsapp" ? typedDeparture(trimmed) : undefined;
+  const displayedIds = Array.isArray(data.flightDateMenu)
+    ? (data.flightDateMenu as unknown[]).filter((v): v is string => typeof v === "string" && v.length > 0)
+    : [];
+  if (departure) {
+    const matches = dates.filter(d => displayedIds.includes(d.id) && d.outbound.slice(0, 10).endsWith(departure));
+    if (matches.length !== 1) {
+      return renderFlightDatePicker(session, actor, matches.length
+        ? "Several flights leave on that date. Reply with the number for your preferred city and airline."
+        : "That departure isn't on this page. Please choose one of the dates below.", curPage);
+    }
+    chosen = matches[0];
+  } else if (FD_PICK_CB_RE.test(trimmed)) {
     chosen = dates.find((d) => flightDateAction(d.id) === trimmed);
     if (!chosen) {
       return renderFlightDatePicker(
@@ -5142,9 +5198,6 @@ async function handleFlightDateInput(
       const idx = Number(numToken) - 1;
       // Pin numbered picks to the exact IDs rendered on screen so closing an earlier
       // departure never silently books the next flight!
-      const displayedIds = Array.isArray(data.flightDateMenu)
-        ? (data.flightDateMenu as unknown[]).filter((v): v is string => typeof v === "string" && v.length > 0)
-        : [];
       if (displayedIds.length > 0) {
         if (idx >= 0 && idx < displayedIds.length) {
           const targetId = displayedIds[idx];
@@ -5157,11 +5210,6 @@ async function handleFlightDateInput(
               0,
             );
           }
-        }
-      } else {
-        const pageDates = dates.slice(curPage * FLIGHT_DATE_PAGE_SIZE, (curPage + 1) * FLIGHT_DATE_PAGE_SIZE);
-        if (idx >= 0 && idx < pageDates.length) {
-          chosen = pageDates[idx];
         }
       }
     }
@@ -5176,6 +5224,10 @@ async function handleFlightDateInput(
     );
   }
 
+  const places = requestedPlaces(data);
+  const groupSummary = places && places > 1 && actor.actorRole === "user" && Number(pkg.price) > 0
+    ? `\n\n${pkg.name} · ${places} pilgrims · ${formatNaira(Number(pkg.price) * places)} before extras. Each pilgrim pays separately.`
+    : "";
   const updated = await mergeCollectedData(session.id, {
     packageDateId: chosen.id,
     departureCity: extractDepartureCity(chosen.outboundRoute),
@@ -5189,7 +5241,7 @@ async function handleFlightDateInput(
     confirmed: false,
     quickChoices: undefined,
     scheduleAirline: chosen.airline ?? null,
-    lastFeedback: `${FLIGHT_SELECTED} ${selectedItinerary(chosen)}`,
+    lastFeedback: `${FLIGHT_SELECTED} ${selectedItinerary(chosen)}${groupSummary}`,
   });
   const built = await buildReplyWithChoices(updated, actor);
   const saved = await persistQuickChoices(updated, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
@@ -7189,7 +7241,7 @@ async function handleNormalUserSmartAutoApprove(
           ...userPkgInfoLines,
           ...userSpecialLines,
           ...(userBalanceNgn > 0
-            ? ["• Your full-amount Paystack payment link is on its way right here.", ...holdNotice(booking.capacityHoldExpiresAt)]
+            ? ["• Your full-amount Paystack payment link will follow here. If it doesn't arrive, send /payment_help.", ...holdNotice(booking.capacityHoldExpiresAt)]
             : ["• No payment is due for this booking."]),
           "",
           `Pilgrim ${bulkData.bulkIndex + 1} of ${bulkData.bulkSize}: Send their passport photo or type their full name.`,
@@ -7215,7 +7267,7 @@ async function handleNormalUserSmartAutoApprove(
         ...(userBalanceNgn > 0
           ? [
               ...holdNotice(booking.capacityHoldExpiresAt),
-              "Your secure full-amount Paystack payment link will arrive right here in a moment. Once paid, your Official Payment Receipt will be sent automatically!",
+              "Your secure full-amount Paystack payment link will follow here. If it doesn't arrive, send /payment_help. Once paid, your Official Payment Receipt will be sent automatically!",
             ]
           : ["No payment is due for this booking."]),
       ].join("\n"),
@@ -7264,7 +7316,7 @@ async function buildReplyContent(
     const buttons = menuButtonsForRole(session.channel, actor, true);
     const reply: OutboundReply = {
       text: data.bulkId
-        ? `All ${data.bulkSize} pilgrims have been submitted for separate staff review${agencyNote}. We'll send each outcome here.\n\nWant to register another pilgrim or ask a question? Tap below anytime.`
+        ? `Pilgrim ${data.bulkIndex} of ${data.bulkSize} submitted for staff review${agencyNote}. We’ll send the outcome here. Send /track to check each registration.\n\nWant to register another pilgrim or ask a question? Tap below anytime.`
         : `Submitted! Your registration is now with our staff for quick review${agencyNote}. We'll message you here once it's approved.\n\nNeed to register another pilgrim or ask about FlyRaudah? Tap a button below or send a new passport photo anytime.`,
       buttons,
     };
@@ -7294,7 +7346,7 @@ async function buildReplyContent(
         (session.currentStep === "awaiting_passport_image" || session.currentStep === "awaiting_confirmation"));
 
     if (needsFlightCheck) {
-      const { pkg, dates } = await getAvailableFlightDates(data.packageId);
+      const { pkg, dates } = await getAvailableFlightDates(data.packageId, requestedPlaces(data));
       if (pkg && dates.length > 0) {
         const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
         const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
@@ -7388,7 +7440,8 @@ async function buildReplyContent(
     }
 
     case "awaiting_package": {
-      const allPkgs = await availablePackages();
+      const places = requestedPlaces(data);
+      const allPkgs = await availablePackages(places);
       const totalPages = Math.max(1, Math.ceil(allPkgs.length / PACKAGE_PAGE_SIZE));
       const requestedPage = Number.isInteger(Number(data.packagePage)) ? Number(data.packagePage) : 0;
       const page = Math.max(0, Math.min(totalPages - 1, requestedPage));
@@ -7403,6 +7456,7 @@ async function buildReplyContent(
             if (quote && quote.netPrice < quote.basePrice) {
               return {
                 pkg: p,
+                unitPrice: quote.netPrice,
                 displayPrice: `${formatBookingAmount(quote.netPrice)} (Agency rate; std ${formatBookingAmount(quote.basePrice)})`,
                 shortPrice: formatBookingAmount(quote.netPrice),
               };
@@ -7410,13 +7464,18 @@ async function buildReplyContent(
           }
           return {
             pkg: p,
+            unitPrice: basePrice > 0 ? basePrice : undefined,
             displayPrice: formatNaira(p.price),
             shortPrice: formatNaira(p.price),
           };
         }),
       );
 
-      const listLines = quotedOptions.map((item, idx) => `${idx + 1}. ${item.pkg.name} — ${item.displayPrice}`);
+      const listLines = quotedOptions.map((item, idx) => {
+        const offer = `${idx + 1}. ${item.pkg.name} — ${item.displayPrice}`;
+        return places && places > 1 && item.unitPrice !== undefined
+          ? `${offer} each\n   ${formatBookingAmount(item.unitPrice * places)} for ${places}` : offer;
+      });
       listLines.push("0. Let staff choose package");
 
       const navHints: string[] = [];
@@ -7444,10 +7503,15 @@ async function buildReplyContent(
           ? `Agency: ${agentLabel(String(data.agentName || "Selected Agency"), typeof data.agentCode === "string" ? data.agentCode : undefined)}`
           : "";
       const promptLines = [
-        `${feedbackPrefix}Step 3 of 4${bulkTag}${pageTag} — Choose a package by number (or let our staff assign one):`,
+        places
+          ? `${feedbackPrefix}Umrah for ${places} ${places === 1 ? "pilgrim" : "pilgrims"}${pageTag}`
+          : `${feedbackPrefix}Step 3 of 4${bulkTag}${pageTag} — Choose a package by number (or let our staff assign one):`,
         ...(agencyLine ? [agencyLine] : []),
+        ...(places && !options.length ? ["No matching Umrah package is available right now. Send /human for help."] : []),
+        ...(places && options.length ? ["Reply with a package number or name."] : []),
         "",
         ...listLines,
+        ...(places && places > 1 ? ["", "Group totals use adult rates before extras. Each place is held and paid for separately."] : []),
         ...(options.length>1 ? ["", "Type compare 1 2 to compare two packages on this page."] : []),
         ...(navHints.length ? ["", navHints.join(" · ")] : []),
       ];
@@ -7743,16 +7807,16 @@ async function handleTextAnswer(
           lastFeedback: undefined,
         });
       }
-      const pkgs = await availablePackages();
-      const matched = pkgs.find(
-        (p) =>
-          p.id === rawVal ||
-          p.name.toLowerCase() === rawVal.toLowerCase() ||
-          p.name.toLowerCase().includes(rawVal.toLowerCase()),
-      );
+      const pkgs = await availablePackages(requestedPlaces(prevData));
+      const exact = pkgs.filter(p => p.id === rawVal || p.name.toLowerCase() === rawVal.toLowerCase());
+      const candidates = exact.length ? exact : pkgs.filter(p => p.name.toLowerCase().includes(rawVal.toLowerCase()));
+      const matched = candidates.length === 1 ? candidates[0] : undefined;
+      if (candidates.length > 1) {
+        return mergeCollectedData(session.id, { lastFeedback: "Several packages match. Send the full package name or type edit package to choose by number." });
+      }
       if (matched) {
         const pruned = await pruneAddonsForPackage(prevData.specialRequestAddonIds, matched.id);
-        const { patch: flightPatch } = await resolvePackageDatePatch(matched.id);
+        const { patch: flightPatch } = await resolvePackageDatePatch(matched.id, requestedPlaces(prevData));
         return mergeCollectedData(session.id, {
           packageId: matched.id,
           specialRequestAddonIds: pruned,
@@ -7808,7 +7872,14 @@ async function handleTextAnswer(
 
   switch (session.currentStep) {
     case "awaiting_name": {
-      if (!reviewFieldsSchema.safeParse({ fullName: trimmed }).success) {
+      // Late confirmation taps can arrive after a group advances to the next pilgrim.
+      if (/^(?:please\s+)?(?:book\s+)?umrah?\s+(?:package\s+)?for\b/i.test(trimmed)) {
+        return mergeCollectedData(session.id, {
+          lastFeedback: "For an adult group, try “Umrah for 2”. For children, infants or other arrangements, send /human.",
+        });
+      }
+      if (msg.type === "button" || typedDeparture(trimmed) || /^(yes|confirm|y|instant_book|agent_instant_book|use_my_phone|pkg_next|pkg_prev|[0-9]+[.)]?|[a-f0-9-]{36})$/i.test(trimmed) ||
+          FD_PICK_CB_RE.test(trimmed) || umrahTier(trimmed) || !reviewFieldsSchema.safeParse({ fullName: trimmed }).success) {
         return mergeCollectedData(session.id, {
           lastFeedback: "Please enter the pilgrim's full name (at least 2 letters), or send a photo of the passport data page.",
         });
@@ -7846,7 +7917,7 @@ async function handleTextAnswer(
         !contactData.packageDateId &&
         !contactData.packageDateSkipped
       ) {
-        const resolved = await resolvePackageDatePatch(contactData.packageId);
+        const resolved = await resolvePackageDatePatch(contactData.packageId, requestedPlaces(contactData));
         deepFlightPatch = resolved.patch;
       }
       return mergeCollectedData(session.id, {
@@ -7859,7 +7930,8 @@ async function handleTextAnswer(
 
     case "awaiting_package": {
       const data = (session.collectedData as Record<string, unknown>) || {};
-      const allPkgs = await availablePackages();
+      const places = requestedPlaces(data);
+      const allPkgs = await availablePackages(places);
       const totalPages = Math.max(1, Math.ceil(allPkgs.length / PACKAGE_PAGE_SIZE));
       const curPage = Math.max(
         0,
@@ -7894,30 +7966,17 @@ async function handleTextAnswer(
         });
       }
 
-      // Direct numeric selection fallback (1..5 on current page, allowing "1." / "1)")
-      if (/^[1-9]\d?$/.test(pkgChoiceToken)) {
-        const idx = Number(pkgChoiceToken) - 1;
-        const pagePkgs = allPkgs.slice(curPage * PACKAGE_PAGE_SIZE, (curPage + 1) * PACKAGE_PAGE_SIZE);
-        if (idx >= 0 && idx < pagePkgs.length) {
-          const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, pagePkgs[idx].id);
-          const { patch: flightPatch } = await resolvePackageDatePatch(pagePkgs[idx].id);
-          return mergeCollectedData(session.id, {
-            packageId: pagePkgs[idx].id,
-            specialRequestAddonIds: pruned,
-            packagePage: undefined,
-            quickChoices: undefined,
-            lastFeedback: undefined,
-            ...flightPatch,
-          });
-        }
-      }
-
-      const selected = allPkgs.find(
-        (p) => p.id === trimmed || p.name.toLowerCase() === trimmed.toLowerCase(),
-      );
+      // Numeric replies have already been resolved against the menu sent to the
+      // traveller. Never use a fresh array index after availability changes.
+      const tier = umrahTier(trimmed);
+      const displayed = new Set(Array.from({ length: PACKAGE_PAGE_SIZE }, (_, i) => resolveQuickChoice(session, String(i + 1))));
+      const matches = tier
+        ? allPkgs.filter(p => displayed.has(p.id) && p.name.toLowerCase().split(/[^a-z]+/).includes(tier))
+        : allPkgs.filter(p => p.id === trimmed || p.name.toLowerCase() === trimmed.toLowerCase());
+      const selected = matches.length === 1 ? matches[0] : undefined;
       if (selected) {
         const pruned = await pruneAddonsForPackage(data.specialRequestAddonIds, selected.id);
-        const { patch: flightPatch } = await resolvePackageDatePatch(selected.id);
+        const { patch: flightPatch } = await resolvePackageDatePatch(selected.id, places);
         return mergeCollectedData(session.id, {
           packageId: selected.id,
           specialRequestAddonIds: pruned,
@@ -7929,7 +7988,9 @@ async function handleTextAnswer(
       }
 
       return mergeCollectedData(session.id, {
-        lastFeedback: "Please reply with a package number from the list (e.g. 1), the package name, or 0 to let staff choose.",
+        lastFeedback: matches.length > 1
+          ? "Several packages match. Please reply with the number of the one you want."
+          : "Please reply with a package number from the list (e.g. 1), the package name, or 0 to let staff choose.",
       });
     }
 

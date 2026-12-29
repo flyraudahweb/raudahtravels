@@ -2347,6 +2347,25 @@ describe("package checkout consistency", () => {
     expect(pkg.currentBookings).toBe(0);
   });
 
+  it("prevents two web tabs reserving the same passport and allows another traveller or a cancelled retry", async () => {
+    const packageId = await packageWithCapacity(5);
+    const book = (passportNumber: string) => legacyRequest("/bookings", "user", {
+      packageId, checkoutId: randomUUID(), fullName: "Example Guest", passportNumber,
+    });
+    const tabs = await Promise.all([book("A-1234567"), book("a1234567")]);
+    expect(tabs.map(t => t.status).sort()).toEqual([201, 409]);
+    const first = await tabs.find(t => t.ok)!.json();
+    expect((await legacyRequest("/bookings", "user", {
+      packageId, checkoutId: randomUUID(), fullName: "Parent", passportNumber: "P5555555",
+      children: [{ firstName: "Child", lastName: "Guest", dateOfBirth: "2020-01-01", passportNumber: "P-5555555" }],
+    })).status).toBe(400);
+    const [pkg] = await module.db.select().from(module.packagesTable).where(eq(module.packagesTable.id, packageId));
+    expect(pkg.currentBookings).toBe(1);
+    expect((await book("B1234567")).status).toBe(201);
+    expect((await legacyRequest("/bookings/" + first.id, "user", undefined, "DELETE")).status).toBe(200);
+    expect((await book("A1234567")).status).toBe(201);
+  });
+
   it("saves an entire group once using configured prices, and refuses an incomplete group", async () => {
     const packageId = await packageWithCapacity(2);
     const birth = new Date();
@@ -2447,6 +2466,15 @@ describe("package checkout consistency", () => {
     })).status).toBe(404);
     expect((await legacyRequest("/bookings/" + booking.id, "user", undefined, "DELETE")).status).toBe(409);
     expect((await module.db.select().from(module.paymentsTable).where(eq(module.paymentsTable.bookingId, booking.id)))).toHaveLength(1);
+    vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
+      if (String(url).includes("api.paystack.co/transaction/verify/")) {
+        await module.db.update(module.bookingsTable).set({ amountPaid: "200000" }).where(eq(module.bookingsTable.id, booking.id));
+      }
+      return originalFetch(url, options);
+    });
+    const stale = await initialize();
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).not.toHaveProperty("authorizationUrl");
   });
 
   it("again accepts payment or cancellation after an expired package session is verified unpaid", async () => {

@@ -2,6 +2,7 @@ import { enrolled, accountPhone } from "../lib/accountPhone";
 import { notifyJourney } from "../services/registration/journeyProgress";
 import { canRestoreSeats, departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { childFareNgn } from "../services/registration/pricing";
+import { normalizePassport } from "../services/registration/normalizers";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -324,6 +325,9 @@ router.post("/bookings", async (req, res) => {
   }
   const { packageId, packageDateId, pilgrimCount, pilgrimDetails, notes, children, checkoutId, expectedTotal, specialRequestAddonIds, ...person } = parsed.data;
   const normalizedAddonIds = specialRequestAddonIds ? [...new Set(specialRequestAddonIds)].sort() : [];
+  const passports = [person, ...children].map(p => normalizePassport(p.passportNumber)).filter(Boolean);
+  if (new Set(passports).size !== passports.length)
+    return res.status(400).json({ error: "Each traveller needs a different passport. Check the passport numbers before continuing." });
   const files = await Promise.all([person, ...children].flatMap((traveller) => [
     ownsPrivateDocument(traveller.passportCopyUrl, "passports", profile.id),
     ownsPrivateDocument(traveller.profilePhotoUrl, "photos", profile.id),
@@ -352,6 +356,27 @@ router.post("/bookings", async (req, res) => {
           )
             throw new PackageBookingError("A checkout was already saved. Open My Bookings to review it before paying", 409);
           return existing;
+        }
+      }
+      // Different tabs/devices generate different checkout IDs. The package lock
+      // above serializes these reads with the entire family insert and seat count.
+      // Never merge a changed family or disclose another account's booking.
+      if (passports.length || (person.fullName && person.dateOfBirth)) {
+        const active = await tx.select({
+          passport: bookingsTable.passportNumber,
+          customData: bookingsTable.customData,
+        }).from(bookingsTable).where(and(
+          eq(bookingsTable.userId, profile.id),
+          eq(bookingsTable.packageId, packageId),
+          packageDateId ? eq(bookingsTable.packageDateId, packageDateId) : isNull(bookingsTable.packageDateId),
+          eq(bookingsTable.isArchived, false),
+          inArray(bookingsTable.status, ["pending", "confirmed"]),
+        ));
+        if (active.some(row =>
+          passports.includes(normalizePassport(row.passport)) ||
+          bookingPricing(row.customData).checkoutFingerprint === checkoutFingerprint
+        )) {
+          throw new PackageBookingError("You already have a booking for this traveller on this departure. Open My Bookings to check the balance before paying.");
         }
       }
       if (pkg.status !== "active" || !pkg.isActive ||

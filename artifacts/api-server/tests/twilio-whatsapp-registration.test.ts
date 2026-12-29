@@ -299,6 +299,16 @@ async function drainQueue() {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 describe("unit / adapter layer", () => {
+  it("Umrah request recognises plain booking phrases without interpreting questions or mixed-age prices", async () => {
+    const { umrahPartySize } = await import("../src/services/registration/umrahIntent");
+    expect(umrahPartySize("Umrah for two, please")).toBe(2);
+    expect(umrahPartySize("  Please book UMRAH for 2 adults! ")).toBe(2);
+    expect(umrahPartySize("Umrah for twenty pilgrims")).toBe(20);
+    expect(umrahPartySize("Umrah for one")).toBe(1);
+    for (const text of ["How much is Umrah for two?", "Umrah for 2 children", "Umrah for two and a baby", "Umrah for two?", "Umrah Musa", "/bulk 2"]) {
+      expect(umrahPartySize(text)).toBeUndefined();
+    }
+  });
   it("computes official Twilio HMAC-SHA1 signatures and verifies webhooks strictly", async () => {
     const webhookUrl = "https://flyraudah.test/api/whatsapp/twilio/webhook";
     const params = {
@@ -1143,6 +1153,215 @@ describe("real PostgreSQL + Express E2E layer", () => {
     }
     expect(both).not.toHaveProperty("twilioAuthToken");
     expect(both).not.toHaveProperty("telegramBotToken");
+  });
+
+  it("Umrah request picks a live tier and suitable date, then submits two distinct pilgrims without reusing a passport", async () => {
+    const sender = "2348078112233";
+    const last = () => String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    const sessions = async () => (await dbModule.pool.query(
+      "SELECT * FROM ai_registration_sessions WHERE channel_user_id=$1 ORDER BY created_at", [sender],
+    )).rows;
+    await dbModule.pool.query("UPDATE packages SET capacity=1");
+    await dbModule.pool.query("UPDATE packages SET name='Economy Umrah', price=2700000, capacity=2 WHERE id=$1", [packageIds[0]]);
+    await dbModule.pool.query("UPDATE packages SET name='Luxury Umrah', price=3000000, capacity=2 WHERE id=$1", [packageIds[1]]);
+    await dbModule.pool.query("UPDATE packages SET type='hajj', capacity=20 WHERE id=$1", [packageIds[2]]);
+    await dbModule.pool.query("UPDATE packages SET countdown_enabled=true, countdown_expiry='2021-01-01', capacity=20 WHERE id=$1", [packageIds[3]]);
+    const date = randomUUID();
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, package_id, outbound, outbound_route, return_date, return_route, airline, capacity, status)
+       VALUES ($1, $3, '2027-02-10', 'KANO-JEDDAH', '2027-02-24', 'MADINAH-KANO', 'Air Peace', 1, 'open'),
+              ($2, $3, '2027-02-18', 'ABUJA-MADINAH', '2027-03-04', 'JEDDAH-ABUJA', 'EgyptAir', 2, 'open')`,
+      [randomUUID(), date, packageIds[1]],
+    );
+    await waTurn(sender, "Umrah for two, please");
+    expect(last()).toContain("Umrah for 2 pilgrims");
+    expect(last()).toContain("₦5,400,000 for 2");
+    expect(last()).toContain("₦6,000,000 for 2");
+    expect(last()).toContain("paid for separately");
+    expect(last()).not.toContain("Umrah Tier");
+    const group = (await sessions())[0].collected_data.bulkId;
+    expect(group).toBeTruthy();
+    await waTurn(sender, "Umrah for two, please");
+    expect((await sessions())[0].collected_data.bulkId).toBe(group);
+    await waTurn(sender, "Luxury");
+    expect(last()).toContain("EgyptAir");
+    expect(last()).not.toContain("Air Peace");
+    await waTurn(sender, "18 February");
+    expect(last()).toContain("₦6,000,000 before extras");
+    expect((await sessions())[0].collected_data.packageDateId).toBe(date);
+    await waTurn(sender, "18 February");
+    expect((await sessions())[0].collected_data.fullName).toBeUndefined();
+    await waTurn(sender, "Musa Kano");
+    await waTurn(sender, "1");
+    await waTurn(sender, "", "image");
+    expect(last()).toContain("Musa Kano");
+    await waTurn(sender, "confirm");
+    expect(last()).toContain("Pilgrim 2 of 2");
+    await waTurn(sender, "confirm");
+    const next = (await sessions())[1];
+    expect(next.current_step).toBe("awaiting_name");
+    expect(next.collected_data).toMatchObject({ bulkId: group, bulkIndex: 2, packageDateId: date, packageId: packageIds[1], phone: "+" + sender });
+    expect(next.collected_data.fullName).toBeUndefined();
+    expect(next.passport_image_r2_key).toBeNull();
+    mocks.extract.mockResolvedValueOnce({
+      ok: true, provider: "gemini", fallbackTriggered: false,
+      data: { isAcceptableQuality: true, firstName: "Ali", lastName: "Bello", documentNumber: "A80012456",
+        nationality: "NIGERIAN", dateOfBirth: "1992-05-12", sex: "M", dateOfIssue: "2024-01-01", dateOfExpiry: "2030-01-01" },
+    });
+    await waTurn(sender, "Ali Bello");
+    await waTurn(sender, "", "image", jpgAlt);
+    await waTurn(sender, "confirm");
+    const subs = (await dbModule.pool.query("SELECT snapshot FROM ai_registration_submissions")).rows;
+    expect(subs.map(s => s.snapshot.fullName).sort()).toEqual(["Ali Bello", "Musa Kano"]);
+    for (const sub of subs) {
+      expect(sub.snapshot).toMatchObject({ packageId: packageIds[1], packageDateId: date, bulkId: group });
+      expect(sub.snapshot.umrahPartySize).toBeUndefined();
+    }
+  });
+
+  it("Umrah request initiates one full Paystack checkout per distinct booking, only after commit", async () => {
+    const sender = "2348078112236";
+    await dbModule.pool.query("UPDATE packages SET capacity=2 WHERE id=$1", [packageIds[0]]);
+    const { registrationTransaction } = await import("../src/services/registration/database");
+    const { handleInboundMessage } = await import("../src/services/registration/RegistrationAgentService");
+    await dbModule.pool.query(
+      `INSERT INTO site_settings(id, key, value) VALUES
+        ($1, 'paystack_enabled', 'true'::jsonb),
+        ($2, 'paystack_secret_key', '"sk_test_group"'::jsonb),
+        ($3, 'paystack_public_key', '"pk_test_group"'::jsonb),
+        ($4, 'ai_registration_config', '{"autoApproveCleanRegistrations":true}'::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [randomUUID(), randomUUID(), randomUUID(), randomUUID()],
+    );
+    const checkouts: Array<{ amount: number; currency: string; reference: string }> = [];
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith("/integration/payment_session_timeout")) {
+        return Response.json({ status: true, data: { payment_session_timeout: 3600 } });
+      }
+      if (!String(input).endsWith("/transaction/initialize")) throw new Error("Unexpected network request");
+      const body = JSON.parse(String(init?.body));
+      checkouts.push(body);
+      return Response.json({ status: true, data: {
+        authorization_url: "https://checkout.paystack.com/group-" + checkouts.length,
+        access_code: "group_ac_" + checkouts.length, reference: body.reference,
+      } });
+    });
+    await waTurn(sender, "Umrah for two, please");
+    await waTurn(sender, "1");
+    await waTurn(sender, "Musa Kano");
+    await waTurn(sender, "1");
+    await waTurn(sender, "", "image", jpg);
+    const confirm = () => handleInboundMessage({ channel: "whatsapp", channelUserId: sender,
+      phone: sender, channelMessageId: "confirm-one", type: "text", text: "confirm" });
+    await expect(registrationTransaction(async () => {
+      const result = await confirm();
+      expect(result.reply?.text).toContain("Confirmed & Booked");
+      throw new Error("simulate rollback");
+    })).rejects.toThrow("simulate rollback");
+    expect(checkouts).toHaveLength(0);
+    await registrationTransaction(async () => {
+      await confirm();
+      expect(checkouts).toHaveLength(0);
+    });
+    expect((await confirm()).deduped).toBe(true);
+    const expectDelivered = async (n: number) => vi.waitFor(async () => {
+      await drainQueue();
+      expect(mocks.twilioSend.mock.calls.some(([to, reply]) =>
+        to === sender && reply?.text?.includes("https://checkout.paystack.com/group-" + n)
+      )).toBe(true);
+    }, { timeout: 10000, interval: 100 });
+    await expectDelivered(1);
+    mocks.extract.mockResolvedValueOnce({
+      ok: true, provider: "gemini", fallbackTriggered: false,
+      data: { isAcceptableQuality: true, firstName: "Ali", lastName: "Bello", documentNumber: "A80012456",
+        nationality: "NIGERIAN", dateOfBirth: "1992-05-12", sex: "M", dateOfIssue: "2024-01-01", dateOfExpiry: "2030-01-01" },
+    });
+    await waTurn(sender, "Ali Bello");
+    await waTurn(sender, "", "image", jpgAlt);
+    await waTurn(sender, "confirm");
+    expect((await dbModule.pool.query("SELECT id FROM bookings")).rowCount).toBe(2);
+    await expectDelivered(2);
+    expect(checkouts).toHaveLength(2);
+    expect(new Set(checkouts.map(c => c.reference)).size).toBe(2);
+    for (const c of checkouts) expect(c).toMatchObject({ currency: "NGN", amount: 15000000 });
+    const payments = (await dbModule.pool.query("SELECT booking_id, amount, status FROM payments")).rows;
+    expect(new Set(payments.map(p => p.booking_id)).size).toBe(2);
+    expect(payments.every(p => p.status === "pending" && Number(p.amount) === 150000)).toBe(true);
+  });
+
+  it("Umrah request avoids ambiguous tiers, stale package and flight picks and preserves an in-progress registration", async () => {
+    const sender = "2348078112234";
+    const last = () => String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    const data = async () => (await dbModule.pool.query("SELECT collected_data FROM ai_registration_sessions WHERE channel_user_id=$1", [sender])).rows[0].collected_data;
+    await dbModule.pool.query("UPDATE packages SET name='Luxury ' || name");
+    await waTurn(sender, "Umrah for 21");
+    expect(last()).toContain("1–20");
+    await waTurn(sender, "Umrah for 2");
+    await waTurn(sender, "Luxury");
+    expect(last()).toContain("Several packages match");
+    expect((await data()).packageId).toBeUndefined();
+    await dbModule.pool.query("UPDATE packages SET capacity=1 WHERE id=$1", [packageIds[0]]);
+    await waTurn(sender, "1");
+    expect((await data()).packageId).toBeUndefined();
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, package_id, outbound, outbound_route, return_date, return_route, airline, capacity, status)
+       VALUES ($1, $2, '2027-02-10', 'KANO-JEDDAH', '2027-02-24', 'MADINAH-KANO', 'Air Peace', 2, 'open')`,
+      [randomUUID(), packageIds[1]],
+    );
+    await waTurn(sender, "1");
+    expect(last()).toContain("Air Peace");
+    await dbModule.pool.query("UPDATE package_dates SET capacity=1 WHERE package_id=$1", [packageIds[1]]);
+    await waTurn(sender, "1");
+    expect(last()).toContain("No listed departure");
+    expect((await data()).packageId).toBeUndefined();
+    await waTurn(sender, "2");
+    await waTurn(sender, "Aisha Musa");
+    await waTurn(sender, "Umrah for 3");
+    expect(await data()).toMatchObject({ fullName: "Aisha Musa", bulkSize: 2, packageId: packageIds[2] });
+  });
+
+  it("Umrah request keeps dates unambiguous and respects takeover and mixed-age enquiries", async () => {
+    const sender = "2348078112237";
+    const last = () => String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    const data = async () => (await dbModule.pool.query("SELECT collected_data FROM ai_registration_sessions WHERE channel_user_id=$1", [sender])).rows[0].collected_data;
+    await waTurn(sender, "Umrah for 2 children");
+    expect((await data()).fullName).toBeUndefined();
+    expect(last()).toContain("/human");
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, package_id, outbound, outbound_route, return_date, return_route, airline, capacity, status)
+       VALUES ($1, $3, '2027-02-18', 'KANO-JEDDAH', '2027-02-24', 'MADINAH-KANO', 'Air Peace', 2, 'open'),
+              ($2, $3, '2027-02-18', 'ABUJA-MADINAH', '2027-03-04', 'JEDDAH-ABUJA', 'EgyptAir', 2, 'open')`,
+      [randomUUID(), randomUUID(), packageIds[0]],
+    );
+    await waTurn(sender, "Umrah for two");
+    await waTurn(sender, "1");
+    await waTurn(sender, "18 Feb 2027");
+    expect(last()).toContain("Several flights");
+    expect((await data()).packageDateId).toBeUndefined();
+    await waTurn(sender, "2");
+    expect((await data()).departureCity).toBe("Abuja");
+    await waTurn(sender, "/human");
+    const before = mocks.twilioSend.mock.calls.length;
+    await waTurn(sender, "Umrah for three");
+    expect(mocks.twilioSend.mock.calls.length).toBe(before);
+    expect((await data()).bulkSize).toBe(2);
+  });
+
+  it("Umrah request serializes simultaneous turns and ignores replays after a cancellation before creating another draft", async () => {
+    const { handleInboundMessage } = await import("../src/services/registration/RegistrationAgentService");
+    const sender = "2348078112235";
+    const send = (id: string, text: string) => handleInboundMessage({
+      channel: "whatsapp", channelUserId: sender, phone: sender, displayName: "WA User",
+      channelMessageId: id, type: "text", text,
+    });
+    const same = () => send("same-message", "Umrah for two, please");
+    const turns = await Promise.all([same(), same(), same()]);
+    expect(turns.filter(t => !t.deduped)).toHaveLength(1);
+    expect(new Set(turns.map(t => t.session.id)).size).toBe(1);
+    await send("cancel-message", "/cancel");
+    expect((await same()).deduped).toBe(true);
+    const sessions = (await dbModule.pool.query("SELECT status FROM ai_registration_sessions WHERE channel_user_id=$1", [sender])).rows;
+    expect(sessions).toEqual([{ status: "cancelled" }]);
   });
 
   it("handles Normal User smooth flow: pkg deep link, Nigerian name, 1-tap phone, pagination, edit package, /back, OCR quality feedback, and pending_review", async () => {
