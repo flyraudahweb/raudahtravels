@@ -1,0 +1,18 @@
+media.flyraudah.com.ng {
+	root * /srv/flyraudah-media
+	@public {
+		method GET HEAD
+		path /videos/raudah-whatsapp-launch-web.mp4 /videos/raudah-whatsapp-launch-mobile.mp4 /videos/raudah-whatsapp-launch-web-poster.jpg /videos/raudah-whatsapp-launch-mobile-poster.jpg
+	}
+	handle @public {
+		header Cache-Control "public, max-age=86400"
+		header X-Content-Type-Options "nosniff"
+		header Cross-Origin-Resource-Policy "cross-origin"
+		header Access-Control-Allow-Origin "*"
+		header Referrer-Policy "no-referrer"
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

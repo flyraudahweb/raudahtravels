@@ -88,6 +88,9 @@ def run_case(browser, build, out, size, case, baseline_only):
     def intercept(route):
         req = route.request
         url = urlsplit(req.url)
+        if case == "home" and url.path.endswith(".mp4"):
+            errors.append("Launch film downloaded before the visitor clicked play")
+            return route.abort()
         if case in admin_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/") and req.method == "GET":
             calls.append(url.path)
             reply = admin_cases.response(case, url.path, PACKAGES[0])
@@ -223,7 +226,9 @@ def run_case(browser, build, out, size, case, baseline_only):
                     page.evaluate("window.scrollTo({top:0, behavior:'instant'})")
                 expect(page.locator('#whatsapp-experience a[href^="https://wa.me"]')).to_have_attribute("href", CHAT)
                 video = page.locator("#whatsapp-experience video")
-                expect(video).to_have_attribute("preload", "metadata")
+                expect(video).to_have_attribute("preload", "none")
+                film = "mobile" if mobile else "web"
+                expect(video.locator("source").last).to_have_attribute("src", f"/videos/raudah-whatsapp-launch-{film}.mp4")
                 check(video.evaluate("v=>!v.autoplay && v.paused"), "Video autoplays")
                 search.get_by_role("button", name="Departure dates").click()
                 expect(page.locator(".rdp-month")).to_have_count(1 if mobile else 2)

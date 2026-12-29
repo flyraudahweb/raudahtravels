@@ -7,6 +7,8 @@ const WEB_VIDEO_SRC = "/videos/raudah-whatsapp-launch-web.mp4";
 const WEB_POSTER_SRC = "/videos/raudah-whatsapp-launch-web-poster.jpg";
 const MOBILE_VIDEO_SRC = "/videos/raudah-whatsapp-launch-mobile.mp4";
 const MOBILE_POSTER_SRC = "/videos/raudah-whatsapp-launch-mobile-poster.jpg";
+// Enable only once the public media host has passed TLS and range checks.
+const useMediaHost = import.meta.env.VITE_FLYRAUDAH_MEDIA === "on";
 
 interface PublicChannelLinks {
   enabled?: boolean;
@@ -71,6 +73,7 @@ export default function WhatsAppLaunchSection() {
   const whatsappSandbox = Boolean(channels?.whatsappSandbox);
   const whatsappStartText = channels?.whatsappStartText || "Join total-lead";
   const telegramUrl = channels?.telegramEnabled ? channels.telegramUrl : null;
+  const film = isDesktop ? WEB_VIDEO_SRC : MOBILE_VIDEO_SRC;
 
   return (
     <section
@@ -107,15 +110,18 @@ export default function WhatsAppLaunchSection() {
             <video
               key={isDesktop ? "desktop-launch" : "mobile-launch"}
               ref={videoRef}
-              src={isDesktop ? WEB_VIDEO_SRC : MOBILE_VIDEO_SRC}
+              crossOrigin={useMediaHost ? "anonymous" : undefined}
               poster={isDesktop ? WEB_POSTER_SRC : MOBILE_POSTER_SRC}
               controls
               playsInline
-              preload="metadata"
+              preload="none"
               onPlay={() => setHasStarted(true)}
               aria-label="Raudah Travels WhatsApp Registration Product Launch Video"
               className="h-full w-full object-cover"
-            />
+            >
+              {useMediaHost && <source src={`https://media.flyraudah.com.ng${film}`} type="video/mp4" />}
+              <source src={film} type="video/mp4" />
+            </video>
 
             {!hasStarted && (
               <button
