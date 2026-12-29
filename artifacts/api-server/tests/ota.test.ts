@@ -2192,6 +2192,116 @@ it("preserves a pilgrim's saved profile name on subsequent sign-ins", async () =
 });
 
 describe("package checkout consistency", () => {
+  it("checks supplied adult and child passport dates before reserving capacity", async () => {
+    const packageId = await packageWithCapacity(3);
+    const submit = (fields: object) => legacyRequest("/bookings", "user", { packageId, fullName: "Example Traveller", ...fields });
+    const child = { firstName: "Junior", lastName: "Traveller", dateOfBirth: new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10) };
+    expect((await submit({ passportExpiry: "2020-01-01" })).status).toBe(400);
+    expect((await submit({ children: [{ ...child, passportExpiry: "2020-01-01" }] })).status).toBe(400);
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(0);
+    expect((await submit({ passportExpiry: "2099-01-01" })).status).toBe(201);
+  });
+
+  it.each([false, true])("requires an applicable departure and checks validity from departure (shared %s)", async shared => {
+    const packageId = await packageWithCapacity(3);
+    const packageDateId = randomUUID();
+    await module.db.insert(module.packageDatesTable).values({
+      id: packageDateId, packageId: shared ? null : packageId, outbound: "2090-01-01",
+      returnDate: "2090-01-07", outboundRoute: "LOS-JED", status: "open", capacity: 1,
+    });
+    const submit = (fields: object) => legacyRequest("/bookings", "user", { packageId, fullName: "Example Traveller", ...fields });
+    expect((await submit({})).status).toBe(409);
+    const review = await submit({ packageDateId, passportExpiry: "2090-06-01" });
+    expect(review.status).toBe(400);
+    expect((await review.json()).error).toMatch(/staff check/);
+    expect((await submit({ packageDateId, passportExpiry: "2091-01-01" })).status).toBe(201);
+    expect((await submit({})).status).toBe(409);
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(1);
+  });
+
+  it("confirms an explicitly free package once and advances visa review without a payment", async () => {
+    const packageId = await packageWithCapacity(1);
+    const draft = { packageId, fullName: "Example Traveller", checkoutId: randomUUID(), expectedTotal: 0 };
+    const submit = () => legacyRequest("/bookings", "user", draft);
+    expect((await submit()).status).toBe(409);
+    await module.db.update(module.packagesTable).set({ price: "0" }).where(eq(module.packagesTable.id, packageId));
+    const replies = await Promise.all([submit(), submit()]);
+    const [first, retry] = await Promise.all(replies.map(r => r.json()));
+    expect(first.status).toBe("confirmed");
+    expect(retry.id).toBe(first.id);
+    const rows = await module.db.query.bookingsTable.findMany();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].idNumber).toBeTruthy();
+    expect(rows[0].capacityHoldExpiresAt).toBeNull();
+    expect((await module.db.query.packagesTable.findFirst({ where: eq(module.packagesTable.id, packageId) }))?.currentBookings).toBe(1);
+    expect(await module.db.query.visaApplicationsTable.findMany()).toMatchObject([{ bookingId: first.id, status: "pending" }]);
+    expect(await module.db.query.paymentsTable.findMany()).toHaveLength(0);
+  });
+
+  it("web pilgrim journey from private passport and photo upload through payment, receipt and dashboard", async () => {
+    const sharp = (await import("sharp")).default;
+    const root = baseUrl.replace(/\/ota$/, "");
+    async function upload(folder: string, color: string) {
+      const image = await sharp({ create: { width: 320, height: 240, channels: 3, background: color } }).jpeg().toBuffer();
+      const form = new FormData();
+      form.set("folder", folder);
+      form.set("file", new Blob([new Uint8Array(image)], { type: "image/jpeg" }), "sample.jpg");
+      const result = await httpFetch(root + "/files/upload", { method: "POST", headers: {"x-test-user":"user"}, body: form });
+      expect(result.status).toBe(200);
+      const { url } = await result.json();
+      const path = url.slice(4);
+      const download = await legacyRequest(path, "user", undefined, "GET");
+      expect(download.status).toBe(200);
+      expect(Buffer.from(await download.arrayBuffer()).equals(image)).toBe(true);
+      expect(download.headers.get("cache-control")).toBe("private, no-store");
+      expect((await legacyRequest(path, "other", undefined, "GET")).ok).toBe(false);
+      return url;
+    }
+    const packageId = await packageWithCapacity(3);
+    const passportCopyUrl = await upload("passports", "#2d3199");
+    const profilePhotoUrl = await upload("photos", "#f46421");
+    const draft = { packageId, passportCopyUrl, profilePhotoUrl, fullName: "Sample Traveller",
+      passportNumber: "T1234567", expectedTotal: 200000, checkoutId: randomUUID() };
+    expect((await legacyRequest("/bookings", "other", draft)).ok).toBe(false);
+    const saved = await Promise.all([1, 2].map(() => legacyRequest("/bookings", "user", draft)));
+    const bookings = await Promise.all(saved.map(r => r.json()));
+    const bookingId = bookings[0].id;
+    expect(bookingId).toBeTruthy();
+    expect(bookings[1].id).toBe(bookingId);
+    const original = globalThis.fetch;
+    const starts: any[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
+      if (!String(url).endsWith("api.paystack.co/transaction/initialize")) return original(url, options);
+      const payload = JSON.parse(String(options?.body));
+      starts.push(payload);
+      return Response.json({ status: true, data: { reference: payload.reference,
+        authorization_url: "https://checkout.paystack.com/fixture", access_code: "fixture" } });
+    });
+    const start = (user = "user") => legacyRequest("/payments/paystack/initialize", user, { bookingId });
+    expect((await start("other")).status).toBe(403);
+    const attempts = await Promise.all([start(), start()]);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ amount: 20000000, currency: "NGN" });
+    const { payment } = await attempts.find(r => r.ok)!.json();
+    const { reference, metadata } = starts[0];
+    gatewayPatch = { metadata, amount: 20000000 };
+    const verify = () => legacyRequest("/payments/paystack/verify", "user", { bookingId, reference });
+    const body = JSON.stringify({ event: "charge.success", data: { reference } });
+    const hook = () => httpFetch(root + "/payments/paystack/webhook", { method: "POST", body,
+      headers: { "Content-Type": "application/json", "x-paystack-signature": createHmac("sha512", "sk_test_fake").update(body).digest("hex") } });
+    const results = await Promise.all([verify(), hook(), verify(), hook()]);
+    expect(results.map(r => r.status)).toEqual([200, 200, 200, 200]);
+    expect(await module.db.query.paystackSettlementsTable.findMany()).toHaveLength(1);
+    const detail = await legacyRequest("/bookings/" + bookingId, "user", undefined, "GET");
+    expect(await detail.json()).toMatchObject({ status: "confirmed", amountPaid: 200000 });
+    expect((await start()).ok).toBe(false);
+    const slip = "/payments/receipts/" + payment.id + "/slip.pdf";
+    expect((await legacyRequest(slip, "other", undefined, "GET")).ok).toBe(false);
+    const receipt = await legacyRequest(slip, "user", undefined, "GET");
+    expect(receipt.status).toBe(200);
+    expect(Buffer.from(await receipt.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
+  });
+
   async function packageWithCapacity(capacity: number) {
     const id = randomUUID();
     await module.db.insert(module.packagesTable).values({

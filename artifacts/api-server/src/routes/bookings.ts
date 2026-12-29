@@ -3,6 +3,7 @@ import { notifyJourney } from "../services/registration/journeyProgress";
 import { canRestoreSeats, departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { childFareNgn } from "../services/registration/pricing";
 import { normalizePassport } from "../services/registration/normalizers";
+import { passportValidity } from "../services/registration/passportValidity";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
 import { db } from "@workspace/db";
@@ -113,10 +114,11 @@ function bookingPricing(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
-function moneyKobo(value: unknown, fallback = 0) {
-  if (value == null || value === "") return fallback;
+function moneyKobo(value: unknown) {
   const amount = Number(value);
-  return Number.isFinite(amount) && amount >= 0 ? Math.round(amount * 100) : fallback;
+  if (value == null || !String(value).trim() || !Number.isFinite(amount) || amount < 0)
+    throw new PackageBookingError("Package pricing is unavailable. Please contact staff.");
+  return Math.round(amount * 100);
 }
 
 const getProfileByClerkId = activeBookingProfile;
@@ -383,8 +385,31 @@ router.post("/bookings", async (req, res) => {
           (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date()))
         throw new PackageBookingError("Package registration is closed");
 
-      if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId, pilgrimCount + children.length))
-        throw new PackageBookingError(unavailableDeparture);
+      const travelToday = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" }).format(new Date());
+      let departure = pkg.departureDate;
+      if (packageDateId) {
+        if (!await departureAvailable(tx, packageId, pkg.type, packageDateId, pilgrimCount + children.length))
+          throw new PackageBookingError(unavailableDeparture);
+        const [flight] = await tx.select({ outbound: packageDatesTable.outbound })
+          .from(packageDatesTable).where(eq(packageDatesTable.id, packageDateId));
+        departure = flight.outbound;
+      } else {
+        // Match the public package catalogue, including shared Umrah flights
+        // and sold-out schedules. A missing date must never bypass seat limits.
+        const dates = packageDatesTable;
+        const [scheduled] = await tx.select({ id: dates.id }).from(dates).where(and(
+          eq(dates.status, "open"), sql`${dates.outbound} >= ${travelToday}`,
+          sql`${dates.returnDate} >= ${dates.outbound}`,
+          or(eq(dates.packageId, packageId), pkg.type === "umrah" ? isNull(dates.packageId) : undefined),
+        )).limit(1);
+        if (scheduled) throw new PackageBookingError("Select a flight departure before booking.");
+      }
+      for (const [index, traveller] of [person, ...children].entries()) {
+        const issue = passportValidity(traveller.passportExpiry, travelToday, departure);
+        if (issue) throw new PackageBookingError(
+          (index ? "Child " + index + ": " : "") + issue.message +
+          (issue.blocked ? "" : " Please contact staff to review your passport before booking."), 400);
+      }
 
       const seats = pilgrimCount + children.length;
       if (pkg.capacity > 0 && pkg.currentBookings + seats > pkg.capacity)
@@ -417,11 +442,14 @@ router.post("/bookings", async (req, res) => {
       });
       const childrenTotal = childRecords.reduce((total, child) => total + child.price, 0);
       const total = (moneyKobo(pkg.price) + resolvedSpecialRequests.perPilgrimTotalKobo) * pilgrimCount + childrenTotal;
+      if (!Number.isSafeInteger(total) || total < 0 || (total === 0 && Number(pkg.price) !== 0))
+        throw new PackageBookingError("Please contact staff to verify package pricing.");
       if (expectedTotal !== undefined && Math.round(expectedTotal * 100) !== total)
         throw new PackageBookingError("Package pricing changed. Refresh and review the total before paying");
 
       const reference = () => "RDH-" + randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-      const common = { roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status: "pending" as const, amountPaid: "0" };
+      const status = total === 0 ? "confirmed" : "pending";
+      const common = { roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status, amountPaid: "0" } as const;
       const [booking] = await tx.insert(bookingsTable).values({
         ...person, ...common, id: randomUUID(), reference: reference(), checkoutKey,
         capacityHoldExpiresAt: total > 0 ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,
@@ -436,12 +464,17 @@ router.post("/bookings", async (req, res) => {
         ...child.person, ...common, id: randomUUID(), reference: reference(), parentBookingId: booking.id,
         pilgrimCount: 1, pilgrimType: child.type, totalPrice: "0", batchId: booking.id,
       }))).returning() : [];
+      await tx.update(packagesTable).set({ currentBookings: sql`${packagesTable.currentBookings} + ${seats}` })
+        .where(eq(packagesTable.id, packageId));
+      if (total === 0) {
+        // Fulfil a genuinely free reservation without fabricating a payment.
+        await confirmTravellerRecords(tx, [booking, ...linked]);
+        return (await tx.select().from(bookingsTable).where(eq(bookingsTable.id, booking.id)))[0];
+      }
       await tx.insert(visaApplicationsTable).values([booking, ...linked].map((traveller) => ({
         id: randomUUID(), bookingId: traveller.id, pilgrimName: traveller.fullName,
         passportNumber: traveller.passportNumber, status: "awaiting_payment",
       })));
-      await tx.update(packagesTable).set({ currentBookings: sql`${packagesTable.currentBookings} + ${seats}` })
-        .where(eq(packagesTable.id, packageId));
       return booking;
     });
     return res.status(201).json(toBookingResponse(result));
