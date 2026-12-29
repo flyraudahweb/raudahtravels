@@ -637,6 +637,22 @@ describe("Backend Concurrency, Stability, RBAC & Finance Fixes", () => {
   });
 
   it("enforces Paystack/wallet/group-seat guards in PUT /admin/bookings/:id and downgrade/dependant/pending-commission guards in upgrade-package", async () => {
+    // The family booked before schedules were published. Staff now assign their flight.
+    const childDob = new Date(Date.now() - 5 * 365 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const created = await api("/bookings", {
+      method: "POST",
+      user: "clerk-user",
+      body: {
+        packageId: pkgId,
+        fullName: "Family Parent",
+        children: [{ firstName: "Little", lastName: "Child", dateOfBirth: childDob }],
+      },
+    });
+    expect(created.status).toBe(201);
+    const parentId = created.json.id;
+
     const flightOneSeat = randomUUID();
     const flightTwoSeats = randomUUID();
     await dbModule.db.insert(dbModule.packageDatesTable).values([
@@ -657,21 +673,6 @@ describe("Backend Concurrency, Stability, RBAC & Finance Fixes", () => {
         status: "open",
       },
     ]);
-
-    const childDob = new Date(Date.now() - 5 * 365 * 86400000)
-      .toISOString()
-      .slice(0, 10);
-    const created = await api("/bookings", {
-      method: "POST",
-      user: "clerk-user",
-      body: {
-        packageId: pkgId,
-        fullName: "Family Parent",
-        children: [{ firstName: "Little", lastName: "Child", dateOfBirth: childDob }],
-      },
-    });
-    expect(created.status).toBe(201);
-    const parentId = created.json.id;
 
     // 1. Flight with only 1 seat rejected for 2-person family
     const tooSmall = await api(`/admin/bookings/${parentId}`, {
