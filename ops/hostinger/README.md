@@ -24,3 +24,5 @@ Only the four public files under `artifacts/raudah-travels/public/videos` listed
 The VPS runs `flyraudah-public-check.timer` every 15 minutes. The service checks the public health response and the four local files against /srv/flyraudah-media/media.sha256. Inspect results with `journalctl -u flyraudah-public-check.service`. Update the manifest and media together on replacement. To stop the checks use `systemctl disable --now flyraudah-public-check.timer`. No outbound alerts are configured.
 
 An authorized staff conversation list or detail refresh requests a single chat check on the next worker tick. Multiple requests before that tick are coalesced. The normal inbound signal still starts the full active window.
+
+Install the root-owned, read-only `public_check.py` under /srv/flyraudah-media before updating the service unit. Keep it outside the public /videos path. The check uses a fixed HTTPS host and rejects redirects. Run `python -B -m unittest discover -s ops/hostinger` before an update, then verify the service exits successfully and the timer remains enabled.

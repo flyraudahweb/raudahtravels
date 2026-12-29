@@ -6,8 +6,7 @@ After=network-online.target
 Type=oneshot
 DynamicUser=yes
 WorkingDirectory=/srv/flyraudah-media
-ExecStart=/usr/bin/python3 -I -c 'import json, urllib.request as u; url="https://flyraudah.com.ng/api/healthz"; r=u.urlopen(u.Request(url, headers={"User-Agent":"FlyRaudah-Health/1.0", "Accept":"application/json"}), timeout=12); exitcode=0 if r.url==url and r.status==200 and json.loads(r.read(1024)).get("status")=="ok" else 1; raise SystemExit(exitcode)'
-ExecStart=/usr/bin/sha256sum --check --strict media.sha256
+ExecStart=/usr/bin/python3 -I /srv/flyraudah-media/public_check.py
 TimeoutStartSec=45
 NoNewPrivileges=yes
 PrivateTmp=yes
