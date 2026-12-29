@@ -1,3 +1,4 @@
+import { workers } from "../services/workerActivity";
 import { passportValidity } from "../services/registration/passportValidity";
 import { holdNotice, inventoryLine } from "../services/payments/holdTiming";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../services/registration/config";
@@ -633,6 +634,7 @@ router.get(
   "/admin/ai-registrations/conversations",
   requireAiRegistrationAccess() as any,
   async (req, res) => {
+    workers.requestInboxCheck();
     const {
       filter = "all",
       channel,
@@ -872,6 +874,7 @@ router.get(
   "/admin/ai-registrations/conversations/:sessionId",
   requireAiRegistrationAccess() as any,
   async (req, res) => {
+    workers.requestInboxCheck();
     const includeHistory = req.query.includeHistory !== "false";
     const markRead = req.query.markRead !== "false";
 

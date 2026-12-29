@@ -8,6 +8,13 @@ export function workerActivity(clock = Date.now) {
   let maintenanceUntil = 0;
   let nextSweep = 0;
   let nextChatSweep = 0;
+  let inboxCheck = false;
+
+  // Recover a missed enqueue signal on the next tick. Coalesce staff refreshes
+  // across tabs without keeping unrelated maintenance active.
+  function requestInboxCheck() {
+    inboxCheck = true;
+  }
 
   function wakeMaintenance() {
     maintenanceUntil = clock() + 2 * minute;
@@ -21,11 +28,13 @@ export function workerActivity(clock = Date.now) {
 
   function chatDue() {
     const now = clock();
+    const requested = inboxCheck;
+    inboxCheck = false;
     if (now >= nextChatSweep || nextChatSweep - now > idleSweepMs) {
       nextChatSweep = now + idleSweepMs;
       return true;
     }
-    return process.env.FLYRAUDAH_IDLE_MODE === "off" || now < chatUntil;
+    return requested || process.env.FLYRAUDAH_IDLE_MODE === "off" || now < chatUntil;
   }
 
   function maintenanceDue() {
@@ -38,7 +47,7 @@ export function workerActivity(clock = Date.now) {
     return now < maintenanceUntil;
   }
 
-  return { wakeChat, wakeMaintenance, chatDue, maintenanceDue };
+  return { wakeChat, wakeMaintenance, requestInboxCheck, chatDue, maintenanceDue };
 }
 
 export const workers = workerActivity(() => Date.now());

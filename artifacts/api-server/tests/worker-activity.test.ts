@@ -3,6 +3,25 @@ import { workerActivity } from "../src/services/workerActivity";
 
 afterEach(() => vi.unstubAllEnvs());
 
+it("coalesces staff inbox refreshes and recovers missed chat signals without restarting maintenance", () => {
+  let now = 0;
+  const worker = workerActivity(() => now);
+  worker.chatDue();
+  worker.maintenanceDue();
+  now = 120_000;
+  expect(worker.chatDue()).toBe(false);
+  for (let i = 0; i < 25; i++) worker.requestInboxCheck();
+  now += 1000;
+  expect(worker.chatDue()).toBe(true);
+  expect(worker.chatDue()).toBe(false);
+  expect(worker.maintenanceDue()).toBe(false);
+  worker.wakeChat();
+  worker.requestInboxCheck();
+  expect(worker.chatDue()).toBe(true);
+  now += 1000;
+  expect(worker.chatDue()).toBe(true);
+});
+
 it("bounds idle sweeps while keeping the first tick and resuming work immediately", () => {
   let now = 0;
   const worker = workerActivity(() => now);
