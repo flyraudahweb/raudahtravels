@@ -19,6 +19,17 @@ const CUSTOMER_UPLOADABLE_DOCUMENT_TYPES = [
   "payment_receipt",
 ] as const;
 
+const VALID_DOCUMENT_TYPES = [
+  "passport",
+  "vaccine_certificate",
+  "visa",
+  "flight_ticket",
+  "hotel_voucher",
+  "booking_confirmation",
+  "payment_receipt",
+  "pre_departure_guide",
+] as const;
+
 const SAFE_PRIVATE_FILE_URL_REGEX = /^\/api\/files\/(documents|passports|receipts)\/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,179}$/;
 
 const createDocumentSchema = z.object({
@@ -35,12 +46,26 @@ router.get("/documents", async (req, res) => {
   const profile = await getProfileByClerkId(clerkUserId);
   if (!profile) return res.status(404).json({ error: "Profile not found" });
 
-  const { bookingId, type } = req.query as Record<string, string>;
+  const { bookingId, type, limit, offset } = req.query as Record<string, string>;
+  if (type && type !== "all" && !(VALID_DOCUMENT_TYPES as readonly string[]).includes(type)) {
+    return res.status(400).json({ error: "Invalid document type filter" });
+  }
+  const parsedLimit = Number.parseInt(limit ?? "", 10);
+  const safeLimit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 200)
+    : 100;
+  const parsedOffset = Number.parseInt(offset ?? "", 10);
+  const safeOffset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+
   const conditions = [eq(documentsTable.userId, profile.id)];
   if (bookingId) conditions.push(eq(documentsTable.bookingId, bookingId));
-  if (type) conditions.push(eq(documentsTable.type, type as any));
+  if (type && type !== "all") conditions.push(eq(documentsTable.type, type as (typeof VALID_DOCUMENT_TYPES)[number]));
 
-  const docs = await db.query.documentsTable.findMany({ where: and(...conditions) });
+  const docs = await db.query.documentsTable.findMany({
+    where: and(...conditions),
+    limit: safeLimit,
+    offset: safeOffset,
+  });
   const total = await db.select({ count: sql<number>`count(*)` }).from(documentsTable).where(and(...conditions));
   return res.json({ documents: docs, total: Number(total[0].count) });
 });

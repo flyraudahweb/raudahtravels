@@ -239,8 +239,8 @@ router.get("/packages/stats", async (req, res) => {
     totalPackages: all.length,
     hajjCount: all.filter((p) => p.type === "hajj").length,
     umrahCount: all.filter((p) => p.type === "umrah").length,
-    availablePackages: all.filter((p) => p.isActive && p.status === "active" && p.currentBookings < p.capacity).length,
-    soldOutPackages: all.filter((p) => p.currentBookings >= p.capacity).length,
+    availablePackages: all.filter((p) => p.isActive && p.status === "active" && (p.capacity <= 0 || p.currentBookings < p.capacity)).length,
+    soldOutPackages: all.filter((p) => p.capacity > 0 && p.currentBookings >= p.capacity).length,
   });
 });
 

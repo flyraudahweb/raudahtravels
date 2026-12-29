@@ -1,7 +1,7 @@
 import { accountPhone, rolloutStart } from "../lib/accountPhone";
-import { agentCommission } from "../services/commissions/rates";
+import { agentCommission, commissionRateError } from "../services/commissions/rates";
 import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
-import { assistedPrice } from "../services/registration/pricing";
+import { assistedPrice, detectPilgrimTypeFromDob } from "../services/registration/pricing";
 import { changeAgentStatus } from "../services/agentStatus";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
 import { Router } from "express";
@@ -16,7 +16,7 @@ import { getAuth } from "@clerk/express";
 import { eq, and, ne, sql, desc, isNull } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
-import { ownsPrivateDocument } from "../lib/privateDocuments";
+import { ownsPrivateDocument, storedDocumentData } from "../lib/privateDocuments";
 import {
   getSpecialRequestAddons,
   parseBookingSpecialRequestSnapshots,
@@ -108,12 +108,22 @@ async function ensureActiveAgent(req: any, res: any): Promise<typeof agentsTable
 
 // ── Public: Submit agent application (no auth required) ──────────────────────
 
-// SECURITY FIX #10: Rate limit public agent applications (max 3/min per IP)
+// SECURITY FIX #10: Rate limit public agent applications (max 3/min per IP, bounded memory)
+const MAX_AGENT_APPLY_RATE_ENTRIES = 5000;
 const agentApplyRateMap = new Map<string, { count: number; resetAt: number }>();
 function rateLimitApply(ip: string): boolean {
   const now = Date.now();
   const entry = agentApplyRateMap.get(ip);
   if (!entry || now > entry.resetAt) {
+    if (agentApplyRateMap.size >= MAX_AGENT_APPLY_RATE_ENTRIES) {
+      for (const [key, val] of agentApplyRateMap) {
+        if (now > val.resetAt) agentApplyRateMap.delete(key);
+      }
+      if (agentApplyRateMap.size >= MAX_AGENT_APPLY_RATE_ENTRIES) {
+        const oldestKey = agentApplyRateMap.keys().next().value;
+        if (oldestKey !== undefined) agentApplyRateMap.delete(oldestKey);
+      }
+    }
     agentApplyRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
     return true;
   }
@@ -309,15 +319,25 @@ router.post("/agents/apply", async (req, res) => {
   }
 
   const { businessName, contactPerson, email, phone } = req.body;
-  const [agent] = await db.insert(agentsTable).values({
-    id: randomUUID(),
-    userId: profile.id,
-    businessName: businessName ?? "Pending",
-    contactPerson,
-    email,
-    phone,
-    status: "pending",
-  }).returning();
+  let agent: typeof agentsTable.$inferSelect;
+  try {
+    const [inserted] = await db.insert(agentsTable).values({
+      id: randomUUID(),
+      userId: profile.id,
+      businessName: businessName ?? "Pending",
+      contactPerson,
+      email,
+      phone,
+      status: "pending",
+    }).returning();
+    agent = inserted;
+  } catch (err: any) {
+    const pgCode = err?.cause?.code ?? err?.code;
+    if (pgCode === "23505") {
+      return res.status(409).json({ error: "An agent application or account already exists for this user" });
+    }
+    throw err;
+  }
 
   // Log activity
   await db.insert(userActivityTable).values({
@@ -357,8 +377,12 @@ router.get("/agents/commissions", async (req, res) => {
 
   const { status, limit } = req.query as Record<string, string>;
   const { limit: safeLimit } = parsePagination(limit, undefined, 20);
+  const VALID_COMMISSION_STATUSES = ["pending", "paid", "cancelled"];
+  if (status && status !== "all" && !VALID_COMMISSION_STATUSES.includes(status)) {
+    return res.status(400).json({ error: "Invalid commission status filter" });
+  }
   const conditions = [eq(commissionsTable.agentId, agent.id)];
-  if (status) conditions.push(eq(commissionsTable.status, status as any));
+  if (status && status !== "all") conditions.push(eq(commissionsTable.status, status as any));
 
   const [commissions, [totals]] = await Promise.all([
     db.query.commissionsTable.findMany({
@@ -516,6 +540,44 @@ router.post("/agent/register-client", async (req, res) => {
 
   if (!packageId) return res.status(400).json({ error: "packageId is required" });
   if (!firstName && !lastName) return res.status(400).json({ error: "At least a first or last name is required" });
+
+  const VALID_PILGRIM_TYPES = ["adult", "child", "infant"] as const;
+  const rawPilgrimType =
+    pilgrimType === undefined || pilgrimType === null || pilgrimType === ""
+      ? "adult"
+      : pilgrimType;
+  if (
+    typeof rawPilgrimType !== "string" ||
+    !(VALID_PILGRIM_TYPES as readonly string[]).includes(rawPilgrimType)
+  ) {
+    return res.status(400).json({
+      error: `Invalid pilgrimType. Allowed: ${VALID_PILGRIM_TYPES.join(", ")}`,
+    });
+  }
+  const resolvedPilgrimType = rawPilgrimType as (typeof VALID_PILGRIM_TYPES)[number];
+
+  // Prevent adult -> child/infant (and child -> infant) fare spoofing when a valid ISO DOB is supplied
+  const cleanedDob = typeof dateOfBirth === "string" ? dateOfBirth.trim() : "";
+  if (cleanedDob && /^\d{4}-\d{2}-\d{2}$/.test(cleanedDob)) {
+    const parsedDob = new Date(`${cleanedDob}T00:00:00Z`);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (
+      Number.isFinite(parsedDob.getTime()) &&
+      parsedDob.toISOString().slice(0, 10) === cleanedDob &&
+      cleanedDob <= todayIso
+    ) {
+      const dobType = detectPilgrimTypeFromDob(cleanedDob, todayIso);
+      if (
+        (dobType === "adult" && (resolvedPilgrimType === "child" || resolvedPilgrimType === "infant")) ||
+        (dobType === "child" && resolvedPilgrimType === "infant")
+      ) {
+        return res.status(400).json({
+          error: `Pilgrim type "${resolvedPilgrimType}" does not match date of birth (expected "${dobType}").`,
+        });
+      }
+    }
+  }
+
   const parsedSpecialRequestIds = specialRequestAddonIdsSchema.safeParse(specialRequestAddonIds);
   if (!parsedSpecialRequestIds.success) {
     return res.status(400).json({ error: "Invalid specialRequestAddonIds selection" });
@@ -535,7 +597,11 @@ router.post("/agent/register-client", async (req, res) => {
     where: and(eq(bookingsTable.checkoutKey, checkoutKey), eq(bookingsTable.agentId, agent.id)),
   }) : undefined;
   const replay = async (saved: typeof bookingsTable.$inferSelect) => {
-    if ((saved.customData as { checkoutFingerprint?: string } | null)?.checkoutFingerprint !== fingerprint)
+    if (
+      saved.status === "cancelled" ||
+      saved.isArchived ||
+      (saved.customData as { checkoutFingerprint?: string } | null)?.checkoutFingerprint !== fingerprint
+    )
       return res.status(409).json({ error: "This registration was saved already. Resume the payment from Agent Bookings." });
     const pkg = await db.query.packagesTable.findFirst({ where: eq(packagesTable.id, saved.packageId) });
     return res.status(201).json({
@@ -558,15 +624,37 @@ router.post("/agent/register-client", async (req, res) => {
     ownsPrivateDocument(profilePhotoUrl, "photos", profile.id),
   ])).every(Boolean)) return res.status(400).json({ error: "Upload traveller documents using your own private file upload." });
 
-
-  // Validate proof size: R2 URLs are short paths, but legacy base64 could be huge
-  if (paymentProofUrl && typeof paymentProofUrl === "string" && paymentProofUrl.startsWith("data:") && paymentProofUrl.length > 300_000) {
-    return res.status(400).json({ error: "Payment proof file is too large. Please upload via the file uploader." });
+  // Validate paymentProofUrl: allow only actor-owned /api/files/receipts/... or valid image/PDF base64 data URLs
+  let validatedPaymentProofUrl: string | null = null;
+  if (paymentProofUrl !== undefined && paymentProofUrl !== null && paymentProofUrl !== "") {
+    if (typeof paymentProofUrl !== "string") {
+      return res.status(400).json({ error: "Invalid payment proof URL." });
+    }
+    const trimmedProof = paymentProofUrl.trim();
+    if (trimmedProof) {
+      if (trimmedProof.startsWith("data:")) {
+        if (trimmedProof.length > 300_000) {
+          return res.status(400).json({ error: "Payment proof file is too large. Please upload via the file uploader." });
+        }
+        if (!storedDocumentData(trimmedProof)) {
+          return res.status(400).json({ error: "Invalid payment proof file. Upload a valid PDF or image receipt." });
+        }
+      } else if (!(await ownsPrivateDocument(trimmedProof, "receipts", profile.id))) {
+        return res.status(400).json({ error: "Upload the payment proof using your own private file upload." });
+      }
+      validatedPaymentProofUrl = trimmedProof;
+    }
   }
 
   const pkg = await db.query.packagesTable.findFirst({ where: eq(packagesTable.id, packageId) });
   if (!pkg) return res.status(404).json({ error: "Package not found" });
-  if (!checkoutKey && pkg.status && pkg.status !== "active") return res.status(400).json({ error: "Package is not currently available" });
+  if (!checkoutKey && (
+    (pkg.status && pkg.status !== "active") ||
+    !pkg.isActive ||
+    (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date())
+  )) {
+    return res.status(400).json({ error: "Package registration is closed" });
+  }
 
   // Capacity check — prevent overbooking
   if (!checkoutKey && pkg.capacity && (pkg.currentBookings || 0) >= pkg.capacity) {
@@ -615,18 +703,24 @@ router.post("/agent/register-client", async (req, res) => {
     return res.status(400).json({ error: "Paystack payments must be collected in full after registration." });
   const bookingReference = `RDH-${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
 
+  class AgentRegistrationError extends Error {
+    constructor(message: string, readonly status = 400) {
+      super(message);
+    }
+  }
+
   type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
   async function lockedAgent(tx: Transaction) {
     const [current] = await tx.select({ agency: agentsTable }).from(agentsTable)
       .innerJoin(profilesTable, eq(agentsTable.userId, profilesTable.id))
       .where(and(eq(agentsTable.id, agent!.id), eq(agentsTable.userId, profile!.id),
         eq(agentsTable.status, "active"), eq(profilesTable.accountStatus, "active"))).for("share");
-    if (!current) throw new Error("Your agency is unavailable. Refresh and check your access.");
+    if (!current) throw new AgentRegistrationError("Your agency is unavailable. Refresh and check your access.", 403);
     return current.agency;
   }
   async function checkDeparture(tx: Transaction, type: string) {
     if (packageDateId && !await departureAvailable(tx, packageId, type, packageDateId))
-      throw new Error(unavailableDeparture);
+      throw new AgentRegistrationError(unavailableDeparture, 400);
   }
   async function validateParent(tx: Transaction) {
     if (!parentBookingId) return;
@@ -635,7 +729,7 @@ router.post("/agent/register-client", async (req, res) => {
         eq(bookingsTable.packageId, packageId), isNull(bookingsTable.parentBookingId),
         eq(bookingsTable.isArchived, false), sql`${bookingsTable.status} <> 'cancelled'`))
       .for("update");
-    if (!parent) throw new Error("Select an active main booking for this agent and package");
+    if (!parent) throw new AgentRegistrationError("Select an active main booking for this agent and package", 400);
   }
 
   // ── Wallet Payment Flow (atomic, race-condition-proof) ─────────────────
@@ -655,7 +749,7 @@ router.post("/agent/register-client", async (req, res) => {
           sql`SELECT * FROM agent_wallets WHERE agent_id = ${agent.id} FOR UPDATE`
         );
         const walletRow = (lockResult as any).rows?.[0] ?? (Array.isArray(lockResult) ? lockResult[0] : null);
-        if (!walletRow) throw new Error("Wallet not found. Please contact admin to set up your wallet.");
+        if (!walletRow) throw new AgentRegistrationError("Wallet not found. Please contact admin to set up your wallet.", 400);
         const currentBalance = Number((walletRow as any).balance);
 
         const saved = await tx.query.bookingsTable.findFirst({
@@ -666,11 +760,13 @@ router.post("/agent/register-client", async (req, res) => {
         const [pkg] = await tx.select().from(packagesTable)
           .where(eq(packagesTable.id, packageId)).for("update");
         if (!pkg || !pkg.isActive || pkg.status !== "active")
-          throw new Error("Package is not currently available");
+          throw new AgentRegistrationError("Package is not currently available", 400);
+        if (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date())
+          throw new AgentRegistrationError("Package registration is closed", 400);
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
-          throw new Error("Package is fully booked — no more capacity available");
+          throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
         await checkDeparture(tx, pkg.type);
-        let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
+        let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
         const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
           where: and(
             eq(agentPackageDiscountsTable.agentId, agent.id),
@@ -693,6 +789,8 @@ router.post("/agent/register-client", async (req, res) => {
         const commRate = Number(agent.commissionRate);
         let commissionAmount = 0;
         if (commRate > 0 && !agentDiscount) {
+          const rateErr = commissionRateError(agent.commissionType, commRate);
+          if (rateErr) throw new AgentRegistrationError(rateErr, 400);
           commissionAmount = agentCommission(price, agent.commissionType, commRate);
           price = Math.max(0, price - commissionAmount);
         }
@@ -704,19 +802,19 @@ router.post("/agent/register-client", async (req, res) => {
           pkg.name,
         );
         const assignedRoom = resolveBookingRoom(roomPreference, selectedSpecialRequestIds, resolvedSpecialRequests.addons, pkg.type);
-        if (assignedRoom === null) throw new Error("Please review the room and transport options before booking.");
+        if (assignedRoom === null) throw new AgentRegistrationError("Please review the room and transport options before booking.", 400);
         const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
         price = Math.round((price + specialRequestTotal) * 100) / 100;
         if (!Number.isFinite(price) || price < 0 || !Number.isFinite(currentBalance))
-          throw new Error("Cannot verify the booking total or wallet balance.");
+          throw new AgentRegistrationError("Cannot verify the booking total or wallet balance.", 400);
         // Older clients omit the quote. Current web clients supply it for each traveller.
         if (req.body.expectedWalletAmount !== undefined && req.body.expectedWalletAmount !== price)
-          throw new Error("The package price changed. Refresh and review the new total before paying.");
+          throw new AgentRegistrationError("The package price changed. Refresh and review the new total before paying.", 400);
         walletPaid = price;
 
         // Check wallet balance against actual discounted price
         if (currentBalance < walletPaid) {
-          throw new Error(`Insufficient wallet balance. Available: ₦${currentBalance.toLocaleString()}, Required: ₦${walletPaid.toLocaleString()}`);
+          throw new AgentRegistrationError(`Insufficient wallet balance. Available: ₦${currentBalance.toLocaleString()}, Required: ₦${walletPaid.toLocaleString()}`, 400);
         }
 
         // Create walk-in user
@@ -757,7 +855,7 @@ router.post("/agent/register-client", async (req, res) => {
           fathersName: nullify(fathersName), mothersName: nullify(mothersName),
           mahramName: nullify(mahramName), mahramRelationship: nullify(mahramRelationship),
           mahramPassport: nullify(mahramPassport),
-          roomSurcharge: "0", pilgrimType: pilgrimType || "adult",
+          roomSurcharge: "0", pilgrimType: resolvedPilgrimType,
           parentBookingId: nullify(parentBookingId), batchId: nullify(batchId),
         }).returning();
 
@@ -821,7 +919,7 @@ router.post("/agent/register-client", async (req, res) => {
             discountValue: agentDiscount ? Number(agentDiscount.discountValue) : 0,
             commissionAmount, commissionType: agent.commissionType, commissionRate: commRate,
             totalPrice: price, amount: walletPaid, paymentMethod: "wallet",
-            pilgrimType: pilgrimType || "adult",
+            pilgrimType: resolvedPilgrimType,
           },
         });
 
@@ -837,7 +935,11 @@ router.post("/agent/register-client", async (req, res) => {
         }
       });
     } catch (err: any) {
-      return res.status(400).json({ error: err.message || "Wallet payment failed" });
+      if (err instanceof AgentRegistrationError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      console.error("[agent-register-wallet] Unexpected error:", err);
+      return res.status(500).json({ error: "Wallet payment failed" });
     }
 
     if (walletReplay) return replay(booking);
@@ -867,14 +969,16 @@ router.post("/agent/register-client", async (req, res) => {
         if (saved) { booking = saved; return; }
       }
       if (!pkg || !pkg.isActive || pkg.status !== "active")
-        throw new Error("Package is not currently available");
+        throw new AgentRegistrationError("Package is not currently available", 400);
+      if (pkg.countdownEnabled && pkg.countdownExpiry && new Date(pkg.countdownExpiry) <= new Date())
+        throw new AgentRegistrationError("Package registration is closed", 400);
       if (pkg.capacity && pkg.currentBookings >= pkg.capacity) {
-        throw new Error("Package is fully booked — no more capacity available");
+        throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
       }
 
       await checkDeparture(tx, pkg.type);
       // SECURITY: Calculate price inside transaction for atomicity with discount
-      let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, pilgrimType);
+      let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
         where: and(
           eq(agentPackageDiscountsTable.agentId, agent.id),
@@ -897,6 +1001,8 @@ router.post("/agent/register-client", async (req, res) => {
       const commRate = Number(agent.commissionRate);
       let commissionAmount = 0;
       if (commRate > 0 && !agentDiscount) {
+        const rateErr = commissionRateError(agent.commissionType, commRate);
+        if (rateErr) throw new AgentRegistrationError(rateErr, 400);
         commissionAmount = agentCommission(price, agent.commissionType, commRate);
         price = Math.max(0, price - commissionAmount);
       }
@@ -908,7 +1014,7 @@ router.post("/agent/register-client", async (req, res) => {
         pkg.name,
       );
       const assignedRoom = resolveBookingRoom(roomPreference, selectedSpecialRequestIds, resolvedSpecialRequests.addons, pkg.type);
-      if (assignedRoom === null) throw new Error("Please review the room and transport options before booking.");
+      if (assignedRoom === null) throw new AgentRegistrationError("Please review the room and transport options before booking.", 400);
       const specialRequestTotal = resolvedSpecialRequests.perPilgrimTotalNgn;
       price = Math.round((price + specialRequestTotal) * 100) / 100;
       const clampedPaid = Math.min(rawPaid, price);
@@ -979,7 +1085,7 @@ router.post("/agent/register-client", async (req, res) => {
         mahramRelationship: nullify(mahramRelationship),
         mahramPassport: nullify(mahramPassport),
         roomSurcharge: "0",
-        pilgrimType: pilgrimType || "adult",
+        pilgrimType: resolvedPilgrimType,
         parentBookingId: nullify(parentBookingId),
         batchId: nullify(batchId),
       }).returning();
@@ -1005,7 +1111,7 @@ router.post("/agent/register-client", async (req, res) => {
           method: paymentMethod || "cash",
           status: "pending",
           reference: paymentReference || `INIT-${booking.reference}`,
-          proofUrl: paymentProofUrl || null,
+          proofUrl: validatedPaymentProofUrl,
           notes: "Initial payment during agent registration",
         });
       }
@@ -1028,7 +1134,7 @@ router.post("/agent/register-client", async (req, res) => {
           discountValue: agentDiscount ? Number(agentDiscount.discountValue) : 0,
           commissionAmount, commissionType: agent.commissionType, commissionRate: commRate,
           totalPrice: price, amount: clampedPaid, paymentMethod: paymentMethod || "cash",
-          pilgrimType: pilgrimType || "adult",
+          pilgrimType: resolvedPilgrimType,
         },
       });
 
@@ -1050,7 +1156,11 @@ router.post("/agent/register-client", async (req, res) => {
       });
       if (saved) return replay(saved);
     }
-    return res.status(400).json({ error: err.message || "Registration failed" });
+    if (err instanceof AgentRegistrationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error("[agent-register-client] Unexpected error:", err);
+    return res.status(500).json({ error: "Registration failed" });
   }
 
   if (checkoutKey) return replay(booking);

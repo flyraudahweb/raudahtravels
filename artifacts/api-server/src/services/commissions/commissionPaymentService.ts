@@ -1564,30 +1564,28 @@ async function hydrateSinglePayment(store: Store, paymentId: string) {
   });
   if (!payment) return null;
 
-  const [agent, allocRows] = await Promise.all([
-    store.query.agentsTable.findFirst({
-      where: eq(agentsTable.id, payment.agentId),
-    }),
-    store
-      .select({
-        allocationId: commissionPaymentAllocationsTable.id,
-        commissionRecordId: commissionPaymentAllocationsTable.commissionRecordId,
-        amount: commissionPaymentAllocationsTable.amount,
-        commissionReference: commissionRecordsTable.commissionReference,
-        bookingReference: commissionRecordsTable.bookingReference,
-        bookingType: commissionRecordsTable.bookingType,
-        customerName: commissionRecordsTable.customerName,
-      })
-      .from(commissionPaymentAllocationsTable)
-      .innerJoin(
-        commissionRecordsTable,
-        eq(
-          commissionRecordsTable.id,
-          commissionPaymentAllocationsTable.commissionRecordId,
-        ),
-      )
-      .where(eq(commissionPaymentAllocationsTable.paymentId, paymentId)),
-  ]);
+  const agent = await store.query.agentsTable.findFirst({
+    where: eq(agentsTable.id, payment.agentId),
+  });
+  const allocRows = await store
+    .select({
+      allocationId: commissionPaymentAllocationsTable.id,
+      commissionRecordId: commissionPaymentAllocationsTable.commissionRecordId,
+      amount: commissionPaymentAllocationsTable.amount,
+      commissionReference: commissionRecordsTable.commissionReference,
+      bookingReference: commissionRecordsTable.bookingReference,
+      bookingType: commissionRecordsTable.bookingType,
+      customerName: commissionRecordsTable.customerName,
+    })
+    .from(commissionPaymentAllocationsTable)
+    .innerJoin(
+      commissionRecordsTable,
+      eq(
+        commissionRecordsTable.id,
+        commissionPaymentAllocationsTable.commissionRecordId,
+      ),
+    )
+    .where(eq(commissionPaymentAllocationsTable.paymentId, paymentId));
 
   return {
     ...payment,

@@ -128,12 +128,32 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       if (!parent) throw new RegistrationError("Select an active main booking for the same package and registrant", 400);
       if (input.pilgrimType === "child" || input.pilgrimType === "infant") parentRoom = parent.room;
     }
+    let agentRecord: typeof agentsTable.$inferSelect | undefined;
+    if (agentIdValue) {
+      // Lock agent FOR SHARE before packages (global lock order: bookings -> agents -> packages)
+      const [lockedAgent] = await tx
+        .select()
+        .from(agentsTable)
+        .where(eq(agentsTable.id, agentIdValue))
+        .for("share");
+      agentRecord = lockedAgent;
+      if (agentRecord?.status !== "active") {
+        throw new RegistrationError("Select an active agency before registering.", 400);
+      }
+    }
     // Row-level lock on the package to prevent overbooking race condition
     const lockResult = await tx.execute(sql`SELECT * FROM packages WHERE id = ${input.packageId} FOR UPDATE`);
     const pkgRow = (lockResult as any).rows?.[0] ?? (Array.isArray(lockResult) ? lockResult[0] : null);
     if (!pkgRow) throw new RegistrationError("Package not found", 400);
 
-    if (input.source && input.source !== "direct" && (pkgRow.status !== "active" || !pkgRow.is_active)) throw new RegistrationError("Package is not available", 400);
+    if (input.source && input.source !== "direct") {
+      if (pkgRow.status !== "active" || !pkgRow.is_active) {
+        throw new RegistrationError("Package is not available", 400);
+      }
+      if (pkgRow.countdown_enabled && pkgRow.countdown_expiry && new Date(pkgRow.countdown_expiry) <= new Date()) {
+        throw new RegistrationError("Package registration is closed", 400);
+      }
+    }
     if (pkgRow.capacity && (pkgRow.current_bookings || 0) >= pkgRow.capacity) {
       throw new RegistrationError("Package is fully booked — no more capacity available", 409);
     }
@@ -157,13 +177,9 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
           typeof input.commissionReason !== "string" || !input.commissionReason.trim() || input.commissionReason.length > 300)
         throw new RegistrationError("Enter a valid commission and a reason of up to 300 characters.", 400);
     }
-    let agentRecord: any = null;
     let hasAgentDiscount = false;
 
-    if (agentIdValue) {
-      agentRecord = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.id, agentIdValue) });
-      if (agentRecord?.status !== "active") throw new RegistrationError("Select an active agency before registering.", 400);
-
+    if (agentIdValue && agentRecord) {
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
         where: sql`${agentPackageDiscountsTable.agentId} = ${agentIdValue} AND ${agentPackageDiscountsTable.packageId} = ${input.packageId}`,
       });
@@ -412,7 +428,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       });
     }
 
-    if (agentIdValue && input.customCommission != null) {
+    if (agentIdValue && agentRecord && input.customCommission != null) {
       await tx.insert(userActivityTable).values({
         id: randomUUID(), userId: input.registeredByStaffId!, bookingId: booking.id,
         eventType: "commission_override",

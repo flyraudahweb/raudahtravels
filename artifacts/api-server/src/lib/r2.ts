@@ -10,9 +10,11 @@ function clientFor(config: RegistrationConfig){
   return cached.client;
 }
 
+const SAFE_TRAVEL_FILE_KEY = /^documents\/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,179}\.(pdf|jpe?g|png|webp)$/i;
+
 export async function signTravelFile(key:string){
   const config=await getRegistrationConfig();
-  if(!await isR2Configured(config)||!/^documents\/(visa|ticket)-[a-f0-9-]+\.(pdf|jpg|png)$/.test(key)) throw new Error("Travel file unavailable");
+  if(!await isR2Configured(config)||!SAFE_TRAVEL_FILE_KEY.test(key)||key.includes("..")) throw new Error("Travel file unavailable");
   return getSignedUrl(clientFor(config),new GetObjectCommand({Bucket:config.r2BucketName,Key:key}),{expiresIn:300});
 }
 import { getRegistrationConfig, type RegistrationConfig } from "../services/registration/config";

@@ -632,7 +632,7 @@ router.get("/agent/commission-statement", async (req, res) => {
     if (!agent) {
       return res.status(404).json({ error: "Agent profile not found" });
     }
-    if (agent.status === "suspended" || agent.status === "blocked") {
+    if (agent.status !== "active") {
       return res.status(403).json({ error: "Agent account is not active" });
     }
 

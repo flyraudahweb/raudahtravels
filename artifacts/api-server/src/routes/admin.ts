@@ -27,7 +27,7 @@ import {
   agentPackageDiscountsTable, agentWalletsTable, walletTransactionsTable,
   adminOtpRequestsTable, contactMessagesTable,
   notificationsTable, supportMessagesTable, loginSessionsTable, commissionsTable,
-  commissionRecordsTable, aiRegistrationSubmissionsTable,
+  commissionRecordsTable, aiRegistrationSubmissionsTable, walletApprovalsTable,
 } from "@workspace/db";
 import { analyticsPeriod } from "../services/analyticsPeriod";
 import { eq, ilike, and, sql, or, desc, ne, gte, lte, inArray, isNull, isNotNull, lt, gt } from "drizzle-orm";
@@ -61,6 +61,134 @@ const _upload = multer({
 });
 
 const router = Router();
+
+class AdminOperationError extends Error {
+  constructor(message: string, readonly status = 409) {
+    super(message);
+  }
+}
+
+type AdminTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function hasTableInTx(tableName: string, tx: AdminTx): Promise<boolean> {
+  const res = await tx.execute(
+    sql`SELECT to_regclass(${`public.${tableName}`}) IS NOT NULL AS ok`,
+  );
+  const rows =
+    ((res as unknown as { rows?: { ok: boolean }[] })?.rows) ??
+    (Array.isArray(res) ? (res as unknown as { ok: boolean }[]) : []);
+  return Boolean(rows[0]?.ok);
+}
+
+async function revokeAgentWalletApprovalsInTx(tx: AdminTx, agentId: string): Promise<void> {
+  if (!(await hasTableInTx("wallet_approvals", tx))) return;
+  await tx
+    .update(walletApprovalsTable)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(walletApprovalsTable.agentId, agentId),
+        isNull(walletApprovalsTable.spentAt),
+        isNull(walletApprovalsTable.revokedAt),
+      ),
+    );
+}
+
+async function assertAgentDeletableInTx(tx: AdminTx, agentId: string) {
+  const [lockedAgent] = await tx
+    .select()
+    .from(agentsTable)
+    .where(eq(agentsTable.id, agentId))
+    .for("update");
+  if (!lockedAgent) return null;
+
+  const [wallet] = await tx
+    .select()
+    .from(agentWalletsTable)
+    .where(eq(agentWalletsTable.agentId, agentId))
+    .for("update");
+  if (wallet && Math.round(Number(wallet.balance) * 100) !== 0) {
+    throw new AdminOperationError(
+      "Cannot delete agent with a non-zero wallet balance. Settle the wallet balance or suspend the agent instead.",
+      409,
+    );
+  }
+
+  const [txCountRow] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(walletTransactionsTable)
+    .where(eq(walletTransactionsTable.agentId, agentId));
+  if ((txCountRow?.count ?? 0) > 0) {
+    throw new AdminOperationError(
+      "Cannot delete agent with existing wallet transaction history. Suspend the agent instead.",
+      409,
+    );
+  }
+
+  const [bookingCountRow] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(bookingsTable)
+    .where(eq(bookingsTable.agentId, agentId));
+  if ((bookingCountRow?.count ?? 0) > 0) {
+    throw new AdminOperationError(
+      `Cannot delete agent with existing booking (${bookingCountRow.count}) history. Suspend the agent instead.`,
+      409,
+    );
+  }
+
+  const [commCountRow] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(commissionsTable)
+    .where(eq(commissionsTable.agentId, agentId));
+  if ((commCountRow?.count ?? 0) > 0) {
+    throw new AdminOperationError(
+      `Cannot delete agent with existing commission (${commCountRow.count}) history. Suspend the agent instead.`,
+      409,
+    );
+  }
+
+  if (await hasTableInTx("commission_records", tx)) {
+    const [commRecordCountRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(commissionRecordsTable)
+      .where(eq(commissionRecordsTable.agentId, agentId));
+    if ((commRecordCountRow?.count ?? 0) > 0) {
+      throw new AdminOperationError(
+        `Cannot delete agent with existing commission (${commRecordCountRow.count}) history. Suspend the agent instead.`,
+        409,
+      );
+    }
+  }
+
+  return lockedAgent;
+}
+
+async function validatePaymentProofUrl(
+  paymentProofUrl: unknown,
+  actorId: string,
+): Promise<{ ok: true; value: string | undefined } | { ok: false; error: string }> {
+  if (paymentProofUrl === undefined || paymentProofUrl === null || paymentProofUrl === "") {
+    return { ok: true, value: undefined };
+  }
+  if (typeof paymentProofUrl !== "string") {
+    return { ok: false, error: "Invalid payment proof URL." };
+  }
+  const trimmed = paymentProofUrl.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (trimmed.startsWith("data:")) {
+    if (trimmed.length > 300_000) {
+      return { ok: false, error: "Payment proof file is too large. Please upload via the file uploader." };
+    }
+    if (!storedDocumentData(trimmed)) {
+      return { ok: false, error: "Invalid payment proof file. Upload a valid PDF or image receipt." };
+    }
+    return { ok: true, value: trimmed };
+  }
+  if (!(await ownsPrivateDocument(trimmed, "receipts", actorId))) {
+    return { ok: false, error: "Upload the payment proof using your own private file upload." };
+  }
+  return { ok: true, value: trimmed };
+}
 
 // ── Admin guard — applied to every route in this file ────────────────────────
 
@@ -108,6 +236,24 @@ router.use("/admin/enquiries", requireStaffGrant("support_tickets"));
 router.use("/admin/channels", requireStaffGrant("team_chat"));
 router.use("/admin/chat", requireStaffGrant("team_chat"));
 router.use("/admin/bank-accounts", requireStaffGrant("bank_accounts"));
+// Mount returning-pilgrim passport history BEFORE /admin/passports so register_pilgrim staff can access it
+router.get("/admin/passports/history", requireStaffGrant("passports", "register_pilgrim"), async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  const passport = typeof req.query.passport === "string" ? req.query.passport.trim() : "";
+  if (!passport || passport.length > 40) {
+    return res.json({
+      found: false,
+      normalizedPassport: null,
+      previousCount: 0,
+      nextRegistrationNumber: 1,
+      ordinalLabel: "1st Registration",
+      latestRecord: null,
+      history: [],
+    });
+  }
+  const history = await lookupPassportRegistrationHistory(passport);
+  return res.json(history);
+});
 router.use("/admin/passports", requireStaffGrant("passports"));
 router.use("/admin/passports-stats", requireStaffGrant("passports"));
 router.use("/admin/visa", requireStaffGrant("visa_management"));
@@ -273,13 +419,6 @@ router.delete("/admin/users/:id", requireAccountAdmin as any, async (req, res) =
     if (target.role === "super_admin" && caller.role !== "super_admin") {
       return res.status(403).json({ error: "Only a super admin can delete another super admin." });
     }
-    if (target.role === "super_admin") {
-      const superAdminCount = await db.select({ count: sql<number>`count(*)::int` })
-        .from(profilesTable).where(eq(profilesTable.role, "super_admin"));
-      if ((superAdminCount[0]?.count ?? 0) <= 1) {
-        return res.status(400).json({ error: "Cannot delete the last super admin account." });
-      }
-    }
 
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
     const isWalkIn = target.clerkUserId.startsWith("walkin-");
@@ -291,7 +430,36 @@ router.delete("/admin/users/:id", requireAccountAdmin as any, async (req, res) =
     // BEFORE deleting the user's authentication account in Clerk.
     try {
       await db.transaction(async (tx) => {
-        // 1a: Nullify nullable FK references pointing to this user
+        // Lock super_admin rows in deterministic order to prevent concurrent deletion of the last super admin
+        const superAdmins = await tx
+          .select({ id: profilesTable.id })
+          .from(profilesTable)
+          .where(eq(profilesTable.role, "super_admin"))
+          .orderBy(profilesTable.id)
+          .for("update");
+
+        const [lockedTarget] = await tx
+          .select()
+          .from(profilesTable)
+          .where(eq(profilesTable.id, targetId))
+          .for("update");
+        if (!lockedTarget) {
+          throw new AdminOperationError("User not found", 404);
+        }
+        if (lockedTarget.role === "super_admin" && caller.role !== "super_admin") {
+          throw new AdminOperationError("Only a super admin can delete another super admin.", 403);
+        }
+        if (lockedTarget.role === "super_admin" && superAdmins.length <= 1) {
+          throw new AdminOperationError("Cannot delete the last super admin account.", 400);
+        }
+
+        // 1a: Check agent financial integrity BEFORE touching any records
+        const agent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
+        if (agent) {
+          await assertAgentDeletableInTx(tx, agent.id);
+        }
+
+        // 1b: Nullify nullable FK references pointing to this user
         await tx.update(bookingsTable).set({ registeredByStaffId: null }).where(eq(bookingsTable.registeredByStaffId, targetId));
         await tx.update(bookingsTable).set({ reviewedById: null }).where(eq(bookingsTable.reviewedById, targetId));
         await tx.update(paymentsTable).set({ verifiedBy: null }).where(eq(paymentsTable.verifiedBy, targetId));
@@ -304,16 +472,16 @@ router.delete("/admin/users/:id", requireAccountAdmin as any, async (req, res) =
         await tx.update(chatChannelsTable).set({ createdBy: null }).where(eq(chatChannelsTable.createdBy, targetId));
         await tx.update(siteSettingsTable).set({ updatedBy: null }).where(eq(siteSettingsTable.updatedBy, targetId));
 
-        // 1b: Delete owned rows (no cascade configured)
+        // 1c: Delete owned rows (no cascade configured)
         await tx.delete(notificationsTable).where(eq(notificationsTable.userId, targetId));
         await tx.delete(userActivityTable).where(eq(userActivityTable.userId, targetId));
         await tx.delete(staffPermissionsTable).where(eq(staffPermissionsTable.userId, targetId));
         await tx.delete(staffSupportSpecialtiesTable).where(eq(staffSupportSpecialtiesTable.userId, targetId));
         await tx.delete(staffMessagesTable).where(eq(staffMessagesTable.senderId, targetId));
         await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.adminId, targetId));
-        await tx.delete(loginSessionsTable).where(eq(loginSessionsTable.clerkUserId, target.clerkUserId));
+        await tx.delete(loginSessionsTable).where(eq(loginSessionsTable.clerkUserId, lockedTarget.clerkUserId));
 
-        // 1c: Support tickets — delete messages first, then tickets
+        // 1d: Support tickets — delete messages first, then tickets
         const userTickets = await tx.select({ id: supportTicketsTable.id }).from(supportTicketsTable).where(eq(supportTicketsTable.userId, targetId));
         if (userTickets.length > 0) {
           const ticketIds = userTickets.map(t => t.id);
@@ -321,28 +489,29 @@ router.delete("/admin/users/:id", requireAccountAdmin as any, async (req, res) =
           await tx.delete(supportTicketsTable).where(eq(supportTicketsTable.userId, targetId));
         }
 
-        // 1d: Handle agent data if user is an agent
-        const agent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
+        // 1e: Remove clean agent rows (verified zero balance & zero financial history above)
         if (agent) {
-          await tx.delete(walletTransactionsTable).where(eq(walletTransactionsTable.agentId, agent.id));
-          await tx.delete(commissionsTable).where(eq(commissionsTable.agentId, agent.id));
+          await revokeAgentWalletApprovalsInTx(tx, agent.id);
           await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.agentId, agent.id));
+          await tx.delete(agentWalletsTable).where(eq(agentWalletsTable.agentId, agent.id));
           await tx.delete(agentPackageDiscountsTable).where(eq(agentPackageDiscountsTable.agentId, agent.id));
-          await tx.update(bookingsTable).set({ agentId: null }).where(eq(bookingsTable.agentId, agent.id));
           await tx.delete(agentsTable).where(eq(agentsTable.id, agent.id));
         }
 
-        // 1e: Nullify financial record references (preserve bookings + payments)
+        // 1f: Nullify financial record references (preserve bookings + payments)
         await tx.update(bookingsTable).set({ userId: null }).where(eq(bookingsTable.userId, targetId));
         await tx.update(paymentsTable).set({ userId: null }).where(eq(paymentsTable.userId, targetId));
 
-        // 1f: Delete amendment requests
+        // 1g: Delete amendment requests
         await tx.delete(bookingAmendmentRequestsTable).where(eq(bookingAmendmentRequestsTable.userId, targetId));
 
-        // 1g: Finally delete the profile
+        // 1h: Finally delete the profile
         await tx.delete(profilesTable).where(eq(profilesTable.id, targetId));
       });
     } catch (dbErr: any) {
+      if (dbErr instanceof AdminOperationError) {
+        return res.status(dbErr.status).json({ error: dbErr.message });
+      }
       const code = dbErr?.cause?.code ?? dbErr?.code;
       if (code === "23503") {
         return res.status(409).json({
@@ -410,72 +579,102 @@ router.put("/admin/users/:id/role", requireAccountAdmin as any, async (req, res)
       return res.status(403).json({ error: "Only a super admin can assign or modify a super_admin role." });
     }
 
-    // Prevent demoting the last super_admin
-    if (target.role === "super_admin" && role !== "super_admin") {
-      const superAdminCount = await db.select({ count: sql<number>`count(*)::int` })
-        .from(profilesTable).where(eq(profilesTable.role, "super_admin"));
-      if ((superAdminCount[0]?.count ?? 0) <= 1) {
-        return res.status(400).json({ error: "Cannot demote the last super admin. Promote another user first." });
-      }
-    }
-
-    // Pre-validate agent promotion fields BEFORE mutating profile or Clerk!
-    const existingAgentBefore = role === "agent"
-      ? await db.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) })
-      : null;
-    if (role === "agent" && !existingAgentBefore && !businessName?.trim()) {
-      return res.status(400).json({ error: "businessName is required when promoting to agent." });
-    }
-
-    // Update role + agent record atomically
+    // Update role + agent record atomically (with FOR UPDATE lock on super_admin rows)
     let updated!: typeof profilesTable.$inferSelect;
     let agentRecord: typeof agentsTable.$inferSelect | null = null;
-    await db.transaction(async (tx) => {
-      const [u] = await tx.update(profilesTable)
-        .set({ role: role as any, updatedAt: new Date() })
-        .where(eq(profilesTable.id, targetId))
-        .returning();
-      updated = u;
+    try {
+      await db.transaction(async (tx) => {
+        const superAdmins = await tx
+          .select({ id: profilesTable.id })
+          .from(profilesTable)
+          .where(eq(profilesTable.role, "super_admin"))
+          .orderBy(profilesTable.id)
+          .for("update");
 
-      // Suspend active agency record when demoting an agent away from the agent role
-      if (target.role === "agent" && role !== "agent") {
-        await tx.update(agentsTable)
-          .set({ status: "suspended", updatedAt: new Date() })
-          .where(and(eq(agentsTable.userId, targetId), eq(agentsTable.status, "active")));
-      }
-
-      if (role === "agent") {
-        const existingAgent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
-        if (!existingAgent) {
-          const agentCode = `AGT-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
-          const [newAgent] = await tx.insert(agentsTable).values({
-            id: randomUUID(),
-            userId: targetId,
-            businessName: businessName!.trim(),
-            contactPerson: contactPerson || updated.fullName || "",
-            email: agentEmail || updated.email,
-            phone: agentPhone || updated.phone || "",
-            agentCode,
-            status: "active",
-          }).returning();
-          agentRecord = newAgent;
-
-          await tx.insert(agentWalletsTable).values({
-            id: randomUUID(),
-            agentId: newAgent.id,
-            balance: "0",
-          });
-        } else if (existingAgent.status === "suspended") {
-          const [reactivated] = await tx.update(agentsTable)
-            .set({ status: "active", updatedAt: new Date() })
-            .where(eq(agentsTable.id, existingAgent.id))
-            .returning();
-          agentRecord = reactivated ?? existingAgent;
-        } else {
-          agentRecord = existingAgent;
+        const [lockedTarget] = await tx
+          .select()
+          .from(profilesTable)
+          .where(eq(profilesTable.id, targetId))
+          .for("update");
+        if (!lockedTarget) {
+          throw new AdminOperationError("User not found", 404);
         }
+        if ((role === "super_admin" || lockedTarget.role === "super_admin") && caller.role !== "super_admin") {
+          throw new AdminOperationError("Only a super admin can assign or modify a super_admin role.", 403);
+        }
+        if (lockedTarget.role === "super_admin" && role !== "super_admin" && superAdmins.length <= 1) {
+          throw new AdminOperationError("Cannot demote the last super admin. Promote another user first.", 400);
+        }
+
+        const [u] = await tx.update(profilesTable)
+          .set({ role: role as any, updatedAt: new Date() })
+          .where(eq(profilesTable.id, targetId))
+          .returning();
+        updated = u;
+
+        // Suspend active agency record and revoke open wallet approvals when demoting an agent
+        if (lockedTarget.role === "agent" && role !== "agent") {
+          const [agentRow] = await tx
+            .select()
+            .from(agentsTable)
+            .where(eq(agentsTable.userId, targetId))
+            .for("update");
+          if (agentRow) {
+            if (agentRow.status === "active") {
+              await tx.update(agentsTable)
+                .set({ status: "suspended", updatedAt: new Date() })
+                .where(eq(agentsTable.id, agentRow.id));
+            }
+            await revokeAgentWalletApprovalsInTx(tx, agentRow.id);
+          }
+        }
+
+        if (role === "agent") {
+          const existingAgent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
+          if (!existingAgent) {
+            if (!businessName?.trim()) {
+              throw new AdminOperationError("businessName is required when promoting to agent.", 400);
+            }
+            const agentCode = `AGT-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+            const [newAgent] = await tx.insert(agentsTable).values({
+              id: randomUUID(),
+              userId: targetId,
+              businessName: businessName.trim(),
+              contactPerson: contactPerson || updated.fullName || "",
+              email: agentEmail || updated.email,
+              phone: agentPhone || updated.phone || "",
+              agentCode,
+              status: "active",
+            }).returning();
+            agentRecord = newAgent;
+
+            await tx.insert(agentWalletsTable).values({
+              id: randomUUID(),
+              agentId: newAgent.id,
+              balance: "0",
+            }).onConflictDoNothing();
+          } else if (existingAgent.status === "suspended") {
+            const [reactivated] = await tx.update(agentsTable)
+              .set({ status: "active", updatedAt: new Date() })
+              .where(eq(agentsTable.id, existingAgent.id))
+              .returning();
+            agentRecord = reactivated ?? existingAgent;
+            await tx.insert(agentWalletsTable).values({
+              id: randomUUID(),
+              agentId: existingAgent.id,
+              balance: "0",
+            }).onConflictDoNothing();
+          } else {
+            agentRecord = existingAgent;
+          }
+        }
+      });
+    } catch (txErr: any) {
+      if (txErr instanceof AdminOperationError) {
+        return res.status(txErr.status).json({ error: txErr.message });
       }
-    });
+      throw txErr;
+    }
 
     // Sync role to Clerk public_metadata
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
@@ -747,12 +946,25 @@ router.put("/admin/bookings/:id", async (req, res) => {
         const [current] = await tx.select().from(bookingsTable)
           .where(eq(bookingsTable.id, bookingId)).for("update");
         if (!current) throw new PackageUpgradeError("Booking not found", 404);
+        const dependants = await tx
+          .select()
+          .from(bookingsTable)
+          .where(and(packageDependants(current), eq(bookingsTable.isArchived, false)))
+          .orderBy(bookingsTable.id)
+          .for("update");
+        const activeDependants = dependants.filter((d) => d.status !== "cancelled");
+        const memberIds = [current.id, ...dependants.map((d) => d.id)];
+
         const [pkg] = await tx.select({ name: packagesTable.name, type: packagesTable.type }).from(packagesTable)
           .where(eq(packagesTable.id, current.packageId));
         if (!pkg) throw new PackageUpgradeError("Package not found", 404);
 
         if (hasPackageDateChange && updates.packageDateId !== null) {
-          if (typeof updates.packageDateId !== "string" || !await departureAvailable(tx, current.packageId, pkg.type, updates.packageDateId, current.packageDateId === updates.packageDateId ? 0 : current.pilgrimCount)) {
+          const groupMembers = [current, ...activeDependants].filter(
+            (m) => !m.isArchived && m.status !== "cancelled" && m.packageDateId !== updates.packageDateId,
+          );
+          const groupSeats = groupMembers.reduce((sum, m) => sum + m.pilgrimCount, 0);
+          if (typeof updates.packageDateId !== "string" || !await departureAvailable(tx, current.packageId, pkg.type, updates.packageDateId, groupSeats)) {
             throw new PackageUpgradeError(unavailableDeparture, 409);
           }
         }
@@ -786,6 +998,26 @@ router.put("/admin/bookings/:id", async (req, res) => {
           if (newTotalKobo < amountPaidKobo) {
             throw new PackageUpgradeError("Cannot reduce booking total below the amount already paid.", 409);
           }
+          if (newTotalKobo !== oldTotalKobo) {
+            if (!(await retireExpiredPackageCheckouts(tx, memberIds))) {
+              throw new PackageUpgradeError(
+                "This booking has an open or unresolved Paystack payment. Resolve it before changing the booking total.",
+                409,
+              );
+            }
+            if (await hasTableInTx("wallet_approvals", tx)) {
+              await tx
+                .update(walletApprovalsTable)
+                .set({ revokedAt: new Date() })
+                .where(
+                  and(
+                    inArray(walletApprovalsTable.bookingId, memberIds),
+                    isNull(walletApprovalsTable.spentAt),
+                    isNull(walletApprovalsTable.revokedAt),
+                  ),
+                );
+            }
+          }
           updates.specialRequestAddons = resolved.addons;
           updates.specialRequestTotal = (newSpecialTotalKobo / 100).toFixed(2);
           updates.totalPrice = (newTotalKobo / 100).toFixed(2);
@@ -798,6 +1030,12 @@ router.put("/admin/bookings/:id", async (req, res) => {
           .set(updates as any)
           .where(eq(bookingsTable.id, bookingId))
           .returning();
+        if (hasPackageDateChange && activeDependants.length > 0) {
+          await tx
+            .update(bookingsTable)
+            .set({ packageDateId: updates.packageDateId, updatedAt: updates.updatedAt })
+            .where(inArray(bookingsTable.id, activeDependants.map((d) => d.id)));
+        }
         if (updates.roomPreference) {
           await tx.update(bookingsTable).set({ roomPreference: updates.roomPreference, updatedAt: new Date() })
             .where(and(packageDependants(current), eq(bookingsTable.totalPrice, "0")));
@@ -973,6 +1211,18 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
             )
             .orderBy(commissionRecordsTable.id)
             .for("update");
+          const hasPendingVerification = lockedRecords.some(
+            (r) =>
+              r.status === "pending_verification" ||
+              Math.round(Number(r.pendingVerificationAmount ?? 0) * 100) > 0,
+          );
+          if (hasPendingVerification) {
+            throw new PackageUpgradeError(
+              "Resolve or cancel pending commission payout verification before changing packages.",
+              409,
+            );
+          }
+
           const existingPaidComms = await tx
             .select({ id: commissionsTable.id, amount: commissionsTable.amount })
             .from(commissionsTable)
@@ -1042,6 +1292,12 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
           specialRequestTotalKobo = upgrades.reduce((sum, item) => sum + Math.round(item.price * 100), 0) * booking.pilgrimCount;
         }
         nextPrice = unitPrice * booking.pilgrimCount + specialRequestTotalKobo + bundledDependantsPrice;
+        if (nextPrice < amountPaid) {
+          throw new PackageUpgradeError(
+            "Cannot downgrade to a package priced below the amount already paid.",
+            409,
+          );
+        }
       }
 
       for (const [packageId, delta] of seatDelta) {
@@ -1055,7 +1311,11 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
         await tx.update(bookingsTable).set(travel).where(inArray(bookingsTable.id, children.map(({ id }) => id)));
       if (balanceDue) {
         await tx.update(bookingsTable).set({ status: "pending" })
-          .where(and(packageDependants({ ...booking, packageId: newPackageId }), eq(bookingsTable.status, "confirmed")));
+          .where(and(
+            packageDependants({ ...booking, packageId: newPackageId }),
+            eq(bookingsTable.totalPrice, "0"),
+            eq(bookingsTable.status, "confirmed"),
+          ));
       }
       const [saved] = await tx.update(bookingsTable).set({
         ...travel,
@@ -1329,9 +1589,10 @@ router.get("/admin/passports/:bookingId/file", async (req, res) => {
   }
 });
 
-router.get("/admin/pilgrims/:id", async (req, res) => {
+router.get("/admin/pilgrims/:id", requireStaffGrant("pilgrims"), async (req, res) => {
+  const pilgrimId = String(req.params.id);
   const profile = await db.query.profilesTable.findFirst({
-    where: eq(profilesTable.id, req.params.id),
+    where: eq(profilesTable.id, pilgrimId),
   });
   if (!profile) return res.status(404).json({ error: "Pilgrim not found" });
 
@@ -1356,10 +1617,10 @@ router.get("/admin/pilgrims/:id", async (req, res) => {
     .from(bookingsTable)
     .leftJoin(packagesTable, eq(bookingsTable.packageId, packagesTable.id))
     .leftJoin(packageDatesTable, eq(bookingsTable.packageDateId, packageDatesTable.id))
-    .where(eq(bookingsTable.userId, req.params.id));
+    .where(eq(bookingsTable.userId, pilgrimId));
 
   const payments = await db.query.paymentsTable.findMany({
-    where: eq(paymentsTable.userId, req.params.id),
+    where: eq(paymentsTable.userId, pilgrimId),
   });
 
   return res.json({
@@ -1531,13 +1792,30 @@ router.get("/admin/staff/my-permissions", async (req, res) => {
 router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
   try {
     const { fullName, email, role = "staff", password, permissions = [], specialties = [] } = req.body as {
-      fullName: string; email: string; role: string; password: string;
-      permissions?: string[]; specialties?: string[];
+      fullName: unknown; email: unknown; role: unknown; password: unknown;
+      permissions?: unknown; specialties?: unknown;
     };
 
-    if (!fullName || !email || !password) {
+    const ALLOWED_STAFF_ROLES = ["staff", "admin", "super_admin", "moderator"];
+    if (typeof fullName !== "string" || !fullName.trim() || typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
       return res.status(400).json({ error: "fullName, email and password are required" });
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ error: "A valid email address is required" });
+    }
+    if (typeof role !== "string" || !ALLOWED_STAFF_ROLES.includes(role)) {
+      return res.status(400).json({ error: `Invalid staff role. Allowed: ${ALLOWED_STAFF_ROLES.join(", ")}` });
+    }
+    if (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string" || !p.trim())) {
+      return res.status(400).json({ error: "permissions must be an array of non-empty strings" });
+    }
+    if (!Array.isArray(specialties) || specialties.some((s) => typeof s !== "string" || !s.trim())) {
+      return res.status(400).json({ error: "specialties must be an array of non-empty strings" });
+    }
+    const cleanFullName = fullName.trim();
+    const cleanEmail = email.trim();
+    const cleanPermissions = [...new Set(permissions.map((p: string) => p.trim()))];
+    const cleanSpecialties = [...new Set(specialties.map((s: string) => s.trim()))];
 
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
     if (!clerkSecretKey) return res.status(500).json({ error: "Clerk not configured" });
@@ -1548,9 +1826,9 @@ router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
         method: "POST",
         headers: { Authorization: `Bearer ${clerkSecretKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          first_name: fullName.split(" ")[0],
-          last_name: fullName.split(" ").slice(1).join(" ") || "",
-          email_address: [email],
+          first_name: cleanFullName.split(" ")[0],
+          last_name: cleanFullName.split(" ").slice(1).join(" ") || "",
+          email_address: [cleanEmail],
           password,
           skip_password_checks: true,
         }),
@@ -1582,19 +1860,19 @@ router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
     const [profile] = await db.insert(profilesTable).values({
       id: profileId,
       clerkUserId,
-      email,
-      fullName,
+      email: cleanEmail,
+      fullName: cleanFullName,
       role: role as any,
     }).returning();
 
-    if (permissions.length > 0) {
+    if (cleanPermissions.length > 0) {
       await db.insert(staffPermissionsTable).values(
-        permissions.map(p => ({ id: randomUUID(), userId: profileId, permission: p }))
+        cleanPermissions.map(p => ({ id: randomUUID(), userId: profileId, permission: p }))
       );
     }
-    if (specialties.length > 0) {
+    if (cleanSpecialties.length > 0) {
       await db.insert(staffSupportSpecialtiesTable).values(
-        specialties.map(cat => ({ id: randomUUID(), userId: profileId, category: cat }))
+        cleanSpecialties.map(cat => ({ id: randomUUID(), userId: profileId, category: cat }))
       );
     }
 
@@ -1602,9 +1880,9 @@ router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
     let emailWarning: string | undefined;
     try {
       await sendStaffWelcomeEmail({
-        name: fullName,
-        email,
-        role: role as string,
+        name: cleanFullName,
+        email: cleanEmail,
+        role,
         tempPassword: password,
       });
     } catch (emailErr: any) {
@@ -1613,12 +1891,12 @@ router.post("/admin/staff", requireAccountAdmin as any, async (req, res) => {
     }
 
     // Activity log
-    try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); if (_c) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "staff_created", metadata: { actorName: _c.fullName, actorRole: _c.role, targetName: fullName, targetEmail: email, assignedRole: role } }); } } catch (_) { /* non-blocking */ }
+    try { const { userId: _clk } = getAuth(req); if (_clk) { const _c = await db.query.profilesTable.findFirst({ where: eq(profilesTable.clerkUserId, _clk) }); if (_c) await db.insert(userActivityTable).values({ id: randomUUID(), userId: _c.id, eventType: "staff_created", metadata: { actorName: _c.fullName, actorRole: _c.role, targetName: cleanFullName, targetEmail: cleanEmail, assignedRole: role } }); } } catch (_) { /* non-blocking */ }
 
     return res.status(201).json({
       ...profile,
-      permissions,
-      specialties,
+      permissions: cleanPermissions,
+      specialties: cleanSpecialties,
       ...(emailWarning ? { warning: emailWarning } : {}),
     });
   } catch (err: any) {
@@ -1655,6 +1933,23 @@ router.delete("/admin/staff/:id", requireAccountAdmin as any, async (req, res) =
     // Step 1: Database cleanup FIRST so FK violations never orphan or destroy a Clerk account
     try {
       await db.transaction(async (tx) => {
+        const [lockedTarget] = await tx
+          .select()
+          .from(profilesTable)
+          .where(eq(profilesTable.id, targetId))
+          .for("update");
+        if (!lockedTarget) {
+          throw new AdminOperationError("Staff not found", 404);
+        }
+        if (lockedTarget.role === "super_admin") {
+          throw new AdminOperationError("Cannot delete a super admin from the staff page.", 403);
+        }
+
+        const agent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
+        if (agent) {
+          await assertAgentDeletableInTx(tx, agent.id);
+        }
+
         await tx.update(bookingsTable).set({ registeredByStaffId: null }).where(eq(bookingsTable.registeredByStaffId, targetId));
         await tx.update(bookingsTable).set({ reviewedById: null }).where(eq(bookingsTable.reviewedById, targetId));
         await tx.update(paymentsTable).set({ verifiedBy: null }).where(eq(paymentsTable.verifiedBy, targetId));
@@ -1673,7 +1968,7 @@ router.delete("/admin/staff/:id", requireAccountAdmin as any, async (req, res) =
         await tx.delete(staffSupportSpecialtiesTable).where(eq(staffSupportSpecialtiesTable.userId, targetId));
         await tx.delete(staffMessagesTable).where(eq(staffMessagesTable.senderId, targetId));
         await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.adminId, targetId));
-        await tx.delete(loginSessionsTable).where(eq(loginSessionsTable.clerkUserId, target.clerkUserId));
+        await tx.delete(loginSessionsTable).where(eq(loginSessionsTable.clerkUserId, lockedTarget.clerkUserId));
 
         const userTickets = await tx.select({ id: supportTicketsTable.id }).from(supportTicketsTable).where(eq(supportTicketsTable.userId, targetId));
         if (userTickets.length > 0) {
@@ -1682,13 +1977,11 @@ router.delete("/admin/staff/:id", requireAccountAdmin as any, async (req, res) =
           await tx.delete(supportTicketsTable).where(eq(supportTicketsTable.userId, targetId));
         }
 
-        const agent = await tx.query.agentsTable.findFirst({ where: eq(agentsTable.userId, targetId) });
         if (agent) {
-          await tx.delete(walletTransactionsTable).where(eq(walletTransactionsTable.agentId, agent.id));
-          await tx.delete(commissionsTable).where(eq(commissionsTable.agentId, agent.id));
+          await revokeAgentWalletApprovalsInTx(tx, agent.id);
           await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.agentId, agent.id));
+          await tx.delete(agentWalletsTable).where(eq(agentWalletsTable.agentId, agent.id));
           await tx.delete(agentPackageDiscountsTable).where(eq(agentPackageDiscountsTable.agentId, agent.id));
-          await tx.update(bookingsTable).set({ agentId: null }).where(eq(bookingsTable.agentId, agent.id));
           await tx.delete(agentsTable).where(eq(agentsTable.id, agent.id));
         }
 
@@ -1699,6 +1992,9 @@ router.delete("/admin/staff/:id", requireAccountAdmin as any, async (req, res) =
         await tx.delete(profilesTable).where(eq(profilesTable.id, targetId));
       });
     } catch (dbErr: any) {
+      if (dbErr instanceof AdminOperationError) {
+        return res.status(dbErr.status).json({ error: dbErr.message });
+      }
       const code = dbErr?.cause?.code ?? dbErr?.code;
       if (code === "23503") {
         return res.status(409).json({
@@ -1797,45 +2093,119 @@ router.put("/admin/staff/:id/specialties", requireAccountAdmin as any, async (re
 // Only super_admin can assign or modify a super_admin role; protect last super_admin & suspend demoted agents.
 router.put("/admin/staff/:id/role", requireAccountAdmin as any, async (req, res) => {
   try {
-    const { role } = req.body;
+    const { role, businessName, contactPerson, agentEmail, agentPhone } = req.body as {
+      role?: string;
+      businessName?: string;
+      contactPerson?: string;
+      agentEmail?: string;
+      agentPhone?: string;
+    };
     const ALLOWED_ROLES = ["user", "staff", "moderator", "admin", "super_admin", "agent"];
     if (!role || !ALLOWED_ROLES.includes(role)) {
       return res.status(400).json({ error: `Invalid role. Allowed: ${ALLOWED_ROLES.join(", ")}` });
     }
 
     const caller = (req as any).adminProfile as typeof profilesTable.$inferSelect;
-    const target = await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, req.params.id) });
-    if (!target) return res.status(404).json({ error: "Staff not found" });
-
-    if ((role === "super_admin" || target.role === "super_admin") && caller.role !== "super_admin") {
-      return res.status(403).json({ error: "Only super admins can assign or modify a super_admin role" });
-    }
-    if (target.role === "super_admin" && role !== "super_admin") {
-      const superAdminCount = await db.select({ count: sql<number>`count(*)::int` })
-        .from(profilesTable).where(eq(profilesTable.role, "super_admin"));
-      if ((superAdminCount[0]?.count ?? 0) <= 1) {
-        return res.status(400).json({ error: "Cannot demote the last super admin. Promote another user first." });
-      }
-    }
+    const targetId = String(req.params.id);
 
     let updated!: typeof profilesTable.$inferSelect;
-    await db.transaction(async (tx) => {
-      const [u] = await tx.update(profilesTable)
-        .set({ role, updatedAt: new Date() })
-        .where(eq(profilesTable.id, target.id))
-        .returning();
-      updated = u;
-      if (target.role === "agent" && role !== "agent") {
-        await tx.update(agentsTable)
-          .set({ status: "suspended", updatedAt: new Date() })
-          .where(and(eq(agentsTable.userId, target.id), eq(agentsTable.status, "active")));
+    let agentRecord: typeof agentsTable.$inferSelect | null = null;
+    try {
+      await db.transaction(async (tx) => {
+        const superAdmins = await tx
+          .select({ id: profilesTable.id })
+          .from(profilesTable)
+          .where(eq(profilesTable.role, "super_admin"))
+          .orderBy(profilesTable.id)
+          .for("update");
+
+        const [lockedTarget] = await tx
+          .select()
+          .from(profilesTable)
+          .where(eq(profilesTable.id, targetId))
+          .for("update");
+        if (!lockedTarget) {
+          throw new AdminOperationError("Staff not found", 404);
+        }
+        if ((role === "super_admin" || lockedTarget.role === "super_admin") && caller.role !== "super_admin") {
+          throw new AdminOperationError("Only super admins can assign or modify a super_admin role", 403);
+        }
+        if (lockedTarget.role === "super_admin" && role !== "super_admin" && superAdmins.length <= 1) {
+          throw new AdminOperationError("Cannot demote the last super admin. Promote another user first.", 400);
+        }
+
+        const [u] = await tx.update(profilesTable)
+          .set({ role: role as any, updatedAt: new Date() })
+          .where(eq(profilesTable.id, lockedTarget.id))
+          .returning();
+        updated = u;
+
+        if (lockedTarget.role === "agent" && role !== "agent") {
+          const [agentRow] = await tx
+            .select()
+            .from(agentsTable)
+            .where(eq(agentsTable.userId, lockedTarget.id))
+            .for("update");
+          if (agentRow) {
+            if (agentRow.status === "active") {
+              await tx.update(agentsTable)
+                .set({ status: "suspended", updatedAt: new Date() })
+                .where(eq(agentsTable.id, agentRow.id));
+            }
+            await revokeAgentWalletApprovalsInTx(tx, agentRow.id);
+          }
+        }
+
+        if (role === "agent") {
+          const existingAgent = await tx.query.agentsTable.findFirst({
+            where: eq(agentsTable.userId, lockedTarget.id),
+          });
+          if (!existingAgent) {
+            const agentCode = `AGT-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+            const [newAgent] = await tx.insert(agentsTable).values({
+              id: randomUUID(),
+              userId: lockedTarget.id,
+              businessName: businessName?.trim() || updated.fullName?.trim() || updated.email || "Agency",
+              contactPerson: contactPerson || updated.fullName || "",
+              email: agentEmail || updated.email,
+              phone: agentPhone || updated.phone || "",
+              agentCode,
+              status: "active",
+            }).returning();
+            agentRecord = newAgent;
+
+            await tx.insert(agentWalletsTable).values({
+              id: randomUUID(),
+              agentId: newAgent.id,
+              balance: "0",
+            }).onConflictDoNothing();
+          } else if (existingAgent.status === "suspended") {
+            const [reactivated] = await tx.update(agentsTable)
+              .set({ status: "active", updatedAt: new Date() })
+              .where(eq(agentsTable.id, existingAgent.id))
+              .returning();
+            agentRecord = reactivated ?? existingAgent;
+            await tx.insert(agentWalletsTable).values({
+              id: randomUUID(),
+              agentId: existingAgent.id,
+              balance: "0",
+            }).onConflictDoNothing();
+          } else {
+            agentRecord = existingAgent;
+          }
+        }
+      });
+    } catch (txErr: any) {
+      if (txErr instanceof AdminOperationError) {
+        return res.status(txErr.status).json({ error: txErr.message });
       }
-    });
+      throw txErr;
+    }
 
     const clerkSecretKey = process.env.CLERK_SECRET_KEY;
-    if (clerkSecretKey && !target.clerkUserId.startsWith("walkin-")) {
+    if (clerkSecretKey && !updated.clerkUserId.startsWith("walkin-")) {
       try {
-        await fetch(`https://api.clerk.com/v1/users/${target.clerkUserId}`, {
+        await fetch(`https://api.clerk.com/v1/users/${updated.clerkUserId}`, {
           method: "PATCH",
           headers: { Authorization: `Bearer ${clerkSecretKey}`, "Content-Type": "application/json" },
           body: JSON.stringify({ public_metadata: { role } }),
@@ -1844,7 +2214,7 @@ router.put("/admin/staff/:id/role", requireAccountAdmin as any, async (req, res)
         console.error("[staff-role] Failed to sync role to Clerk:", clerkErr?.message);
       }
     }
-    return res.json(updated);
+    return res.json({ ...updated, ...(agentRecord ? { agent: agentRecord } : {}) });
   } catch (err: any) {
     console.error("[staff-role] Error:", err);
     return res.status(500).json({ error: err.message || "Failed to update role" });
@@ -2237,30 +2607,6 @@ router.post("/admin/email/test", requireAccountAdmin as any, async (req, res) =>
   }
 });
 
-// ── DEBUG: Check email config (temporary diagnostic) ─────────────────────────
-router.get("/admin/email/debug", requireAccountAdmin as any, async (req, res) => {
-  const rows = await db.select().from(siteSettingsTable).where(
-    inArray(siteSettingsTable.key, [
-      "email_provider", "resend_api_key", "resend_from_email",
-      "smtp_host", "smtp_port", "smtp_user", "smtp_pass",
-      "smtp_secure", "smtp_from_name", "smtp_from_email",
-    ])
-  );
-  const settings = rows.map(r => ({
-    key: r.key,
-    valueType: typeof r.value,
-    value: r.key.includes("pass") || r.key.includes("api_key")
-      ? (r.value ? "(configured)" : "(empty)")
-      : r.value,
-    rawJSON: r.key.includes("pass") || r.key.includes("api_key") ? "[redacted]" : JSON.stringify(r.value),
-  }));
-  return res.json({
-    totalSettingsFound: rows.length,
-    settings,
-    resolvedProvider: settings.find(s => s.key === "email_provider")?.value || "(not set, defaulting to smtp)",
-  });
-});
-
 router.put("/admin/settings/:key", requireAccountAdmin, async (req, res) => {
   const key = String(req.params.key);
   if (key === "room_surcharges") return res.status(400).json({ error: "Room upgrade prices are fixed by package." });
@@ -2612,38 +2958,68 @@ router.get("/admin/amendments", async (req, res) => {
 });
 
 router.put("/admin/amendments/:id", async (req, res) => {
-  const { status, adminNotes } = req.body;
-  if (!["pending", "approved", "rejected"].includes(status)) {
-    return res.status(400).json({ error: "Invalid amendment status" });
+  const { status, adminNotes } = req.body ?? {};
+  if (!["approved", "rejected"].includes(status)) {
+    return res.status(400).json({ error: "Invalid amendment status. Must be approved or rejected." });
   }
-
-  const amendment = await db.query.bookingAmendmentRequestsTable.findFirst({
-    where: eq(bookingAmendmentRequestsTable.id, req.params.id),
-  });
-  if (!amendment) return res.status(404).json({ error: "Amendment not found" });
 
   const reviewedBy = (req as any).adminProfile?.id ?? null;
 
-  const [updated] = await db.update(bookingAmendmentRequestsTable)
-    .set({ status, adminNotes, reviewedBy, reviewedAt: new Date() })
-    .where(eq(bookingAmendmentRequestsTable.id, req.params.id))
-    .returning();
+  let amendment!: typeof bookingAmendmentRequestsTable.$inferSelect;
+  let updated!: typeof bookingAmendmentRequestsTable.$inferSelect;
 
-  if (status === "approved" && amendment.requestedChanges) {
-    const changes = amendment.requestedChanges as Record<string, any>;
-    const allowed = ["phone", "address", "emergencyContactName", "emergencyContactPhone",
-      "emergencyContactRelationship", "specialRequests", "departureCity"];
-    const safeChanges: Record<string, string> = {};
-    for (const [k, v] of Object.entries(changes)) {
-      if (!allowed.includes(k)) continue;
-      const nextVal = v && typeof v === "object" && "new" in v ? (v as any).new : v;
-      if (typeof nextVal === "string") safeChanges[k] = nextVal;
+  try {
+    await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(bookingAmendmentRequestsTable)
+        .where(eq(bookingAmendmentRequestsTable.id, req.params.id))
+        .for("update");
+      if (!locked) {
+        throw new AdminOperationError("Amendment not found", 404);
+      }
+      if (locked.status !== "pending") {
+        throw new AdminOperationError("Amendment request has already been resolved.", 409);
+      }
+      amendment = locked;
+
+      const [saved] = await tx
+        .update(bookingAmendmentRequestsTable)
+        .set({ status, adminNotes, reviewedBy, reviewedAt: new Date() })
+        .where(
+          and(
+            eq(bookingAmendmentRequestsTable.id, req.params.id),
+            eq(bookingAmendmentRequestsTable.status, "pending"),
+          ),
+        )
+        .returning();
+      if (!saved) {
+        throw new AdminOperationError("Amendment request has already been resolved.", 409);
+      }
+      updated = saved;
+
+      if (status === "approved" && locked.requestedChanges) {
+        const changes = locked.requestedChanges as Record<string, any>;
+        const allowed = ["phone", "address", "emergencyContactName", "emergencyContactPhone",
+          "emergencyContactRelationship", "specialRequests", "departureCity"];
+        const safeChanges: Record<string, string> = {};
+        for (const [k, v] of Object.entries(changes)) {
+          if (!allowed.includes(k)) continue;
+          const nextVal = v && typeof v === "object" && "new" in v ? (v as any).new : v;
+          if (typeof nextVal === "string") safeChanges[k] = nextVal;
+        }
+        if (Object.keys(safeChanges).length > 0) {
+          await tx.update(bookingsTable)
+            .set({ ...safeChanges, updatedAt: new Date() })
+            .where(eq(bookingsTable.id, locked.bookingId));
+        }
+      }
+    });
+  } catch (err: any) {
+    if (err instanceof AdminOperationError) {
+      return res.status(err.status).json({ error: err.message });
     }
-    if (Object.keys(safeChanges).length > 0) {
-      await db.update(bookingsTable)
-        .set({ ...safeChanges, updatedAt: new Date() })
-        .where(eq(bookingsTable.id, amendment.bookingId));
-    }
+    throw err;
   }
 
   // Log staff action
@@ -3051,27 +3427,6 @@ router.post("/admin/chat/messages", async (req, res) => {
   return res.status(201).json(message);
 });
 
-// ── Soft Duplicate Passport History Lookup (Non-blocking Sneak Peek) ─────────
-
-router.get("/admin/passports/history", async (req, res) => {
-  // The /admin/passports middleware already requires passport access.
-  res.setHeader("Cache-Control", "private, no-store");
-  const passport = typeof req.query.passport === "string" ? req.query.passport.trim() : "";
-  if (!passport || passport.length > 40) {
-    return res.json({
-      found: false,
-      normalizedPassport: null,
-      previousCount: 0,
-      nextRegistrationNumber: 1,
-      ordinalLabel: "1st Registration",
-      latestRecord: null,
-      history: [],
-    });
-  }
-  const history = await lookupPassportRegistrationHistory(passport);
-  return res.json(history);
-});
-
 // ── Admin Direct Booking ──────────────────────────────────────────────────────
 
 router.post("/admin/book-pilgrim", async (req, res) => {
@@ -3102,12 +3457,28 @@ router.post("/admin/book-pilgrim", async (req, res) => {
     customCommission,
   } = req.body;
 
-  // Validate proof size: R2 URLs are short paths, but legacy base64 could be huge
-  if (paymentProofUrl && typeof paymentProofUrl === "string" && paymentProofUrl.startsWith("data:") && paymentProofUrl.length > 300_000) {
-    return res.status(400).json({ error: "Payment proof file is too large. Please upload via the file uploader." });
+  const actor = (req as any).adminProfile as typeof profilesTable.$inferSelect;
+  const proofValidation = await validatePaymentProofUrl(paymentProofUrl, actor.id);
+  if (!proofValidation.ok) {
+    return res.status(400).json({ error: proofValidation.error });
+  }
+  const validatedPaymentProofUrl = proofValidation.value;
+
+  let validatedUserId: string | undefined;
+  if (req.body.userId !== undefined && req.body.userId !== null && req.body.userId !== "") {
+    if (typeof req.body.userId !== "string" || !req.body.userId.trim()) {
+      return res.status(400).json({ error: "Invalid userId." });
+    }
+    const linkedProfile = await db.query.profilesTable.findFirst({
+      where: eq(profilesTable.id, req.body.userId.trim()),
+      columns: { id: true },
+    });
+    if (!linkedProfile) {
+      return res.status(400).json({ error: "Selected user profile not found." });
+    }
+    validatedUserId = linkedProfile.id;
   }
 
-  const actor = (req as any).adminProfile as typeof profilesTable.$inferSelect;
   const { registrationId, requestWalletApproval } = req.body;
   if (registrationId !== undefined && (typeof registrationId !== "string" ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(registrationId)))
@@ -3135,7 +3506,7 @@ router.post("/admin/book-pilgrim", async (req, res) => {
   try {
     const result = await createBooking({
       packageId, packageDateId, agentId, paymentMethod, markVerified,
-      amountPaid, paymentReference, paymentProofUrl, userId: req.body.userId,
+      amountPaid, paymentReference, paymentProofUrl: validatedPaymentProofUrl, userId: validatedUserId,
       civility, firstName, lastName, fullName,
       passportNumber, passportIssueDate, passportExpiry, passportIssuingAuthority,
       passportCopyUrl, profilePhotoUrl,
@@ -3593,37 +3964,31 @@ router.put("/admin/agents/:id/status", async (req, res) => {
 // ── Delete Agent Account ──────────────────────────────────────────────────────
 
 router.delete("/admin/agents/:id", async (req, res) => {
-  const agent = await db.query.agentsTable.findFirst({ where: eq(agentsTable.id, req.params.id) });
-  if (!agent) return res.status(404).json({ error: "Agent not found" });
-
-  // Check for ANY linked bookings or commission records before deleting an agency
-  const [bookingCountRow, commCountRow] = await Promise.all([
-    db.select({ count: sql<number>`count(*)::int` }).from(bookingsTable).where(eq(bookingsTable.agentId, agent.id)),
-    db.select({ count: sql<number>`count(*)::int` }).from(commissionRecordsTable).where(eq(commissionRecordsTable.agentId, agent.id)),
-  ]);
-  const totalBookings = bookingCountRow[0]?.count ?? 0;
-  const totalCommRecords = commCountRow[0]?.count ?? 0;
-  if (totalBookings > 0 || totalCommRecords > 0) {
-    return res.status(409).json({
-      error: `Cannot delete agent with existing booking (${totalBookings}) or commission (${totalCommRecords}) history. Suspend the agent instead.`,
-    });
-  }
-
+  let deletedAgent: typeof agentsTable.$inferSelect;
   try {
-    await db.transaction(async (tx) => {
-      await tx.delete(walletTransactionsTable).where(eq(walletTransactionsTable.agentId, agent.id));
-      await tx.delete(commissionsTable).where(eq(commissionsTable.agentId, agent.id));
-      await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.agentId, agent.id));
-      await tx.delete(agentWalletsTable).where(eq(agentWalletsTable.agentId, agent.id));
-      await tx.delete(agentPackageDiscountsTable).where(eq(agentPackageDiscountsTable.agentId, agent.id));
-      await tx.delete(agentsTable).where(eq(agentsTable.id, agent.id));
+    deletedAgent = await db.transaction(async (tx) => {
+      const lockedAgent = await assertAgentDeletableInTx(tx, req.params.id);
+      if (!lockedAgent) {
+        throw new AdminOperationError("Agent not found", 404);
+      }
+
+      await revokeAgentWalletApprovalsInTx(tx, lockedAgent.id);
+      await tx.delete(adminOtpRequestsTable).where(eq(adminOtpRequestsTable.agentId, lockedAgent.id));
+      await tx.delete(agentWalletsTable).where(eq(agentWalletsTable.agentId, lockedAgent.id));
+      await tx.delete(agentPackageDiscountsTable).where(eq(agentPackageDiscountsTable.agentId, lockedAgent.id));
+      await tx.delete(agentsTable).where(eq(agentsTable.id, lockedAgent.id));
 
       // Downgrade profile role back to user (keep the user's profile & Clerk login intact!)
       await tx.update(profilesTable)
         .set({ role: "user", updatedAt: new Date() })
-        .where(eq(profilesTable.id, agent.userId));
+        .where(eq(profilesTable.id, lockedAgent.userId));
+
+      return lockedAgent;
     });
   } catch (err: any) {
+    if (err instanceof AdminOperationError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     const code = err?.cause?.code ?? err?.code;
     if (code === "23503") {
       return res.status(409).json({
@@ -3634,7 +3999,7 @@ router.delete("/admin/agents/:id", async (req, res) => {
   }
 
   // Sync downgraded role to Clerk public_metadata (NEVER delete the Clerk login while keeping profiles row)
-  const profile = await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, agent.userId) });
+  const profile = await db.query.profilesTable.findFirst({ where: eq(profilesTable.id, deletedAgent.userId) });
   if (profile?.clerkUserId && !profile.clerkUserId.startsWith("walkin-")) {
     const CLERK_SECRET = process.env.CLERK_SECRET_KEY;
     if (CLERK_SECRET) {

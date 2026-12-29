@@ -241,15 +241,30 @@ router.get("/files/:folder/:filename", async (req, res) => {
       folder === "receipts"
         ? ["payments", "commission_view", "commission_payments", "commission_approve"]
         : folder === "documents"
-          ? ["visa_management"]
+          ? (filename.startsWith("ticket-") ? ["visa_management", "bookings"] : ["visa_management"])
           : folder === "photos"
             ? ["passports", "ai_registrations"]
             : ["passports"];
+    let hasAccess =
+      ownerId === profile.id ||
+      await hasStaffGrant(profile, ...folderGrants) ||
+      (await canReadLinkedFile(profile.id, `/api/files/${key}`, ownerId));
     if (
-      ownerId !== profile.id &&
-      !await hasStaffGrant(profile, ...folderGrants) &&
-      !(await canReadLinkedFile(profile.id, `/api/files/${key}`, ownerId))
+      !hasAccess &&
+      folder === "documents" &&
+      !filename.startsWith("visa-") &&
+      (await hasStaffGrant(profile, "bookings"))
     ) {
+      const ticketUrl = `/api/files/${key}`;
+      const linkedTicket = await db.execute(sql`
+        SELECT 1 FROM bookings WHERE ticket_document_url = ${ticketUrl}
+        UNION ALL
+        SELECT 1 FROM visa_applications WHERE ticket_document_url = ${ticketUrl}
+        LIMIT 1
+      `);
+      hasAccess = linkedTicket.rows.length > 0;
+    }
+    if (!hasAccess) {
       (body as Readable).destroy();
       return res.status(404).json({ error: "File not found" });
     }

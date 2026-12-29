@@ -345,8 +345,12 @@ router.post("/bookings", async (req, res) => {
         const existing = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.checkoutKey, checkoutKey) });
         if (existing) {
           const saved = bookingPricing(existing.customData);
-          if (saved.checkoutFingerprint !== checkoutFingerprint)
-            throw new PackageBookingError("A checkout was already saved. Open My Bookings to review it before paying");
+          if (
+            existing.status === "cancelled" ||
+            existing.isArchived ||
+            saved.checkoutFingerprint !== checkoutFingerprint
+          )
+            throw new PackageBookingError("A checkout was already saved. Open My Bookings to review it before paying", 409);
           return existing;
         }
       }
@@ -395,7 +399,7 @@ router.post("/bookings", async (req, res) => {
       const common = { roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status: "pending" as const, amountPaid: "0" };
       const [booking] = await tx.insert(bookingsTable).values({
         ...person, ...common, id: randomUUID(), reference: reference(), checkoutKey,
-        capacityHoldExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        capacityHoldExpiresAt: total > 0 ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,
         pilgrimCount, pilgrimDetails, notes, totalPrice: (total / 100).toFixed(2),
         roomSurcharge: "0",
         specialRequestAddons: resolvedSpecialRequests.addons,
@@ -477,6 +481,8 @@ router.put("/bookings/:id", async (req, res) => {
     const [current] = await tx.select().from(bookingsTable)
       .where(eq(bookingsTable.id, req.params.id)).for("update");
     if (!current) return;
+    if (status && status !== current.status && current.isArchived)
+      throw new PackageBookingError("Restore the booking before changing its status.", 409);
     if (status && status !== current.status && current.parentBookingId)
       throw new PackageBookingError("Manage the group status from the main booking");
     const linked = status && (status !== current.status || status === "confirmed" || status === "completed")
@@ -793,8 +799,42 @@ router.put("/bookings/:id/archive", async (req, res) => {
       }
       const dependants = await tx.select().from(bookingsTable)
         .where(packageDependants(existing)).for("update");
-      const allIds = [existing.id, ...dependants.map((d) => d.id)];
+      const allMembers = [existing, ...dependants];
+      const allIds = allMembers.map((d) => d.id);
+      if (!(await retireExpiredPackageCheckouts(tx, allIds))) {
+        throw new PackageBookingError(
+          "This booking has an open or unresolved Paystack payment. Resolve it before archiving.",
+          409,
+        );
+      }
       const now = new Date();
+      const seatRelease = new Map<string, number>();
+      for (const member of allMembers) {
+        if (!member.isArchived && member.status !== "cancelled") {
+          seatRelease.set(member.packageId, (seatRelease.get(member.packageId) ?? 0) + member.pilgrimCount);
+        }
+      }
+      if (seatRelease.size > 0) {
+        const packageIds = [...seatRelease.keys()].sort();
+        await tx.select({ id: packagesTable.id }).from(packagesTable)
+          .where(inArray(packagesTable.id, packageIds))
+          .orderBy(packagesTable.id)
+          .for("update");
+        for (const [pkgId, seats] of seatRelease) {
+          await tx.update(packagesTable)
+            .set({ currentBookings: sql`greatest(0, ${packagesTable.currentBookings} - ${seats})` })
+            .where(eq(packagesTable.id, pkgId));
+        }
+      }
+      if (await hasTable("wallet_approvals", tx)) {
+        await tx.update(walletApprovalsTable).set({ revokedAt: now }).where(
+          and(
+            inArray(walletApprovalsTable.bookingId, allIds),
+            isNull(walletApprovalsTable.spentAt),
+            isNull(walletApprovalsTable.revokedAt),
+          ),
+        );
+      }
       await tx.update(bookingsTable)
         .set({ isArchived: true, archiveReason: archiveReason || null, updatedAt: now })
         .where(inArray(bookingsTable.id, allIds));
@@ -832,8 +872,31 @@ router.put("/bookings/:id/restore", async (req, res) => {
       }
       const dependants = await tx.select().from(bookingsTable)
         .where(packageDependants(existing)).for("update");
-      if (!await canRestoreSeats(tx, [existing, ...dependants].filter(row => row.isArchived && row.status !== "cancelled")))
+      const restoringActive = [existing, ...dependants].filter(row => row.isArchived && row.status !== "cancelled");
+      if (!await canRestoreSeats(tx, restoringActive))
         throw new PackageBookingError("Insufficient departure seats to restore this group.");
+      const seatRestore = new Map<string, number>();
+      for (const member of restoringActive) {
+        seatRestore.set(member.packageId, (seatRestore.get(member.packageId) ?? 0) + member.pilgrimCount);
+      }
+      if (seatRestore.size > 0) {
+        const packageIds = [...seatRestore.keys()].sort();
+        const pkgs = await tx.select().from(packagesTable)
+          .where(inArray(packagesTable.id, packageIds))
+          .orderBy(packagesTable.id)
+          .for("update");
+        for (const pkg of pkgs) {
+          const seats = seatRestore.get(pkg.id) ?? 0;
+          if (pkg.capacity > 0 && pkg.currentBookings + seats > pkg.capacity) {
+            throw new PackageBookingError("There is insufficient capacity to restore this booking.", 409);
+          }
+        }
+        for (const [pkgId, seats] of seatRestore) {
+          await tx.update(packagesTable)
+            .set({ currentBookings: sql`${packagesTable.currentBookings} + ${seats}` })
+            .where(eq(packagesTable.id, pkgId));
+        }
+      }
       const allIds = [existing.id, ...dependants.map((d) => d.id)];
       const now = new Date();
       await tx.update(bookingsTable)

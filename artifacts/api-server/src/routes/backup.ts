@@ -77,6 +77,7 @@ const SENSITIVE_SITE_SETTING_KEYS = new Set([
   "smtp_pass",
   "ai_registration_config",
   "ota_config",
+  "ota_wallet_funding",
   "ehajj_config",
 ]);
 const SENSITIVE_SETTING_PATTERN = /(secret|token|password|pass|api_key|private_key)/i;
