@@ -2,6 +2,7 @@ import { and, eq, or, desc } from "drizzle-orm";
 import {
   bookingsTable as b,
   paymentsTable as p,
+  profilesTable as profiles,
   aiRegistrationSessionsTable as sessions,
   aiRegistrationSubmissionsTable as subs,
   aiChannelLinksTable,
@@ -29,7 +30,7 @@ export async function checkPayment(
     "id" in input
       ? eq(p.id, input.id)
       : or(eq(b.reference, input.reference), eq(p.reference, input.reference));
-  const matches = await db
+  const rawMatches = await db
     .select({ booking: b, payment: p })
     .from(b)
     .innerJoin(p, eq(p.bookingId, b.id))
@@ -42,12 +43,14 @@ export async function checkPayment(
       ),
     )
     .orderBy(desc(p.createdAt))
-    .limit(3);
+    .limit(20);
   const missing =
     "I couldn’t match that to a payment in this chat. Check the reference or use the account that made the booking. If you’ve paid, don’t pay again. Send /payment_help for help.";
-  const first = matches[0];
+  const first = rawMatches[0];
   if (!first) return missing;
   const booking = first.booking;
+  if (rawMatches.some((m) => m.booking.id !== booking.id)) return missing;
+
   let allowed =
     actor.isLinked &&
     !!actor.profileId &&
@@ -56,7 +59,7 @@ export async function checkPayment(
       : actor.actorRole === "agent"
         ? !!actor.agentId && actor.agentId === booking.agentId
         : actor.profileId === booking.userId);
-  if (!actor.isLinked && booking.aiSessionId) {
+  if (!allowed && booking.aiSessionId && (!actor.isLinked || actor.actorRole === "user")) {
     const [row] = await db
       .select({ snapshot: subs.snapshot })
       .from(sessions)
@@ -74,22 +77,50 @@ export async function checkPayment(
     const snapshot = row?.snapshot as
       | { actorRole?: string; actorProfileId?: string }
       | undefined;
-    allowed =
+    const isSelfServiceSession =
       !!snapshot &&
       !snapshot.actorProfileId &&
-      (!snapshot.actorRole || snapshot.actorRole === "user") &&
-      !(await db.query.aiChannelLinksTable.findFirst({
-        where: and(
-          eq(aiChannelLinksTable.channel, msg.channel),
-          eq(aiChannelLinksTable.channelUserId, msg.channelUserId),
-        ),
-      }));
+      (!snapshot.actorRole || snapshot.actorRole === "user");
+    if (isSelfServiceSession) {
+      if (!actor.isLinked) {
+        allowed = !(await db.query.aiChannelLinksTable.findFirst({
+          where: and(
+            eq(aiChannelLinksTable.channel, msg.channel),
+            eq(aiChannelLinksTable.channelUserId, msg.channelUserId),
+          ),
+        }));
+      } else if (actor.actorRole === "user" && booking.userId) {
+        // Newly-linked pilgrim verifying their own prior unlinked `walkin-` chat booking
+        const bookingOwner = await db.query.profilesTable.findFirst({
+          where: eq(profiles.id, booking.userId),
+          columns: { clerkUserId: true, role: true, accountStatus: true },
+        });
+        allowed =
+          bookingOwner?.accountStatus === "active" &&
+          bookingOwner.role === "user" &&
+          Boolean(bookingOwner.clerkUserId?.startsWith("walkin-"));
+      }
+    }
   }
-  if (!allowed || matches.some((m) => m.booking.id !== booking.id))
-    return missing;
+  if (!allowed) return missing;
+
+  // Prefer verified payments; otherwise ignore retired expired checkouts so retrying
+  // an expired link never permanently triggers "several payments for this booking".
+  let matches = rawMatches;
+  if (matches.length > 1) {
+    const verifiedMatches = matches.filter((m) => m.payment.status === "verified");
+    if (verifiedMatches.length > 0) {
+      matches = verifiedMatches;
+    } else {
+      const unretiredMatches = matches.filter((m) => m.payment.checkoutRetiredAt === null);
+      if (unretiredMatches.length > 0) {
+        matches = unretiredMatches;
+      }
+    }
+  }
   if (matches.length > 1)
     return "There are several payments for this booking. Send the transaction reference from your Paystack receipt or /payment_help for help.";
-  let payment = first.payment;
+  let payment = matches[0].payment;
   if (payment.status === "refunded")
     return "This payment is marked as refunded. Send /payment_help for assistance.";
   let current = booking;

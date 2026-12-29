@@ -24,7 +24,7 @@ import { sendEmail } from "../../utils/email";
 import { logger } from "../../lib/logger";
 import { enqueueOutboundJob, type DbExecutor } from "./channelNotifications";
 import { packageDependants } from "./packageConfirmation";
-import { packageBalanceKobo, retireExpiredPackageCheckouts } from "./packagePaystack";
+import { packageBalanceKobo, probeExpiredPackageCheckouts, retireExpiredPackageCheckouts } from "./packagePaystack";
 import { buildChatPackageInfoLines, resolveBookingPackageSummary } from "./packageSummary";
 
 import { holdCountdown, inventoryLine } from "./holdTiming";
@@ -320,6 +320,7 @@ function unpaidEligibility() {
     eq(bookings.status, "pending"),
     eq(bookings.isArchived, false),
     isNull(bookings.parentBookingId),
+    sql`${bookings.totalPrice}::numeric > 0`,
     eq(bookings.amountPaid, "0"),
     isNotNull(bookings.capacityHoldExpiresAt),
     sql`${bookings.capacityHoldExpiresAt} > now()`,
@@ -639,6 +640,7 @@ export async function expirePackageHolds() {
     eq(bookings.status, "pending"),
     eq(bookings.isArchived, false),
     isNull(bookings.parentBookingId),
+    sql`${bookings.totalPrice}::numeric > 0`,
     eq(bookings.amountPaid, "0"),
     isNotNull(bookings.capacityHoldExpiresAt),
     sql`${bookings.capacityHoldExpiresAt} <= now()`,
@@ -686,6 +688,33 @@ export async function expirePackageHolds() {
 
   for (const { id } of candidates) {
     try {
+      // Pre-probe any expired Paystack checkouts OUTSIDE the booking lock transaction.
+      const preProbeIds = [id];
+      const candidateSnapshot = await db.query.bookingsTable.findFirst({
+        where: eq(bookings.id, id),
+        columns: {
+          id: true,
+          packageId: true,
+          agentId: true,
+          userId: true,
+          registeredByStaffId: true,
+        },
+      });
+      if (candidateSnapshot) {
+        const childRows = await db
+          .select({ id: bookings.id })
+          .from(bookings)
+          .where(
+            and(
+              packageDependants(candidateSnapshot),
+              eq(bookings.isArchived, false),
+              ne(bookings.status, "cancelled"),
+            ),
+          );
+        for (const child of childRows) preProbeIds.push(child.id);
+      }
+      const preProbed = await probeExpiredPackageCheckouts(preProbeIds);
+
     await db.transaction(async (tx) => {
       const [booking] = await tx.select().from(bookings)
         .where(and(expired, eq(bookings.id, id))).for("update", { skipLocked: true });
@@ -711,7 +740,11 @@ export async function expirePackageHolds() {
         // Never cancel or touch `updated_at` while an agent's wallet approval is still active!
         return;
       }
-      if (paid || (await hasPendingManualProof(tx, ids)) || !await retireExpiredPackageCheckouts(tx, ids)) {
+      if (
+        paid ||
+        (await hasPendingManualProof(tx, ids)) ||
+        !(await retireExpiredPackageCheckouts(tx, ids, undefined, preProbed))
+      ) {
         await tx.update(bookings).set({ updatedAt: new Date() }).where(eq(bookings.id, id));
         return;
       }
@@ -796,15 +829,13 @@ export async function expirePackageHolds() {
         return;
       }
 
-      const [profile, summary] = await Promise.all([
-        booking.userId
-          ? tx.query.profilesTable.findFirst({
-              where: eq(profilesTable.id, booking.userId),
-              columns: { email: true, phone: true, clerkUserId: true, role: true },
-            })
-          : Promise.resolve(null),
-        resolveBookingPackageSummary(booking, tx).catch(() => null),
-      ]);
+      const profile = booking.userId
+        ? await tx.query.profilesTable.findFirst({
+            where: eq(profilesTable.id, booking.userId),
+            columns: { email: true, phone: true, clerkUserId: true, role: true },
+          })
+        : null;
+      const summary = await resolveBookingPackageSummary(booking, tx).catch(() => null);
 
       const bookingRef = booking.reference || booking.id.slice(0, 8).toUpperCase();
       const pilgrimName = booking.fullName?.trim() || "Pilgrim";

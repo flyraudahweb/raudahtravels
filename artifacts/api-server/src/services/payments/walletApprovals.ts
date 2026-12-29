@@ -23,6 +23,7 @@ import { confirmPaidGroup } from "./packageConfirmation";
 import {
   canPayPackage,
   packageBalanceKobo,
+  probeExpiredPackageCheckouts,
   retireExpiredPackageCheckouts,
 } from "./packagePaystack";
 
@@ -220,6 +221,8 @@ export async function requestBookingWalletApproval(params: {
     throw new WalletApprovalError("Registration and payment access required.", 403);
   }
 
+  const preProbed = await probeExpiredPackageCheckouts([params.bookingId]);
+
   return db.transaction(async (tx) => {
     const [booking] = await tx
       .select()
@@ -227,12 +230,6 @@ export async function requestBookingWalletApproval(params: {
       .where(eq(bookingsTable.id, params.bookingId))
       .for("update");
     if (!booking) throw new WalletApprovalError("Booking not found.", 404);
-
-    const staff = await assertLiveStaffWalletPermissions(
-      tx,
-      params.staffProfileId,
-      "Registration and payment access required.",
-    );
 
     if (booking.registeredByStaffId !== params.staffProfileId) {
       throw new WalletApprovalError(
@@ -244,6 +241,7 @@ export async function requestBookingWalletApproval(params: {
       throw new WalletApprovalError("This booking is not assigned to a travel agent.", 400);
     }
 
+    // Lock in canonical order: bookings -> agents -> profiles
     const [agent] = await tx
       .select({
         id: agentsTable.id,
@@ -252,20 +250,36 @@ export async function requestBookingWalletApproval(params: {
         agentCode: agentsTable.agentCode,
       })
       .from(agentsTable)
-      .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
       .where(
         and(
           eq(agentsTable.id, booking.agentId),
           eq(agentsTable.status, "active"),
+        ),
+      )
+      .for("share");
+    if (!agent) throw new WalletApprovalError("Assigned travel agent is not active.", 409);
+
+    const [agentOwner] = await tx
+      .select({ id: profilesTable.id })
+      .from(profilesTable)
+      .where(
+        and(
+          eq(profilesTable.id, agent.userId),
           eq(profilesTable.accountStatus, "active"),
           eq(profilesTable.role, "agent"),
         ),
       )
       .for("share");
-    if (!agent) throw new WalletApprovalError("Assigned travel agent is not active.", 409);
+    if (!agentOwner) throw new WalletApprovalError("Assigned travel agent is not active.", 409);
     if (agent.userId === params.staffProfileId) {
       throw new WalletApprovalError("Agent unavailable.", 403);
     }
+
+    const staff = await assertLiveStaffWalletPermissions(
+      tx,
+      params.staffProfileId,
+      "Registration and payment access required.",
+    );
 
     if (booking.isArchived || booking.status === "cancelled" || !canPayPackage(booking)) {
       throw new WalletApprovalError("This booking cannot accept wallet payment.", 409);
@@ -273,7 +287,7 @@ export async function requestBookingWalletApproval(params: {
     if (packageBalanceKobo(booking) <= 0) {
       throw new WalletApprovalError("This booking is already paid in full.", 409);
     }
-    if (!(await retireExpiredPackageCheckouts(tx, [booking.id]))) {
+    if (!(await retireExpiredPackageCheckouts(tx, [booking.id], undefined, preProbed))) {
       throw new WalletApprovalError(
         "Resolve the open Paystack payment before requesting agent wallet approval.",
         409,
@@ -366,6 +380,29 @@ export async function approveWalletBooking(params: {
   }
 
   return db.transaction(async (tx) => {
+    // Canonical lock order: bookings -> agents -> profiles (prevents AB-BA deadlock vs changeAgentStatus)
+    const [b] = await tx
+      .select()
+      .from(bookingsTable)
+      .where(eq(bookingsTable.id, params.bookingId))
+      .for("update");
+    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === params.actorProfileId) {
+      throw new WalletApprovalError("Booking unavailable.", 403);
+    }
+
+    const [agent] = await tx
+      .select()
+      .from(agentsTable)
+      .where(
+        and(
+          eq(agentsTable.id, b.agentId),
+          eq(agentsTable.userId, params.actorProfileId),
+          eq(agentsTable.status, "active"),
+        ),
+      )
+      .for("share");
+    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
+
     const [actor] = await tx
       .select({ id: profilesTable.id })
       .from(profilesTable)
@@ -378,28 +415,6 @@ export async function approveWalletBooking(params: {
       )
       .for("share");
     if (!actor) throw new WalletApprovalError("Booking unavailable.", 403);
-
-    const [b] = await tx
-      .select()
-      .from(bookingsTable)
-      .where(eq(bookingsTable.id, params.bookingId))
-      .for("update");
-    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === actor.id) {
-      throw new WalletApprovalError("Booking unavailable.", 403);
-    }
-
-    const [agent] = await tx
-      .select()
-      .from(agentsTable)
-      .where(
-        and(
-          eq(agentsTable.id, b.agentId),
-          eq(agentsTable.userId, actor.id),
-          eq(agentsTable.status, "active"),
-        ),
-      )
-      .for("share");
-    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
 
     const amountKobo = packageBalanceKobo(b);
     if (
@@ -492,6 +507,29 @@ export async function revokeWalletBooking(params: {
   }
 
   return db.transaction(async (tx) => {
+    // Canonical lock order: bookings -> agents -> profiles (prevents AB-BA deadlock vs changeAgentStatus)
+    const [b] = await tx
+      .select()
+      .from(bookingsTable)
+      .where(eq(bookingsTable.id, params.bookingId))
+      .for("update");
+    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === params.actorProfileId) {
+      throw new WalletApprovalError("Booking unavailable.", 403);
+    }
+
+    const [agent] = await tx
+      .select({ id: agentsTable.id })
+      .from(agentsTable)
+      .where(
+        and(
+          eq(agentsTable.id, b.agentId),
+          eq(agentsTable.userId, params.actorProfileId),
+          eq(agentsTable.status, "active"),
+        ),
+      )
+      .for("share");
+    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
+
     const [actor] = await tx
       .select({ id: profilesTable.id })
       .from(profilesTable)
@@ -504,28 +542,6 @@ export async function revokeWalletBooking(params: {
       )
       .for("share");
     if (!actor) throw new WalletApprovalError("Booking unavailable.", 403);
-
-    const [b] = await tx
-      .select()
-      .from(bookingsTable)
-      .where(eq(bookingsTable.id, params.bookingId))
-      .for("update");
-    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === actor.id) {
-      throw new WalletApprovalError("Booking unavailable.", 403);
-    }
-
-    const [agent] = await tx
-      .select({ id: agentsTable.id })
-      .from(agentsTable)
-      .where(
-        and(
-          eq(agentsTable.id, b.agentId),
-          eq(agentsTable.userId, actor.id),
-          eq(agentsTable.status, "active"),
-        ),
-      )
-      .for("share");
-    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
 
     const [revoked] = await tx
       .update(approvals)
@@ -559,6 +575,29 @@ export async function declineWalletBooking(params: {
   }
 
   return db.transaction(async (tx) => {
+    // Canonical lock order: bookings -> agents -> profiles (prevents AB-BA deadlock vs changeAgentStatus)
+    const [b] = await tx
+      .select()
+      .from(bookingsTable)
+      .where(eq(bookingsTable.id, params.bookingId))
+      .for("update");
+    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === params.actorProfileId) {
+      throw new WalletApprovalError("Booking unavailable.", 403);
+    }
+
+    const [agent] = await tx
+      .select()
+      .from(agentsTable)
+      .where(
+        and(
+          eq(agentsTable.id, b.agentId),
+          eq(agentsTable.userId, params.actorProfileId),
+          eq(agentsTable.status, "active"),
+        ),
+      )
+      .for("share");
+    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
+
     const [actor] = await tx
       .select({ id: profilesTable.id })
       .from(profilesTable)
@@ -571,28 +610,6 @@ export async function declineWalletBooking(params: {
       )
       .for("share");
     if (!actor) throw new WalletApprovalError("Booking unavailable.", 403);
-
-    const [b] = await tx
-      .select()
-      .from(bookingsTable)
-      .where(eq(bookingsTable.id, params.bookingId))
-      .for("update");
-    if (!b?.agentId || !b.registeredByStaffId || b.registeredByStaffId === actor.id) {
-      throw new WalletApprovalError("Booking unavailable.", 403);
-    }
-
-    const [agent] = await tx
-      .select()
-      .from(agentsTable)
-      .where(
-        and(
-          eq(agentsTable.id, b.agentId),
-          eq(agentsTable.userId, actor.id),
-          eq(agentsTable.status, "active"),
-        ),
-      )
-      .for("share");
-    if (!agent) throw new WalletApprovalError("Booking unavailable.", 403);
 
     const revokedRows = await tx
       .update(approvals)
@@ -697,6 +714,8 @@ export async function chargeApprovedWalletBooking(params: {
       )
       .digest("hex");
 
+  const preProbed = await probeExpiredPackageCheckouts([params.bookingId]);
+
   return db.transaction(async (tx) => {
     const [lockedBooking] = await tx
       .select()
@@ -758,28 +777,38 @@ export async function chargeApprovedWalletBooking(params: {
         403,
       );
     }
-    if (!(await retireExpiredPackageCheckouts(tx, [params.bookingId]))) {
+    if (!(await retireExpiredPackageCheckouts(tx, [params.bookingId], undefined, preProbed))) {
       throw new WalletApprovalError(
         "Resolve the open Paystack payment before recording another credit.",
         409,
       );
     }
 
-    const [active] = await tx
+    const [activeAgentRow] = await tx
       .select({ id: agentsTable.id })
       .from(agentsTable)
-      .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
       .where(
         and(
           eq(agentsTable.id, initialAgent.id),
           eq(agentsTable.userId, initialAgent.userId),
           eq(agentsTable.status, "active"),
+        ),
+      )
+      .for("share");
+    if (!activeAgentRow) throw new WalletApprovalError("Agent unavailable.", 403);
+
+    const [activeOwner] = await tx
+      .select({ id: profilesTable.id })
+      .from(profilesTable)
+      .where(
+        and(
+          eq(profilesTable.id, initialAgent.userId),
           eq(profilesTable.accountStatus, "active"),
           eq(profilesTable.role, "agent"),
         ),
       )
       .for("share");
-    if (!active) throw new WalletApprovalError("Agent unavailable.", 403);
+    if (!activeOwner) throw new WalletApprovalError("Agent unavailable.", 403);
 
     const lockResult = await tx.execute(
       sql`SELECT * FROM agent_wallets WHERE agent_id = ${initialAgent.id} FOR UPDATE`,
@@ -891,10 +920,8 @@ export async function chargeApprovedWalletBooking(params: {
       await confirmPaidGroup(tx, updatedBooking);
     }
 
-    const [staffLinks, agentLinks] = await Promise.all([
-      getLinkedChannelsForProfile(params.staffProfileId, tx),
-      getLinkedChannelsForProfile(initialAgent.userId, tx),
-    ]);
+    const staffLinks = await getLinkedChannelsForProfile(params.staffProfileId, tx);
+    const agentLinks = await getLinkedChannelsForProfile(initialAgent.userId, tx);
     await enqueueChannelPaymentReceipt(
       {
         booking: finalBooking,
@@ -1097,6 +1124,8 @@ export interface AgentSelfWalletPaymentResult {
 export async function payBookingFromOwnAgentWallet(
   params: AgentSelfWalletPaymentParams,
 ): Promise<AgentSelfWalletPaymentResult> {
+  const preProbed = await probeExpiredPackageCheckouts([params.bookingId]);
+
   return db.transaction(async (tx) => {
     // 1. Lock booking FIRST to prevent AB-BA deadlocks with other payment flows
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${params.bookingId} FOR UPDATE`);
@@ -1107,7 +1136,7 @@ export async function payBookingFromOwnAgentWallet(
       throw new WalletApprovalError("Booking not found.", 404);
     }
 
-    // 2. Live FOR SHARE check on agent + owner profile
+    // 2. Live FOR SHARE check in canonical order: bookings -> agents -> profiles
     const [activeAgent] = await tx
       .select({
         id: agentsTable.id,
@@ -1116,18 +1145,29 @@ export async function payBookingFromOwnAgentWallet(
         companyName: agentsTable.companyName,
       })
       .from(agentsTable)
-      .innerJoin(profilesTable, eq(profilesTable.id, agentsTable.userId))
       .where(
         and(
           eq(agentsTable.userId, params.agentProfileId),
           eq(agentsTable.status, "active"),
-          eq(profilesTable.accountStatus, "active"),
-          eq(profilesTable.role, "agent"),
         ),
       )
       .for("share");
 
     if (!activeAgent) {
+      throw new WalletApprovalError("Your Travel Agent account is not active.", 403);
+    }
+    const [activeOwner] = await tx
+      .select({ id: profilesTable.id })
+      .from(profilesTable)
+      .where(
+        and(
+          eq(profilesTable.id, activeAgent.userId),
+          eq(profilesTable.accountStatus, "active"),
+          eq(profilesTable.role, "agent"),
+        ),
+      )
+      .for("share");
+    if (!activeOwner) {
       throw new WalletApprovalError("Your Travel Agent account is not active.", 403);
     }
     if (!lockedBooking.agentId || lockedBooking.agentId !== activeAgent.id) {
@@ -1210,7 +1250,12 @@ export async function payBookingFromOwnAgentWallet(
     const parsedAmount = Number((balanceKobo / 100).toFixed(2));
 
     // 4. Reject if an active unexpired Paystack checkout is already open
-    const canProceedWithoutPaystackConflict = await retireExpiredPackageCheckouts(tx, [lockedBooking.id]);
+    const canProceedWithoutPaystackConflict = await retireExpiredPackageCheckouts(
+      tx,
+      [lockedBooking.id],
+      undefined,
+      preProbed,
+    );
     if (!canProceedWithoutPaystackConflict) {
       throw new WalletApprovalError(
         "An active Paystack checkout is already open for this booking. Complete it or wait for it to expire before paying from your Agent Wallet.",

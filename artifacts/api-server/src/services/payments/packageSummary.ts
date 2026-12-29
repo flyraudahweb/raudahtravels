@@ -235,31 +235,30 @@ export async function resolveBookingPackageSummary(
   executor: SummaryDbExecutor = db,
 ): Promise<BookingPackageSummary | null> {
   if (!booking.packageId) return null;
-  const [pkg, pkgDate] = await Promise.all([
-    executor.query.packagesTable.findFirst({
-      where: eq(packagesTable.id, booking.packageId),
-      columns: {
-        name: true,
-        category: true,
-        type: true,
-        departureDate: true,
-        returnDate: true,
-        durationDays: true,
-        inclusions: true,
-      },
-    }),
-    booking.packageDateId
-      ? executor.query.packageDatesTable.findFirst({
-          where: eq(packageDatesTable.id, booking.packageDateId),
-          columns: {
-            outbound: true,
-            returnDate: true,
-          },
-        })
-      : Promise.resolve(null),
-  ]);
+  const pkg = await executor.query.packagesTable.findFirst({
+    where: eq(packagesTable.id, booking.packageId),
+    columns: {
+      name: true,
+      category: true,
+      type: true,
+      departureDate: true,
+      returnDate: true,
+      durationDays: true,
+      inclusions: true,
+    },
+  });
 
   if (!pkg) return null;
+
+  const pkgDate = booking.packageDateId
+    ? await executor.query.packageDatesTable.findFirst({
+        where: eq(packageDatesTable.id, booking.packageDateId),
+        columns: {
+          outbound: true,
+          returnDate: true,
+        },
+      })
+    : null;
 
   return buildSummaryFromRecords({
     packageId: booking.packageId,

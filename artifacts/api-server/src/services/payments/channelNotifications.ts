@@ -19,7 +19,7 @@ import { agentCommission } from "../commissions/rates";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../registration/config";
 import { parseBookingSpecialRequestSnapshots } from "../specialRequests";
 import type { ChannelPaystackCheckout } from "./channelPaystack";
-import { packageBalanceKobo } from "./packagePaystack";
+import { packageBalanceKobo, packageSalesModeAllowed } from "./packagePaystack";
 import {
   buildChatPackageInfoLines,
   resolveBookingPackageSummary,
@@ -427,12 +427,16 @@ export async function enqueueChannelPaymentReceipt(
       reference?: string | null;
       verifiedAt?: Date | null;
       isArchived?: boolean | null;
+      checkoutMode?: string | null;
     };
     walletBalanceAfter?: number | null;
     extraRecipients?: ChannelReceiptRecipient[];
   },
   executor: DbExecutor = db,
 ): Promise<{ enqueued: number }> {
+  if (params.payment.checkoutMode === "test" && !packageSalesModeAllowed("test")) {
+    return { enqueued: 0 };
+  }
   if (!(await hasTable("ai_registration_jobs", executor))) {
     return { enqueued: 0 };
   }
@@ -528,33 +532,44 @@ export async function enqueueChannelPaymentReceipt(
   const receiptPackageLines = buildChatPackageInfoLines(packageSummary, {
     includeInclusions: true,
   });
-  const remainingKobo = Math.max(0, packageBalanceKobo(params.booking));
+  const rawBalanceKobo = packageBalanceKobo(params.booking);
+  const isOverpaid = rawBalanceKobo < 0;
+  const remainingKobo = Math.max(0, rawBalanceKobo);
   const isPaidInFull = remainingKobo <= 0;
   const isPaymentArchived = Boolean(params.payment.isArchived);
   const isCancelledOrArchived =
     params.booking.status === "cancelled" ||
     Boolean(params.booking.isArchived) ||
     isPaymentArchived;
-  const isConfirmedAndPaid = isPaidInFull && !isCancelledOrArchived;
+  const isReconciliation = isCancelledOrArchived || isOverpaid;
+  const isConfirmedAndPaid = isPaidInFull && !isReconciliation;
   const remainingNgn = Number((remainingKobo / 100).toFixed(2));
+  const excessNgn = Number((Math.abs(rawBalanceKobo) / 100).toFixed(2));
   const bookingRef = params.booking.reference || params.booking.id.slice(0, 8).toUpperCase();
   const pilgrimName = params.booking.fullName?.trim() || "Pilgrim";
   const amountPaidStr = formatNgn(Number(params.payment.amount));
   const methodLabel = formatMethodLabel(params.payment.method);
+  const headerLine = isReconciliation
+    ? "⚠️ Payment Reconciliation Notice — FlyRaudah"
+    : "🧾 Official Payment Receipt — FlyRaudah";
   const statusLine = isPaymentArchived
     ? "⚠️ Payment recorded (archived) — our team will reconcile."
     : isCancelledOrArchived
       ? "⚠️ Payment recorded — booking is cancelled/archived; our team will reconcile."
-      : isConfirmedAndPaid
-        ? "✅ Confirmed & Paid in Full"
-        : `Partially Paid — Remaining: ${formatNgn(remainingNgn)}`;
+      : isOverpaid
+        ? `⚠️ Payment recorded (overpaid by ${formatNgn(excessNgn)}) — our team will reconcile.`
+        : isConfirmedAndPaid
+          ? "✅ Confirmed & Paid in Full"
+          : `Partially Paid — Remaining: ${formatNgn(remainingNgn)}`;
   const footer = isPaymentArchived
     ? "This payment was received on an archived payment record. Our support team has been alerted to reconcile your account."
     : isCancelledOrArchived
       ? "This payment was received on a cancelled or archived booking. Our support team has been alerted to reconcile your account."
-      : isConfirmedAndPaid
-        ? "Your booking is confirmed and our team will proceed with your travel & visa arrangements. Send /my anytime to view your registrations."
-        : "Your payment has been verified and credited to your booking. Send /my anytime to view your registrations.";
+      : isOverpaid
+        ? "This payment exceeded the booking total. Our finance team has been alerted to reconcile or refund the excess amount."
+        : isConfirmedAndPaid
+          ? "Your booking is confirmed and our team will proceed with your travel & visa arrangements. Send /my anytime to view your registrations."
+          : "Your payment has been verified and credited to your booking. Send /my anytime to view your registrations.";
 
   const receiptAddons = parseBookingSpecialRequestSnapshots(params.booking.specialRequestAddons);
   const receiptAddonSummary = receiptAddons.length
@@ -564,7 +579,7 @@ export async function enqueueChannelPaymentReceipt(
   let enqueued = 0;
   for (const recipient of recipients.values()) {
     const lines = [
-      "🧾 Official Payment Receipt — FlyRaudah",
+      headerLine,
       "",
       `• Status: ${statusLine}`,
       `• Booking Ref: ${bookingRef}`,
@@ -587,9 +602,17 @@ export async function enqueueChannelPaymentReceipt(
       recipient.channel,
       recipient.channelUserId,
       { text: lines.join("\n"),
-        delivery:{kind:"receipt",bookingId:params.booking.id,paymentId:params.payment.id,paid:params.booking.amountPaid,amount:params.payment.amount,role:recipient.roleTag??"pilgrim"},
-        ...(!isCancelledOrArchived ? {packageNotice: {kind: "receipt" as const, reference: bookingRef, value: amountPaidStr}} : {}),
-        ...(recipient.channel === "whatsapp" && params.payment.method === "paystack" && !isCancelledOrArchived
+        delivery: {
+          kind: "receipt",
+          bookingId: params.booking.id,
+          paymentId: params.payment.id,
+          paid: params.booking.amountPaid,
+          amount: params.payment.amount,
+          role: recipient.roleTag ?? "pilgrim",
+          ...(isReconciliation ? { reconciliation: true } : {}),
+        },
+        ...(!isReconciliation ? { packageNotice: { kind: "receipt" as const, reference: bookingRef, value: amountPaidStr } } : {}),
+        ...(recipient.channel === "whatsapp" && params.payment.method === "paystack" && !isReconciliation
           ? { paystackReceiptId: params.payment.id } : {}),
       },
       dedupeKey,

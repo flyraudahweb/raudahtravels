@@ -10,7 +10,7 @@ import {
 import type { DbExecutor } from "../payments/channelNotifications";
 import type { AiChannel, OutboundReply } from "./ChannelAdapter";
 import { hasStaffGrant } from "../../lib/bookingAccess";
-import { packageBalanceKobo } from "../payments/packagePaystack";
+import { packageBalanceKobo, packageSalesModeAllowed } from "../payments/packagePaystack";
 
 export type Delivery = {
   bookingId: string;
@@ -22,6 +22,7 @@ export type Delivery = {
       role: "agent" | "staff" | "pilgrim";
       paid: string;
       amount: string;
+      reconciliation?: boolean;
     }
   | { kind: "checkout"; reference: string; url: string; amount: number }
   | { kind: "journey" }
@@ -50,10 +51,17 @@ export async function authorizedDelivery(
 ) {
   const event = reply.delivery;
   if (!event || event.binding === undefined) return false;
+  const isReconciliationReceipt =
+    event.kind === "receipt" && event.reconciliation === true;
+  if (
+    isReconciliationReceipt &&
+    (reply.paystackReceiptId || reply.packageNotice)
+  )
+    return false;
   const b = await db.query.bookingsTable.findFirst({
     where: eq(bookings.id, event.bookingId),
   });
-  if (!b || b.isArchived) return false;
+  if (!b || (b.isArchived && !isReconciliationReceipt)) return false;
   const link = await lookupBinding(db, channel, chat);
   if (
     link?.id !== event.binding?.id ||
@@ -123,7 +131,23 @@ export async function authorizedDelivery(
     });
     if (!profile || profile.accountStatus !== "active") return false;
     if (role === "user") {
-      if (profile.role !== "user" || profile.id !== b.userId) return false;
+      if (profile.role !== "user") return false;
+      if (profile.id !== b.userId) {
+        // Allow a newly-linked pilgrim to receive delivery for their own prior
+        // unlinked `walkin-` chat booking from this exact chat session.
+        if (!sessionId || !b.aiSessionId || sessionId !== b.aiSessionId || !b.userId)
+          return false;
+        const bookingOwner = await db.query.profilesTable.findFirst({
+          where: eq(profiles.id, b.userId),
+          columns: { accountStatus: true, role: true, clerkUserId: true },
+        });
+        if (
+          bookingOwner?.accountStatus !== "active" ||
+          bookingOwner.role !== "user" ||
+          !bookingOwner.clerkUserId?.startsWith("walkin-")
+        )
+          return false;
+      }
     } else if (role === "staff") {
       if (
         profile.id !== b.registeredByStaffId ||
@@ -158,7 +182,7 @@ export async function authorizedDelivery(
     );
   }
 
-  if (b.status === "cancelled") return false;
+  if (b.status === "cancelled" && !isReconciliationReceipt) return false;
   if (event.kind === "receipt") {
     const payment = await db.query.paymentsTable.findFirst({
       where: and(
@@ -166,12 +190,27 @@ export async function authorizedDelivery(
         eq(payments.bookingId, b.id),
       ),
     });
+    if (!payment || payment.status !== "verified") return false;
+    if (payment.checkoutMode === "test" && !packageSalesModeAllowed("test"))
+      return false;
+    if (Number(payment.amount) !== Number(event.amount)) return false;
+    if (isReconciliationReceipt) {
+      const isActuallyReconciling =
+        b.isArchived ||
+        b.status === "cancelled" ||
+        payment.isArchived ||
+        Number(b.amountPaid) > Number(b.totalPrice);
+      return (
+        isActuallyReconciling &&
+        !reply.paystackReceiptId &&
+        !reply.packageNotice &&
+        (payment.isArchived || Number(b.amountPaid) >= Number(event.paid))
+      );
+    }
     return (
-      !!payment &&
-      payment.status === "verified" &&
       !payment.isArchived &&
-      Number(payment.amount) === Number(event.amount) &&
-      Number(b.amountPaid) === Number(event.paid) &&
+      Number(b.amountPaid) >= Number(event.paid) &&
+      Number(b.amountPaid) <= Number(b.totalPrice) &&
       (!reply.paystackReceiptId || reply.paystackReceiptId === payment.id)
     );
   }

@@ -253,40 +253,40 @@ async function deliver(job: Notice) {
       notice = { kind: "visa", reference, value: visa.status };
     } else return;
   }
-  // Original chat approvals, status changes and receipts already have their own channel jobs.
-  if (
-    notice.kind === "departure" ||
-    notice.kind === "confirmed" ||
-    !b.aiSessionId
-  ) {
-    const recipients = await resolveHoldRecipients(db, b, profile);
-    for (const recipient of recipients) {
-      // No phone-number-only fallback for new travel updates.
-      if (
-        recipient.isOperator ||
-        (!recipient.binding &&
-          (!b.aiSessionId || recipient.sessionId !== b.aiSessionId))
-      )
-        continue;
-      await enqueueOutboundJob(
-        recipient.channel,
+  // Original WhatsApp chat approvals and journey updates already have their own channel jobs;
+  // Telegram bookings are not covered by notifyJourney, so allow Telegram recipients through.
+  const whatsappCoveredByJourney =
+    Boolean(b.aiSessionId) &&
+    notice.kind !== "departure" &&
+    notice.kind !== "confirmed";
+  const recipients = await resolveHoldRecipients(db, b, profile);
+  for (const recipient of recipients) {
+    if (whatsappCoveredByJourney && recipient.channel === "whatsapp") continue;
+    // No phone-number-only fallback for new travel updates.
+    if (
+      recipient.isOperator ||
+      (!recipient.binding &&
+        (!b.aiSessionId || recipient.sessionId !== b.aiSessionId))
+    )
+      continue;
+    await enqueueOutboundJob(
+      recipient.channel,
+      recipient.channelUserId,
+      {
+        text: heading + " · " + reference + "\n" + message,
+        packageNotice: notice,
+        packageEvent: { id: job.id, binding: recipient.binding },
+        suppressButtonMenu: true,
+      },
+      "package_notice:" +
+        job.id +
+        ":" +
+        recipient.channel +
+        ":" +
         recipient.channelUserId,
-        {
-          text: heading + " · " + reference + "\n" + message,
-          packageNotice: notice,
-          packageEvent: { id: job.id, binding: recipient.binding },
-          suppressButtonMenu: true,
-        },
-        "package_notice:" +
-          job.id +
-          ":" +
-          recipient.channel +
-          ":" +
-          recipient.channelUserId,
-        recipient.sessionId,
-        db,
-      );
-    }
+      recipient.sessionId,
+      db,
+    );
   }
   if (!to) return;
   const text = [

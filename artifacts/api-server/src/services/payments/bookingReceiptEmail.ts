@@ -92,10 +92,10 @@ export async function deliverBookingReceipt(
       !latest ||
       latest.isArchived ||
       latest.status === "cancelled" ||
+      Number(latest.amountPaid) > Number(latest.totalPrice) ||
       latest.userId !== booking.userId ||
       latest.amountPaid !== booking.amountPaid ||
       latest.totalPrice !== booking.totalPrice ||
-      latest.updatedAt.getTime() !== booking.updatedAt.getTime() ||
       (booking.userId && owner?.accountStatus !== "active") ||
       resolveNotificationEmail(
         latest,

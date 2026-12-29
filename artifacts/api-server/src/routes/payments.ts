@@ -19,6 +19,7 @@ import {
   walletTransactionsTable,
   walletApprovalsTable,
   aiRegistrationSessionsTable,
+  staffPermissionsTable,
 } from "@workspace/db";
 import {
   enqueueChannelPaymentReceipt,
@@ -47,7 +48,6 @@ import { resolveNotificationEmail } from "../services/payments/packageHolds";
 import { logger } from "../lib/logger";
 import {
   expiredUnpaidPaystackSession,
-  getPaystackSessionTimeout,
   isPaystackReference,
   lookupPaystackTransaction,
   matchesPaystackBinding,
@@ -55,8 +55,9 @@ import {
   matchesPaystackSignature,
 } from "../services/payments/paystackProof";
 import {
-  canPayPackage, getPackagePaystackKeys as getPaystackKeys, packageBalanceKobo, packagePaystackMode,
-  packageSalesModeAllowed, packageVerificationKey, paystackKeyFingerprint, retireExpiredPackageCheckouts,
+  canPayPackage, getCachedPaystackSessionTimeout, getPackagePaystackKeys as getPaystackKeys,
+  packageBalanceKobo, packagePaystackMode, packageSalesModeAllowed, packageVerificationKey,
+  paystackKeyFingerprint, probeExpiredPackageCheckouts, retireExpiredPackageCheckouts,
 } from "../services/payments/packagePaystack";
 import { claimPaystackSettlement } from "../services/payments/paystackSettlement";
 import { confirmPaidGroup, packageDependants } from "../services/payments/packageConfirmation";
@@ -344,7 +345,10 @@ router.get("/payments", async (req, res) => {
       id: r.payment.id,
       bookingSlipAvailable: r.payment.method === "paystack" && r.payment.status === "verified"
         && !r.payment.isArchived && r.payment.userId === profile.id && !!r.pkg?.name
-        && !!r.booking?.id && r.booking.status !== "cancelled" && archived !== "true",
+        && !!r.booking?.id && r.booking.status !== "cancelled"
+        && Number(r.booking.amountPaid) <= Number(r.booking.totalPrice)
+        && (packageSalesModeAllowed("test") || r.payment.checkoutMode !== "test")
+        && archived !== "true",
       bookingId: r.payment.bookingId,
       userId: r.payment.userId,
       amount: Number(r.payment.amount),
@@ -627,14 +631,17 @@ router.put("/payments/:id/verify", async (req, res) => {
   });
   if (!candidate)
     return res.status(404).json({ error: "Payment not found" });
-  if (
-    status === "verified" &&
-    ["paystack", "wallet"].includes(candidate?.method ?? "")
-  )
+  if (["paystack", "wallet"].includes(candidate.method))
     return res.status(409).json({
       error:
         "Online and wallet payments require their dedicated verification flow",
     });
+
+  // Pre-probe expired Paystack checkouts OUTSIDE the booking lock transaction.
+  const preProbed =
+    status === "verified"
+      ? await probeExpiredPackageCheckouts([candidate.bookingId])
+      : undefined;
 
   // Idempotency: only allow transitioning from pending — prevents double-verify race condition
   let payment: typeof paymentsTable.$inferSelect | undefined;
@@ -647,11 +654,13 @@ router.put("/payments/:id/verify", async (req, res) => {
       where: eq(paymentsTable.id, candidate.id),
     });
     if (!current || current.status !== "pending" || current.isArchived) return undefined;
+    if (["paystack", "wallet"].includes(current.method))
+      return "Online and wallet payments require their dedicated verification flow";
     if (status === "verified") {
       if (!currentBooking || !canPayPackage(currentBooking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(currentBooking))
         return "This payment exceeds the available balance or the booking can no longer accept payment.";
-      if (!await retireExpiredPackageCheckouts(tx, [candidate.bookingId]))
+      if (!await retireExpiredPackageCheckouts(tx, [candidate.bookingId], undefined, preProbed))
         return "Resolve the open Paystack payment before verifying another payment.";
     }
     const [p] = await tx
@@ -662,6 +671,7 @@ router.put("/payments/:id/verify", async (req, res) => {
           eq(paymentsTable.id, req.params.id),
           eq(paymentsTable.status, "pending"),
           eq(paymentsTable.isArchived, false),
+          inArray(paymentsTable.method, ["bank_transfer", "cash", "ussd"]),
         ),
       )
       .returning();
@@ -1039,7 +1049,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
       }
       if (gateway && !matchesPaystackBinding(gateway, packageBinding(payment, verificationMode)))
         throw new OnlinePaymentError("The previous payment does not match this package booking.");
-      const previousTimeout = await getPaystackSessionTimeout(verificationKey);
+      const previousTimeout = await getCachedPaystackSessionTimeout(verificationKey);
       const wasPublished = attempt.action === "check_published";
       const legacyAttempt = attempt.action === "check_legacy";
       const canReplace = expiredUnpaidPaystackSession(
@@ -1133,7 +1143,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
       }
     }
 
-    const timeout = await getPaystackSessionTimeout(secretKey);
+    const timeout = await getCachedPaystackSessionTimeout(secretKey);
     if (timeout === 0)
       throw new OnlinePaymentError("Online package checkout is unavailable until the payment session timeout is configured", 503);
     const origin = otaAppOrigin();
@@ -1442,9 +1452,30 @@ function notifyOnlinePayment(
             ),
           )
           .limit(20);
-        for (const admin of admins) {
+        const paymentStaff = await db
+          .select({ id: profilesTable.id })
+          .from(profilesTable)
+          .innerJoin(
+            staffPermissionsTable,
+            eq(staffPermissionsTable.userId, profilesTable.id),
+          )
+          .where(
+            and(
+              eq(profilesTable.role, "staff"),
+              eq(profilesTable.accountStatus, "active"),
+              eq(staffPermissionsTable.permission, "payments"),
+            ),
+          )
+          .limit(20);
+        const alertRecipientIds = [
+          ...new Set([
+            ...admins.map((a) => a.id),
+            ...paymentStaff.map((s) => s.id),
+          ]),
+        ];
+        for (const recipientId of alertRecipientIds) {
           await createNotification(
-            admin.id,
+            recipientId,
             "Urgent: Paystack Reconciliation Required",
             `Received ${amtLabel} (${reference}) on ${booking.status} booking ${refLabel}. Review to reinstate or refund.`,
             "payment",
@@ -1583,7 +1614,7 @@ router.post("/payments/paystack/webhook", async (req, res) => {
 // ── Public Paystack return page for Telegram / WhatsApp channel checkouts ────
 router.get("/payments/paystack/channel-return", async (req, res) => {
   const ref = String(req.query.reference || req.query.trxref || "").trim();
-  type ChannelReturnOutcome = "confirmed" | "reconciliation" | "refunded" | "failed" | "pending";
+  type ChannelReturnOutcome = "confirmed" | "partial" | "reconciliation" | "refunded" | "failed" | "pending";
   let outcome: ChannelReturnOutcome = "pending";
   let bookingRef = "";
   let paidDisplay = "";
@@ -1601,6 +1632,7 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
         let bookingStatus: string | null = null;
         let bookingArchived = false;
         let overpaid = false;
+        let isPartial = false;
         if (payment.bookingId) {
           const existingBooking = await db.query.bookingsTable.findFirst({
             where: eq(bookingsTable.id, payment.bookingId),
@@ -1621,6 +1653,11 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
             existingBooking &&
               Number(existingBooking.amountPaid) > Number(existingBooking.totalPrice),
           );
+          isPartial = Boolean(
+            existingBooking &&
+              (existingBooking.status !== "confirmed" ||
+                Number(existingBooking.amountPaid) < Number(existingBooking.totalPrice)),
+          );
         }
         if (payment.status === "verified") {
           paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
@@ -1631,7 +1668,9 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
             overpaid,
           )
             ? "reconciliation"
-            : "confirmed";
+            : isPartial
+              ? "partial"
+              : "confirmed";
         } else if (payment.status === "refunded") {
           paidDisplay = `₦${Number(payment.amount).toLocaleString("en-NG")}`;
           outcome = "refunded";
@@ -1656,6 +1695,10 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
             overpaid = result.booking
               ? Number(result.booking.amountPaid) > Number(result.booking.totalPrice)
               : overpaid;
+            isPartial = result.booking
+              ? result.booking.status !== "confirmed" ||
+                Number(result.booking.amountPaid) < Number(result.booking.totalPrice)
+              : isPartial;
             paidDisplay = `₦${Number(result.payment.amount).toLocaleString("en-NG")}`;
             if (result.payment.status === "verified") {
               outcome = needsReconciliation(
@@ -1665,7 +1708,9 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
                 overpaid,
               )
                 ? "reconciliation"
-                : "confirmed";
+                : isPartial
+                  ? "partial"
+                  : "confirmed";
             }
           }
         }
@@ -1741,6 +1786,18 @@ router.get("/payments/paystack/channel-return", async (req, res) => {
       iconBorder: "#A7F3D0",
       statusLabel: "Confirmed & Paid",
       statusClass: "val-ok",
+      amountLabel: "Amount Paid",
+      amountClass: "val-ok",
+    },
+    partial: {
+      title: "Payment Received — Balance Remaining",
+      subtitle: `Your payment${safePaid ? ` of ${safePaid}` : ""}${safeBookingRef ? ` for booking ${safeBookingRef}` : ""} has been verified and credited, but a remaining balance is still due before your booking is confirmed. Return to your chat for updated payment details.`,
+      icon: "◐",
+      iconBg: "#EFF6FF",
+      iconColor: "#2D3199",
+      iconBorder: "#BFDBFE",
+      statusLabel: "Partially Paid — Balance Remaining",
+      statusClass: "val-warn",
       amountLabel: "Amount Paid",
       amountClass: "val-ok",
     },
@@ -1913,7 +1970,7 @@ router.post("/payments/admin-record", async (req, res) => {
     }
   }
 
-  const { bookingId, amount, checkoutId } = req.body;
+  const { bookingId, amount, checkoutId, idempotencyKey } = req.body;
   const delegated = req.body.method === "approved_wallet";
   if (delegated && (!isAdmin || !await hasStaffGrant(actorProfile, "register_pilgrim")))
     return res.status(403).json({ error: "Registration and payment access required." });
@@ -2005,14 +2062,26 @@ router.post("/payments/admin-record", async (req, res) => {
 
     const isWalletPayment = method === "wallet" && !!actorAgent;
     shouldVerify = isAdmin ? !!markVerified : isWalletPayment;
+    const UUID_REGEX = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if (
       isWalletPayment &&
-      (typeof checkoutId !== "string" ||
-        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(checkoutId))
+      (typeof checkoutId !== "string" || !UUID_REGEX.test(checkoutId))
     )
       return res.status(400).json({ error: "A payment checkout is required for wallet payments" });
     if (!isWalletPayment && typeof reference === "string" && /^WALLET-/i.test(reference.trim()))
       return res.status(400).json({ error: "That reference is reserved for wallet payments" });
+
+    let manualIdempotencyId: string | undefined;
+    if (!isWalletPayment && idempotencyKey !== undefined && idempotencyKey !== null && idempotencyKey !== "") {
+      if (typeof idempotencyKey !== "string" || !UUID_REGEX.test(idempotencyKey.trim())) {
+        return res.status(400).json({ error: "Invalid idempotencyKey (UUID required)" });
+      }
+      const hex = createHash("sha256")
+        .update(JSON.stringify(["manual-admin-record", bookingId, idempotencyKey.trim().toLowerCase()]))
+        .digest("hex");
+      manualIdempotencyId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    }
+
     const walletReference = isWalletPayment
       ? "WALLET-" +
         createHash("sha256")
@@ -2020,6 +2089,11 @@ router.post("/payments/admin-record", async (req, res) => {
           .digest("hex")
       : undefined;
     outstandingBalance = bookingBalanceNgn(booking);
+
+    // Pre-probe expired Paystack checkouts OUTSIDE the booking lock transaction.
+    const preProbed = shouldVerify
+      ? await probeExpiredPackageCheckouts([bookingId])
+      : undefined;
 
     try {
       await db.transaction(async (tx) => {
@@ -2049,6 +2123,26 @@ router.post("/payments/admin-record", async (req, res) => {
             return;
           }
         }
+        if (manualIdempotencyId && lockedBooking) {
+          const saved = await tx.query.paymentsTable.findFirst({
+            where: and(
+              eq(paymentsTable.id, manualIdempotencyId),
+              eq(paymentsTable.bookingId, bookingId),
+            ),
+          });
+          if (saved) {
+            if (Number(saved.amount) !== parsedAmount || saved.method !== method) {
+              throw new OnlinePaymentError(
+                "This idempotencyKey was already used for a different payment.",
+                409,
+              );
+            }
+            payment = saved;
+            updatedBooking = lockedBooking;
+            replayed = true;
+            return;
+          }
+        }
         if (
           !lockedBooking ||
           !canPayPackage(lockedBooking, { allowExpiredPendingHold: isAdmin }) ||
@@ -2063,7 +2157,7 @@ router.post("/payments/admin-record", async (req, res) => {
             "You can only record payments for your own client bookings",
             403,
           );
-        if (shouldVerify && !(await retireExpiredPackageCheckouts(tx, [bookingId])))
+        if (shouldVerify && !(await retireExpiredPackageCheckouts(tx, [bookingId], undefined, preProbed)))
           throw new OnlinePaymentError(
             "Resolve the open Paystack payment before recording another credit.",
           );
@@ -2132,17 +2226,18 @@ router.post("/payments/admin-record", async (req, res) => {
             );
         }
 
+        const newPaymentId = manualIdempotencyId ?? randomUUID();
         const [p] = await tx
           .insert(paymentsTable)
           .values({
-            id: randomUUID(),
+            id: newPaymentId,
             bookingId,
             userId: booking.userId,
             amount: String(parsedAmount),
             method,
             status: shouldVerify ? "verified" : "pending",
             reference:
-              walletReference || reference || `TOPUP-${randomUUID().slice(0, 8).toUpperCase()}`,
+              walletReference || reference || `TOPUP-${newPaymentId.slice(0, 8).toUpperCase()}`,
             proofUrl: proofUrl || null,
             notes:
               notes ||
@@ -2393,6 +2488,16 @@ router.put("/payments/:id/archive", async (req, res) => {
 
   const { archiveReason } = req.body;
 
+  const candidateArchive = await db.query.paymentsTable.findFirst({
+    where: eq(paymentsTable.id, req.params.id),
+    columns: { bookingId: true, method: true, status: true },
+  });
+  const preProbedArchive =
+    candidateArchive &&
+    (candidateArchive.method === "paystack" || candidateArchive.status === "verified")
+      ? await probeExpiredPackageCheckouts([candidateArchive.bookingId])
+      : undefined;
+
   let updatedPayment: typeof paymentsTable.$inferSelect | undefined;
   let paymentBlocked = false;
 
@@ -2411,11 +2516,11 @@ router.put("/payments/:id/archive", async (req, res) => {
       return;
     }
     if (current.method === "paystack" &&
-        (current.status === "verified" || !await retireExpiredPackageCheckouts(tx, [current.bookingId]))) {
+        (current.status === "verified" || !await retireExpiredPackageCheckouts(tx, [current.bookingId], undefined, preProbedArchive))) {
       paymentBlocked = true;
       return;
     }
-    if (current.status === "verified" && !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
+    if (current.status === "verified" && !await retireExpiredPackageCheckouts(tx, [current.bookingId], undefined, preProbedArchive)) {
       paymentBlocked = true;
       return;
     }
@@ -2523,6 +2628,15 @@ router.put("/payments/:id/restore", async (req, res) => {
   const isAdmin = (await hasStaffGrant(actorProfile, "payments"));
   if (!isAdmin) return res.status(403).json({ error: "Admin access required" });
 
+  const candidateRestore = await db.query.paymentsTable.findFirst({
+    where: eq(paymentsTable.id, req.params.id),
+    columns: { bookingId: true, isArchived: true, status: true },
+  });
+  const preProbedRestore =
+    candidateRestore && candidateRestore.isArchived && candidateRestore.status === "verified"
+      ? await probeExpiredPackageCheckouts([candidateRestore.bookingId])
+      : undefined;
+
   let updatedPayment: typeof paymentsTable.$inferSelect | undefined;
   let paymentBlocked = false;
 
@@ -2536,7 +2650,7 @@ router.put("/payments/:id/restore", async (req, res) => {
       const booking = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, current.bookingId) });
       if (!booking || !canPayPackage(booking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(booking) ||
-          !await retireExpiredPackageCheckouts(tx, [current.bookingId])) {
+          !await retireExpiredPackageCheckouts(tx, [current.bookingId], undefined, preProbedRestore)) {
         paymentBlocked = true;
         return;
       }

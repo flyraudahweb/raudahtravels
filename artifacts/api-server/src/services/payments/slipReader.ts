@@ -50,35 +50,50 @@ export function readCode(data: string): Slip | null {
   }
 }
 
-// One local OCR task at a time per process. Never send financial images to a remote OCR endpoint.
-let busy = false;
-async function recognize(input: Buffer) {
-  if (busy) return "";
-  busy = true;
+// One local OCR task at a time per process, queued sequentially up to a small bound.
+// Never send financial images to a remote OCR endpoint.
+const MAX_OCR_QUEUE_WAITERS = 8;
+let ocrTail: Promise<void> = Promise.resolve();
+let ocrWaiting = 0;
+
+async function runOcrWorker(input: Buffer): Promise<string> {
+  const { createWorker } = await import("tesseract.js");
+  const { langPath } = createRequire(import.meta.url)(
+    "@tesseract.js-data/eng",
+  );
+  const worker = await createWorker("eng", 1, {
+    langPath,
+    cacheMethod: "none",
+    errorHandler: () => {},
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { createWorker } = await import("tesseract.js");
-    const { langPath } = createRequire(import.meta.url)(
-      "@tesseract.js-data/eng",
-    );
-    const worker = await createWorker("eng", 1, {
-      langPath,
-      cacheMethod: "none",
-      errorHandler: () => {},
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        worker.recognize(input).then((r) => r.data.text),
-        new Promise<string>((resolve) => {
-          timer = setTimeout(() => resolve(""), 9000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      await worker.terminate();
-    }
+    return await Promise.race([
+      worker.recognize(input).then((r) => r.data.text),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve(""), 9000);
+      }),
+    ]);
   } finally {
-    busy = false;
+    clearTimeout(timer);
+    await worker.terminate();
+  }
+}
+
+async function recognize(input: Buffer) {
+  if (ocrWaiting >= MAX_OCR_QUEUE_WAITERS) return "";
+  ocrWaiting++;
+  const previous = ocrTail;
+  let release!: () => void;
+  ocrTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await previous;
+    ocrWaiting--;
+    return await runOcrWorker(input);
+  } finally {
+    release();
   }
 }
 

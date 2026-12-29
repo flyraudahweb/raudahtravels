@@ -2,15 +2,16 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { bookingsTable, db, paymentsTable } from "@workspace/db";
 import {
+  getCachedPaystackSessionTimeout,
   getPackagePaystackKeys,
   packageBalanceKobo,
   packagePaystackMode,
   packageSalesModeAllowed,
   canPayPackage,
+  probeExpiredPackageCheckouts,
   retireExpiredPackageCheckouts,
   paystackKeyFingerprint,
 } from "./packagePaystack";
-import { getPaystackSessionTimeout } from "./paystackProof";
 
 export interface ChannelPaystackCheckout {
   checkoutUrl: string;
@@ -93,6 +94,13 @@ export async function createChannelPaystackPaymentLink(
 
   const fingerprint = paystackKeyFingerprint(secretKey);
 
+  // Prefetch Paystack session timeout and pre-probe any expired checkouts OUTSIDE
+  // `db.transaction` so external HTTP calls never run while holding `bookings FOR UPDATE`.
+  const [preProbed, prefetchedTimeout] = await Promise.all([
+    probeExpiredPackageCheckouts([booking.id], secretKey),
+    getCachedPaystackSessionTimeout(secretKey).catch(() => 0),
+  ]);
+
   // Step 1: Under a booking lock, compute the authoritative full balance and check for an existing active link
   const prep = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${booking.id} FOR UPDATE`);
@@ -129,7 +137,7 @@ export async function createChannelPaystackPaymentLink(
       const stillValid =
         active.status === "pending" &&
         Boolean(active.checkoutUrl) &&
-        !!active.checkoutExpiresAt && active.checkoutExpiresAt.getTime() > Date.now() + 60_000;
+        !!active.checkoutExpiresAt && active.checkoutExpiresAt.getTime() > Date.now();
       const sameMode = active.checkoutMode === mode && active.checkoutKeyFingerprint === fingerprint && !active.isArchived;
 
       // Only reuse when the active link matches the exact full remaining balance
@@ -142,12 +150,12 @@ export async function createChannelPaystackPaymentLink(
         };
       }
       // Verify all outstanding attempts under the same lock used for settlement.
-      if (!await retireExpiredPackageCheckouts(tx, [booking.id])) {
+      if (!await retireExpiredPackageCheckouts(tx, [booking.id], secretKey, preProbed)) {
         throw new ChannelPaystackError("An earlier payment may still complete. Reuse the existing link or wait for verified expiry.", 409);
       }
     }
 
-    const timeout = await getPaystackSessionTimeout(secretKey).catch(() => 0);
+    const timeout = prefetchedTimeout;
     if (!timeout) throw new ChannelPaystackError("A verified Paystack session timeout is required.", 503);
     const paymentId = randomUUID();
     const reference = `RDH-${randomUUID()}`;

@@ -1,16 +1,25 @@
-import { and, eq, ne, or, isNull } from "drizzle-orm";
+import { and, eq, ne, or, isNull, sql } from "drizzle-orm";
 import { db, bookingsTable, paymentsTable, packagesTable, packageDatesTable, siteSettingsTable } from "@workspace/db";
 import { maskedPassport } from "../registration/normalizers";
 import { parseBookingSpecialRequestSnapshots } from "../specialRequests";
+import { packageSalesModeAllowed } from "./packagePaystack";
 import { buildSummaryFromRecords, formatShortTravelDate } from "./packageSummary";
 import { receiptVerificationUrl } from "./receiptPdf";
 import { renderReceipt, type Receipt } from "./bookingSlip";
 
 // A media signature, dashboard sign-in or printed QR never overrides payment state.
 function currentPayment(id: string) {
-  return and(eq(paymentsTable.id, id), eq(paymentsTable.status, "verified"),
-    eq(paymentsTable.isArchived, false), eq(bookingsTable.isArchived, false),
-    ne(bookingsTable.status, "cancelled"));
+  return and(
+    eq(paymentsTable.id, id),
+    eq(paymentsTable.status, "verified"),
+    eq(paymentsTable.isArchived, false),
+    eq(bookingsTable.isArchived, false),
+    ne(bookingsTable.status, "cancelled"),
+    sql`${bookingsTable.amountPaid}::numeric <= ${bookingsTable.totalPrice}::numeric`,
+    packageSalesModeAllowed("test")
+      ? undefined
+      : or(isNull(paymentsTable.checkoutMode), ne(paymentsTable.checkoutMode, "test")),
+  );
 }
 
 export async function checkSlip(id: string) {
