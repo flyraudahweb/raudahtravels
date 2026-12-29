@@ -86,6 +86,9 @@ export async function getOrCreateSession(
   }
   if (startNextPilgrim && previous?.status !== "pending_review" && previous?.status !== "approved") throw new Error("The previous pilgrim must be submitted before continuing a group");
 
+  // Guarantee strictly monotonic createdAt per chat even when two sessions are
+  // created inside the same PostgreSQL transaction (where DB DEFAULT now() is identical).
+  const createdAt = new Date(Math.max(Date.now(), (previous?.createdAt?.getTime() ?? 0) + 1));
   const [created] = await db
     .insert(aiRegistrationSessionsTable)
     .values({
@@ -102,6 +105,8 @@ export async function getOrCreateSession(
       } : {}),
       missingFields: [...REQUIRED_FIELDS],
       expiresAt: await newExpiry(),
+      createdAt,
+      updatedAt: createdAt,
     })
     .returning();
 
