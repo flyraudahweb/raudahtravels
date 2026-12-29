@@ -361,7 +361,8 @@ export default function PassportScanner({ values = {}, onExtracted, onProfilePho
   const renderCropDialog = () => (
     <Dialog open={!!pendingCrop} onOpenChange={(open) => { if (!open && cropLoadError) closeCropWithoutPhoto(); }}>
       <DialogContent
-        className="max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0 [&>button]:hidden"
+        // A quick rescan can remount the backdrop after the content during its exit animation.
+        className="z-[51] max-w-xl p-0 overflow-hidden bg-white rounded-3xl gap-0 border-0 [&>button]:hidden"
         onInteractOutside={(e: Event) => { if (!cropLoadError) e.preventDefault(); }}
         onEscapeKeyDown={(e: KeyboardEvent) => { if (!cropLoadError) e.preventDefault(); }}
       >
