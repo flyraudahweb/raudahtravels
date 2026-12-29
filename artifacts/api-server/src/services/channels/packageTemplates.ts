@@ -59,6 +59,8 @@ let cache:
       items: Promise<Map<PackageTemplate, string>>;
     }
   | undefined;
+const MAX_TEMPLATE_PAGES = 5;
+
 export async function packageSid(
   config: RegistrationConfig,
   kind: PackageTemplate,
@@ -70,30 +72,51 @@ export async function packageSid(
     return;
   const account = config.twilioAccountSid;
   if (!cache || cache.account !== account || cache.until < Date.now()) {
-    const items = fetch(
-      "https://content.twilio.com/v1/ContentAndApprovals?PageSize=100",
-      {
-        headers: {
-          Authorization:
-            "Basic " +
-            Buffer.from(account + ":" + config.twilioAuthToken).toString(
-              "base64",
-            ),
-        },
-        redirect: "error",
-        signal: AbortSignal.timeout(4000),
-      },
-    )
-      .then(async (r) => {
+    const authHeader =
+      "Basic " +
+      Buffer.from(account + ":" + config.twilioAuthToken).toString("base64");
+    const items = (async () => {
+      const allContents: Content[] = [];
+      let nextUrl: string | null =
+        "https://content.twilio.com/v1/ContentAndApprovals?PageSize=100";
+      for (let page = 0; page < MAX_TEMPLATE_PAGES && nextUrl; page++) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(nextUrl);
+        } catch {
+          break;
+        }
+        if (
+          parsedUrl.protocol !== "https:" ||
+          parsedUrl.hostname.toLowerCase() !== "content.twilio.com" ||
+          parsedUrl.port !== ""
+        ) {
+          break;
+        }
+        const r = await fetch(parsedUrl.toString(), {
+          headers: { Authorization: authHeader },
+          redirect: "error",
+          signal: AbortSignal.timeout(4000),
+        });
         if (!r.ok) throw new Error("Template status unavailable");
-        return approvedTemplates(
-          ((await r.json()) as { contents: Content[] }).contents,
-        );
-      })
-      .catch(() => {
-        if (cache?.account === account) cache = undefined;
-        throw new Error("Twilio template status unavailable");
-      });
+        const json = (await r.json()) as {
+          contents?: Content[];
+          meta?: { next_page_url?: string | null };
+        };
+        if (Array.isArray(json.contents)) {
+          allContents.push(...json.contents);
+        }
+        const candidateNext = json.meta?.next_page_url;
+        nextUrl =
+          typeof candidateNext === "string" && candidateNext.trim()
+            ? candidateNext.trim()
+            : null;
+      }
+      return approvedTemplates(allContents);
+    })().catch(() => {
+      if (cache?.account === account) cache = undefined;
+      throw new Error("Twilio template status unavailable");
+    });
     cache = { account, items, until: Date.now() + 300_000 };
   }
   return (await cache.items).get(kind);

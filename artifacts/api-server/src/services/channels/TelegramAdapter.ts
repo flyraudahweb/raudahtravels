@@ -1,7 +1,7 @@
 import { sendSchedulePreview } from "./schedulePreview";
 import { timingSafeEqual } from "node:crypto";
 import { getRegistrationConfig } from "../registration/config";
-import { downloadImage } from "./media";
+import { downloadImage, MAX_MEDIA_BYTES, UnsupportedMediaError } from "./media";
 import { telegramStyles } from "./messageStyle";
 import { splitWhatsAppMessage } from "./TwilioWhatsAppAdapter";
 import type { ChannelAdapter, NormalizedInboundMessage, OutboundReply } from "./ChannelAdapter";
@@ -152,32 +152,48 @@ export const TelegramAdapter: ChannelAdapter = {
       signal: AbortSignal.timeout(15000),
       redirect: "error",
     });
-    if (!fileRes.ok) throw new Error(`Telegram getFile failed: HTTP ${fileRes.status}`);
-    const fileJson = (await fileRes.json()) as { result?: { file_path?: string } };
+    if (!fileRes.ok) {
+      if (fileRes.status === 400 || fileRes.status === 404 || fileRes.status === 410) {
+        throw new UnsupportedMediaError(`Telegram file unavailable or too large: HTTP ${fileRes.status}`);
+      }
+      throw new Error(`Telegram getFile failed: HTTP ${fileRes.status}`);
+    }
+    const fileJson = (await fileRes.json()) as { result?: { file_path?: string; file_size?: number } };
+    if (typeof fileJson.result?.file_size === "number" && fileJson.result.file_size > MAX_MEDIA_BYTES) {
+      throw new UnsupportedMediaError("Image exceeds 8 MB");
+    }
     const filePath = fileJson.result?.file_path;
     if (!filePath || filePath.includes("..") || filePath.startsWith("/") || /^[a-z]+:/i.test(filePath)) {
-      throw new Error("Telegram file path unavailable");
+      throw new UnsupportedMediaError("Telegram file path unavailable");
     }
 
     const downloadRes = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${filePath}`, {
       signal: AbortSignal.timeout(15000),
       redirect: "error",
     });
-    if (!downloadRes.ok) throw new Error(`Telegram file download failed: HTTP ${downloadRes.status}`);
+    if (!downloadRes.ok) {
+      if (downloadRes.status === 400 || downloadRes.status === 404 || downloadRes.status === 410) {
+        throw new UnsupportedMediaError(`Telegram file expired or unavailable: HTTP ${downloadRes.status}`);
+      }
+      throw new Error(`Telegram file download failed: HTTP ${downloadRes.status}`);
+    }
     return downloadImage(downloadRes);
   },
 
   async sendReply(channelUserId, reply: OutboundReply) {
-    if(reply.travelMedia){
-      const {telegramBotToken}=await getRegistrationConfig();
-      if(!telegramBotToken)throw new Error("Telegram unavailable");
-      const media=await fetch(reply.travelMedia.link,{signal:AbortSignal.timeout(15000),redirect:"error"});
-      if(!media.ok)throw new Error("File unavailable");
-      const body=new FormData();
-      body.set("chat_id",channelUserId);
-      body.set("document",await media.blob(),reply.travelMedia.filename);
-      const sent=await fetch("https://api.telegram.org/bot"+telegramBotToken+"/sendDocument",{method:"POST",body,signal:AbortSignal.timeout(30000)});
-      if(!sent.ok || !(await sent.json() as {ok:boolean}).ok)throw new Error("Telegram attachment failed");
+    if (reply.travelMedia) {
+      const media = await fetch(reply.travelMedia.link, {
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+      });
+      if (!media.ok) throw new Error("File unavailable");
+      const blob = await media.blob();
+      const form = new FormData();
+      form.set("chat_id", channelUserId);
+      form.set("document", blob, reply.travelMedia.filename);
+      const caption = reply.text?.trim().slice(0, 1024);
+      if (caption) form.set("caption", caption);
+      await sendWithRetry(form);
       return;
     }
     const chunks = splitWhatsAppMessage(reply.text, TELEGRAM_TEXT_MAX_LEN);
@@ -206,21 +222,27 @@ export const TelegramAdapter: ChannelAdapter = {
   },
 };
 
-async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promise<void> {
+async function sendWithRetry(body: Record<string, unknown> | FormData, attempt = 1): Promise<void> {
   const { telegramBotToken: BOT_TOKEN } = await getRegistrationConfig();
   if (!BOT_TOKEN) {
     throw new Error("Telegram is not configured");
   }
   const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
+  const isForm = body instanceof FormData;
+  const method = isForm ? "sendDocument" : body.photo ? "sendPhoto" : "sendMessage";
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/${body.photo ? "sendPhoto" : "sendMessage"}`, {
+    res = await fetch(`${API_BASE}/${method}`, {
       method: "POST",
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(isForm ? 30000 : 15000),
       redirect: "error",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      ...(isForm
+        ? { body }
+        : {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }),
     });
   } catch {
     if (attempt >= 3) {
@@ -230,7 +252,19 @@ async function sendWithRetry(body: Record<string, unknown>, attempt = 1): Promis
     return sendWithRetry(body, attempt + 1);
   }
 
-  if (res.ok) return;
+  if (res.ok) {
+    if (isForm) {
+      let jsonOk = true;
+      try {
+        const parsed = (await res.json()) as { ok?: boolean } | null;
+        if (parsed && parsed.ok === false) jsonOk = false;
+      } catch {
+        // Non-JSON 200 response
+      }
+      if (!jsonOk) throw new Error("Telegram attachment failed");
+    }
+    return;
+  }
 
   const retryable = res.status === 429 || res.status >= 500;
   if (!retryable || attempt >= 3) {

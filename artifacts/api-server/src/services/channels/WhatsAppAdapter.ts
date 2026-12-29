@@ -6,7 +6,7 @@ import {
   normalizeWhatsAppDigits,
   resolveWhatsAppProvider,
 } from "../registration/config";
-import { downloadImage } from "./media";
+import { downloadImage, UnsupportedMediaError } from "./media";
 import {
   TwilioWhatsAppAdapter,
   formatTwilioBody,
@@ -172,7 +172,12 @@ export const WhatsAppAdapter: ChannelAdapter = {
       signal: AbortSignal.timeout(15000),
       redirect: "error",
     });
-    if (!metaRes.ok) throw new Error(`WhatsApp media lookup failed: HTTP ${metaRes.status}`);
+    if (!metaRes.ok) {
+      if (metaRes.status === 400 || metaRes.status === 404 || metaRes.status === 410) {
+        throw new UnsupportedMediaError(`WhatsApp media expired or unavailable: HTTP ${metaRes.status}`);
+      }
+      throw new Error(`WhatsApp media lookup failed: HTTP ${metaRes.status}`);
+    }
     const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
 
     if (typeof meta.url !== "string" || !meta.url.startsWith("https://")) {
@@ -193,7 +198,12 @@ export const WhatsAppAdapter: ChannelAdapter = {
       signal: AbortSignal.timeout(15000),
       redirect: "error",
     });
-    if (!fileRes.ok) throw new Error(`WhatsApp media download failed: HTTP ${fileRes.status}`);
+    if (!fileRes.ok) {
+      if (fileRes.status === 400 || fileRes.status === 404 || fileRes.status === 410) {
+        throw new UnsupportedMediaError(`WhatsApp media expired or unavailable: HTTP ${fileRes.status}`);
+      }
+      throw new Error(`WhatsApp media download failed: HTTP ${fileRes.status}`);
+    }
     return downloadImage(fileRes);
   },
 
@@ -202,6 +212,33 @@ export const WhatsAppAdapter: ChannelAdapter = {
     if (reply.journeyUpdate && journeyTemplate) {
       reply = { ...reply, template: { name: journeyTemplate, language: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en",
         parameters: [reply.journeyUpdate.reference, reply.journeyUpdate.summary] } };
+    }
+    if (reply.requiresPackageTemplate) {
+      reply = { ...reply };
+      // Never send free-form media or text outside the 24h customer-service window.
+      delete reply.paystackReceiptId;
+      delete reply.journeyUpdate;
+      if (!reply.template?.name) {
+        const notice = reply.packageNotice;
+        const envTemplateName = notice
+          ? process.env[`WHATSAPP_PACKAGE_TEMPLATE_${notice.kind.toUpperCase()}`]?.trim()
+          : undefined;
+        if (notice && envTemplateName) {
+          const { packageTemplates } = await import("./packageTemplates");
+          const needsSecond = packageTemplates[notice.kind].includes("{{2}}");
+          if (needsSecond && !notice.value) {
+            throw new Error("Missing booking notice value");
+          }
+          const { whatsappTemplateLanguage } = await getRegistrationConfig();
+          reply.template = {
+            name: envTemplateName,
+            language: whatsappTemplateLanguage || "en",
+            parameters: needsSecond ? [notice.reference, notice.value!] : [notice.reference],
+          };
+        } else {
+          throw new Error("Approved WhatsApp utility template unavailable");
+        }
+      }
     }
     if(reply.travelMedia){
       const {link,filename}=reply.travelMedia;

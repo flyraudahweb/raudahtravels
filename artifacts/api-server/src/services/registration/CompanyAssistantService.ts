@@ -117,15 +117,13 @@ export function isCompanyQuestion(
 }
 
 async function loadCompanyContext(): Promise<LiveCompanyContext> {
-  const [settingsRows, pkgs, specialAddons] = await Promise.all([
-    db.query.siteSettingsTable
-      .findMany({
-        where: inArray(siteSettingsTable.key, ["contact_info", "social_links"]),
-      })
-      .catch(() => []),
-    availablePackages().catch(() => []),
-    getSpecialRequestAddons(db).catch((): SpecialRequestAddonConfig[] => []),
-  ]);
+  const settingsRows = await db.query.siteSettingsTable
+    .findMany({
+      where: inArray(siteSettingsTable.key, ["contact_info", "social_links"]),
+    })
+    .catch(() => []);
+  const pkgs = await availablePackages().catch(() => []);
+  const specialAddons = await getSpecialRequestAddons(db).catch((): SpecialRequestAddonConfig[] => []);
 
   const map = Object.fromEntries(settingsRows.map((r) => [r.key, r.value as Record<string, any>]));
   const contact = map.contact_info || {};
@@ -294,12 +292,10 @@ function buildFallbackReply(question: string, ctx: LiveCompanyContext): string {
 }
 
 export async function generateRaudahText(question: string, systemPrompt: string): Promise<string | null> {
-  const [regCfg, legacyRows] = await Promise.all([
-    getRegistrationConfig().catch(() => null),
-    db.query.siteSettingsTable
-      .findMany({ where: inArray(siteSettingsTable.key, ["gemini_api_key", "mistral_api_key"]) })
-      .catch(() => []),
-  ]);
+  const regCfg = await getRegistrationConfig().catch(() => null);
+  const legacyRows = await db.query.siteSettingsTable
+    .findMany({ where: inArray(siteSettingsTable.key, ["gemini_api_key", "mistral_api_key"]) })
+    .catch(() => []);
   const legacy = Object.fromEntries(legacyRows.map((r) => [r.key, r.value]));
   const geminiKey = cleanKey(regCfg?.geminiKey) || cleanKey(legacy.gemini_api_key);
   const mistralKey = cleanKey(regCfg?.mistralKey) || cleanKey(legacy.mistral_api_key);

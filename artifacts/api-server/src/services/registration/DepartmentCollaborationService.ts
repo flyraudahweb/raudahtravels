@@ -17,6 +17,8 @@ import {
 } from "@workspace/db";
 import { registrationDb as db, registrationTransaction } from "./database";
 import { enqueueReply } from "../channels/ChannelQueue";
+import { lookupBinding } from "../channels/bookingDelivery";
+import { hasStaffGrant } from "../../lib/bookingAccess";
 import { parseBookingSpecialRequestSnapshots, type SpecialRequestAddonSnapshot } from "../specialRequests";
 import type { StaffDepartment } from "./ChannelIdentityService";
 
@@ -333,30 +335,28 @@ async function hydrateHubCards(
   ];
   const bookingIds = bookings.map((b) => b.id);
 
-  const [packages, agents, visas] = await Promise.all([
-    packageIds.length
-      ? db
-          .select({ id: packagesTable.id, name: packagesTable.name })
-          .from(packagesTable)
-          .where(inArray(packagesTable.id, packageIds))
-      : Promise.resolve([]),
-    agentIds.length
-      ? db
-          .select({
-            id: agentsTable.id,
-            businessName: agentsTable.businessName,
-            companyName: agentsTable.companyName,
-            agentCode: agentsTable.agentCode,
-          })
-          .from(agentsTable)
-          .where(inArray(agentsTable.id, agentIds))
-      : Promise.resolve([]),
-    db
-      .select()
-      .from(visaApplicationsTable)
-      .where(inArray(visaApplicationsTable.bookingId, bookingIds))
-      .orderBy(desc(visaApplicationsTable.updatedAt), desc(visaApplicationsTable.createdAt)),
-  ]);
+  const packages = packageIds.length
+    ? await db
+        .select({ id: packagesTable.id, name: packagesTable.name })
+        .from(packagesTable)
+        .where(inArray(packagesTable.id, packageIds))
+    : [];
+  const agents = agentIds.length
+    ? await db
+        .select({
+          id: agentsTable.id,
+          businessName: agentsTable.businessName,
+          companyName: agentsTable.companyName,
+          agentCode: agentsTable.agentCode,
+        })
+        .from(agentsTable)
+        .where(inArray(agentsTable.id, agentIds))
+    : [];
+  const visas = await db
+    .select()
+    .from(visaApplicationsTable)
+    .where(inArray(visaApplicationsTable.bookingId, bookingIds))
+    .orderBy(desc(visaApplicationsTable.updatedAt), desc(visaApplicationsTable.createdAt));
 
   const packageMap = new Map(packages.map((p) => [p.id, p.name]));
   const agentMap = new Map(agents.map((a) => [a.id, a]));
@@ -734,23 +734,115 @@ export async function updateVisaFromChannel(params: {
         where: eq(aiRegistrationSessionsTable.id, booking.aiSessionId),
       });
       if (session) {
-        const alertLines = [
-          `✅ Visa Approved · ${ref}`,
-          ``,
-          `Pilgrim: ${fullName}`,
-          `Visa No: ${effectiveVisaNumber || "Issued"}`,
-          ...(savedVisa.visaExpiry ? [`Visa Expiry: ${savedVisa.visaExpiry}`] : []),
-          ...(cleanNotes ? [`Note: ${cleanNotes}`] : []),
-          ``,
-          `Your Saudi visa has been approved by Raudah Travels & Tours (FlyRaudah). Our team will share your travel documents and departure updates shortly!`,
-        ];
-        await enqueueReply(
-          session.channel,
-          session.channelUserId,
-          { text: alertLines.join("\n"), suppressButtonMenu: true },
-          `visa-approved:${booking.id}:${logEntry.id}`,
-          session.id,
-        );
+        const binding = (await hasTable("ai_channel_links"))
+          ? await lookupBinding(db, session.channel, session.channelUserId)
+          : null;
+        const sessionData = readCustomData(session.collectedData);
+        const sessionActorRole =
+          sessionData.actorRole === "staff" ||
+          sessionData.actorRole === "agent" ||
+          sessionData.actorRole === "user"
+            ? sessionData.actorRole
+            : null;
+        const sessionActorProfileId =
+          typeof sessionData.actorProfileId === "string" && sessionData.actorProfileId.trim()
+            ? sessionData.actorProfileId.trim()
+            : null;
+        const liveRole = binding?.role ?? "user";
+
+        let canDeliver =
+          (!sessionActorRole || sessionActorRole === liveRole) &&
+          (!sessionActorProfileId || sessionActorProfileId === binding?.profileId);
+
+        if (canDeliver) {
+          if (!binding) {
+            if (booking.agentId) {
+              canDeliver = false;
+            } else if (booking.userId) {
+              const owner = await db.query.profilesTable.findFirst({
+                where: eq(profilesTable.id, booking.userId),
+                columns: { accountStatus: true, role: true },
+              });
+              canDeliver = Boolean(owner && owner.accountStatus === "active" && owner.role === "user");
+            }
+          } else {
+            const recipientProfile = await db.query.profilesTable.findFirst({
+              where: eq(profilesTable.id, binding.profileId),
+            });
+            if (!recipientProfile || recipientProfile.accountStatus !== "active") {
+              canDeliver = false;
+            } else if (liveRole === "staff") {
+              canDeliver =
+                recipientProfile.id === booking.registeredByStaffId &&
+                (await hasStaffGrant(recipientProfile, "register_pilgrim", "ai_registrations"));
+            } else if (liveRole === "agent") {
+              if (recipientProfile.role !== "agent" || !booking.agentId) {
+                canDeliver = false;
+              } else {
+                const activeAgent = await db.query.agentsTable.findFirst({
+                  where: and(
+                    eq(agentsTable.id, booking.agentId),
+                    eq(agentsTable.userId, recipientProfile.id),
+                    eq(agentsTable.status, "active"),
+                  ),
+                  columns: { id: true },
+                });
+                canDeliver = Boolean(activeAgent);
+              }
+            } else if (liveRole === "user") {
+              if (recipientProfile.role !== "user") {
+                canDeliver = false;
+              } else if (booking.userId && booking.userId !== recipientProfile.id) {
+                const owner = await db.query.profilesTable.findFirst({
+                  where: eq(profilesTable.id, booking.userId),
+                  columns: { clerkUserId: true },
+                });
+                canDeliver = Boolean(owner?.clerkUserId?.startsWith("walkin-"));
+              }
+            } else {
+              canDeliver = false;
+            }
+          }
+        }
+
+        if (canDeliver) {
+          const isVerifiedStaff = Boolean(binding && liveRole === "staff");
+          const isVerifiedAgent = Boolean(binding && liveRole === "agent");
+          const alertLines = isVerifiedStaff
+            ? [
+                `✅ Visa Approved · ${ref}`,
+                ``,
+                `Pilgrim: ${fullName}`,
+                `Visa No: ${effectiveVisaNumber || "Issued"}`,
+                ...(savedVisa.visaExpiry ? [`Visa Expiry: ${savedVisa.visaExpiry}`] : []),
+                ...(cleanNotes ? [`Note: ${cleanNotes}`] : []),
+                ``,
+                `Staff Update: Visa approved by ${actorName}. Open /booking ${ref} to continue coordination.`,
+              ]
+            : [
+                `✅ Visa Approved · ${ref}`,
+                ``,
+                `Pilgrim: ${fullName}`,
+                `Visa No: ${effectiveVisaNumber || "Issued"}`,
+                ...(savedVisa.visaExpiry ? [`Visa Expiry: ${savedVisa.visaExpiry}`] : []),
+                ``,
+                isVerifiedAgent
+                  ? `Your client's Saudi visa has been approved by Raudah Travels & Tours (FlyRaudah). Travel documents and departure updates will follow shortly.`
+                  : `Your Saudi visa has been approved by Raudah Travels & Tours (FlyRaudah). Our team will share your travel documents and departure updates shortly!`,
+              ];
+          const bindingSig = binding ? `${binding.id}:${binding.profileId}:${binding.role}` : "";
+          await enqueueReply(
+            session.channel,
+            session.channelUserId,
+            {
+              text: alertLines.join("\n"),
+              suppressButtonMenu: true,
+              packageEvent: { id: booking.id, binding: bindingSig },
+            },
+            `visa-approved:${booking.id}:${logEntry.id}`,
+            session.id,
+          );
+        }
       }
     }
 
@@ -979,33 +1071,31 @@ export async function handoffBookingToDepartment(params: {
 
     // Resolve all active staff/admins in targetDepartment (excluding sender)
     const targetPerms = DEPARTMENT_PERMISSIONS[params.targetDepartment];
-    const [adminRecipients, staffPermRecipients] = await Promise.all([
-      db
-        .select({ id: profilesTable.id })
-        .from(profilesTable)
-        .where(
-          and(
-            eq(profilesTable.accountStatus, "active"),
-            inArray(profilesTable.role, ["super_admin", "admin"]),
-            ne(profilesTable.id, liveStaff.id),
-          ),
+    const adminRecipients = await db
+      .select({ id: profilesTable.id })
+      .from(profilesTable)
+      .where(
+        and(
+          eq(profilesTable.accountStatus, "active"),
+          inArray(profilesTable.role, ["super_admin", "admin"]),
+          ne(profilesTable.id, liveStaff.id),
         ),
-      db
-        .select({ id: profilesTable.id })
-        .from(profilesTable)
-        .innerJoin(
-          staffPermissionsTable,
-          eq(staffPermissionsTable.userId, profilesTable.id),
-        )
-        .where(
-          and(
-            eq(profilesTable.accountStatus, "active"),
-            eq(profilesTable.role, "staff"),
-            inArray(staffPermissionsTable.permission, targetPerms),
-            ne(profilesTable.id, liveStaff.id),
-          ),
+      );
+    const staffPermRecipients = await db
+      .select({ id: profilesTable.id })
+      .from(profilesTable)
+      .innerJoin(
+        staffPermissionsTable,
+        eq(staffPermissionsTable.userId, profilesTable.id),
+      )
+      .where(
+        and(
+          eq(profilesTable.accountStatus, "active"),
+          eq(profilesTable.role, "staff"),
+          inArray(staffPermissionsTable.permission, targetPerms),
+          ne(profilesTable.id, liveStaff.id),
         ),
-    ]);
+      );
 
     const recipientIds = [
       ...new Set([

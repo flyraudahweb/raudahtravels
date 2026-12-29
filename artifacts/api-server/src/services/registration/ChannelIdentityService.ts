@@ -550,23 +550,55 @@ export async function getRecentActorSubmissions(
   limit = 5,
 ): Promise<RecentActorSubmission[]> {
   const safeLimit = Math.max(1, Math.min(20, limit));
-  const matchConditions = [
-    and(
-      eq(aiRegistrationSessionsTable.channel, channel),
-      eq(aiRegistrationSessionsTable.channelUserId, channelUserId),
-    ),
-  ];
+  const matchConditions: Array<ReturnType<typeof and> | ReturnType<typeof eq> | ReturnType<typeof sql>> = [];
 
-  if (actor.isLinked && actor.actorRole === "agent" && actor.agentId) {
+  if (actor.isLinked) {
+    if (actor.actorRole === "agent" && actor.agentId) {
+      matchConditions.push(
+        sql`${aiRegistrationSubmissionsTable.snapshot}->>'agentId' = ${actor.agentId}`,
+      );
+      matchConditions.push(eq(bookingsTable.agentId, actor.agentId));
+    } else if (actor.actorRole === "staff" && actor.profileId) {
+      matchConditions.push(
+        sql`${aiRegistrationSubmissionsTable.snapshot}->>'actorProfileId' = ${actor.profileId}`,
+      );
+    } else if (actor.profileId) {
+      matchConditions.push(
+        sql`${aiRegistrationSubmissionsTable.snapshot}->>'actorProfileId' = ${actor.profileId}`,
+      );
+      matchConditions.push(eq(bookingsTable.userId, actor.profileId));
+    }
+  } else {
+    // If a deactivated/suspended account still has a channel link row, never leak
+    // prior submissions under unlinked fallback mode.
+    if (await hasChannelLinksTable()) {
+      const [staleLink] = await db
+        .select({ id: aiChannelLinksTable.id })
+        .from(aiChannelLinksTable)
+        .where(
+          and(
+            eq(aiChannelLinksTable.channel, channel),
+            eq(aiChannelLinksTable.channelUserId, channelUserId),
+          ),
+        )
+        .limit(1);
+      if (staleLink) return [];
+    }
+    // Only return unlinked self-service submissions for this chat (never prior
+    // linked Staff/Agent/User submissions after /unlink or on shared devices).
     matchConditions.push(
-      sql`${aiRegistrationSubmissionsTable.snapshot}->>'agentId' = ${actor.agentId}`,
-    );
-    matchConditions.push(eq(bookingsTable.agentId, actor.agentId));
-  } else if (actor.isLinked && actor.profileId) {
-    matchConditions.push(
-      sql`${aiRegistrationSubmissionsTable.snapshot}->>'actorProfileId' = ${actor.profileId}`,
+      and(
+        eq(aiRegistrationSessionsTable.channel, channel),
+        eq(aiRegistrationSessionsTable.channelUserId, channelUserId),
+        sql`(${aiRegistrationSubmissionsTable.snapshot}->>'actorProfileId') IS NULL`,
+        sql`(${aiRegistrationSubmissionsTable.snapshot}->>'agentId') IS NULL`,
+        sql`COALESCE(${aiRegistrationSubmissionsTable.snapshot}->>'actorRole', 'user') = 'user'`,
+        isNull(bookingsTable.agentId),
+      ),
     );
   }
+
+  if (matchConditions.length === 0) return [];
 
   const rows = await db
     .select({
@@ -583,11 +615,12 @@ export async function getRecentActorSubmissions(
       bookingsTable,
       eq(aiRegistrationSubmissionsTable.bookingId, bookingsTable.id),
     )
-    .where(or(...matchConditions))
+    .where(matchConditions.length === 1 ? matchConditions[0] : or(...matchConditions))
     .orderBy(desc(aiRegistrationSubmissionsTable.createdAt))
     .limit(safeLimit);
 
-  return Promise.all(rows.map(async (row) => {
+  const results: RecentActorSubmission[] = [];
+  for (const row of rows) {
     const review = (row.submission.reviewData as Record<string, unknown> | null) || {};
     const snap = (row.submission.snapshot as Record<string, unknown> | null) || {};
     const name =
@@ -595,17 +628,21 @@ export async function getRecentActorSubmissions(
       (typeof snap.fullName === "string" && snap.fullName.trim()) ||
       row.session.displayName ||
       "Pilgrim";
-    return {
-      progress: channel === "whatsapp" && actor.actorRole === "user" && row.submission.bookingId
-        ? (await journeyProgress(db, row.submission.bookingId, channelUserId))?.text : undefined,
+    const progress =
+      channel === "whatsapp" && actor.actorRole === "user" && row.submission.bookingId
+        ? (await journeyProgress(db, row.submission.bookingId, channelUserId))?.text
+        : undefined;
+    results.push({
+      progress,
       submissionId: row.submission.id,
       fullName: name,
       status: row.submission.status,
       bookingReference: row.bookingRef ?? null,
       rejectionReason: row.submission.rejectionReason ?? null,
       createdAt: row.submission.createdAt,
-    };
-  }));
+    });
+  }
+  return results;
 }
 
 function escapeIlikePattern(value: string): string {

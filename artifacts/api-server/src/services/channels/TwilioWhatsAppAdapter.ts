@@ -7,7 +7,7 @@ import {
   isTwilioWhatsAppConfigured,
   normalizeWhatsAppDigits,
 } from "../registration/config";
-import { downloadImage } from "./media";
+import { downloadImage, UnsupportedMediaError } from "./media";
 import type { ChannelAdapter, NormalizedInboundMessage, OutboundReply } from "./ChannelAdapter";
 
 const TWILIO_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -412,7 +412,11 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     }
 
     if (!res || !res.ok) {
-      throw new Error(`Twilio media download failed: HTTP ${res?.status ?? 0}`);
+      const status = res?.status ?? 0;
+      if (status === 400 || status === 404 || status === 410) {
+        throw new UnsupportedMediaError(`Twilio media expired or unavailable: HTTP ${status}`);
+      }
+      throw new Error(`Twilio media download failed: HTTP ${status}`);
     }
     return downloadImage(res);
   },
@@ -434,21 +438,38 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Messages.json`;
     const authHeader = `Basic ${Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64")}`;
 
-    if (reply.requiresPackageTemplate) await preparePackageTemplate(config, reply);
     const journeySid = process.env.TWILIO_JOURNEY_CONTENT_SID?.trim();
     if (reply.journeyUpdate && journeySid) {
-      reply = { ...reply, twilioContent: { contentSid: journeySid,
-        variables: { "1": reply.journeyUpdate.reference, "2": reply.journeyUpdate.summary } } };
+      reply = {
+        ...reply,
+        twilioContent: {
+          contentSid: journeySid,
+          variables: { "1": reply.journeyUpdate.reference, "2": reply.journeyUpdate.summary },
+        },
+      };
+    }
+    if (reply.requiresPackageTemplate) {
+      reply = { ...reply };
+      await preparePackageTemplate(config, reply);
     }
     if(reply.travelMedia){
       await sendWithRetry(endpoint,authHeader,new URLSearchParams({From:from,To:to,MediaUrl:reply.travelMedia.link}));
       return;
     }
     if (reply.paystackReceiptId) {
-      await sendWithRetry(endpoint, authHeader, new URLSearchParams({
-        From: from, To: to, MediaUrl: receiptMediaUrl(reply.paystackReceiptId),
-      }));
-      return;
+      try {
+        await sendWithRetry(endpoint, authHeader, new URLSearchParams({
+          From: from, To: to, MediaUrl: receiptMediaUrl(reply.paystackReceiptId),
+        }));
+        return;
+      } catch (err) {
+        const isWindowClosed =
+          err instanceof TwilioSendError && String(err.code ?? "") === "63016";
+        if (isWindowClosed || reply.requiresPackageTemplate || !reply.text?.trim()) {
+          throw err;
+        }
+        // Fall through to plain-text receipt delivery inside the 24h window when PDF media fails.
+      }
     }
     let sentWithContentSid = false;
     if (reply.twilioContent?.contentSid) {
@@ -462,7 +483,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         await sendWithRetry(endpoint, authHeader, form);
         sentWithContentSid = true;
       } catch (err) {
-        if (reply.packageNotice || reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
+        if (reply.requiresPackageTemplate || reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
           throw err;
         }
       }

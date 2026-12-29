@@ -12,7 +12,16 @@ export const reviewFieldsSchema = z.object({
   firstName: text.optional(), lastName: text.optional(),
   phone: z.string().trim().regex(/^\+?[\d\s()-]{7,25}$/).optional(),
   email: z.union([z.string().trim().email().max(254), z.literal("")]).optional(),
-  passportNumber: z.string().trim().max(30).regex(/^[A-Za-z0-9 -]*$/).optional(),
+  passportNumber: z
+    .string()
+    .trim()
+    .max(30)
+    .regex(/^[A-Za-z0-9 -]*$/)
+    .refine(
+      (v) => v === "" || (v.match(/[A-Za-z0-9]/g)?.length ?? 0) >= 5,
+      "Passport number must contain at least 5 letters or digits",
+    )
+    .optional(),
   passportIssueDate: optionalDate, passportExpiry: optionalDate, dateOfBirth: optionalDate,
   nationality: text.optional(), gender: z.enum(["M", "F", "male", "female", ""]).optional(),
   packageId: z.string().trim().max(100).optional(),

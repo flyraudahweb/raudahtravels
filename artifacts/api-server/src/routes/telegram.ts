@@ -34,7 +34,7 @@ router.post("/telegram/webhook", async (req, res) => {
     return res.status(401).json({ error: "Invalid secret token" });
   }
 
-  if (!allowChannelMessage("telegram-ip", req.ip ?? "unknown", 300)) return res.sendStatus(429);
+  if (!allowChannelMessage("telegram-ip", req.ip ?? "unknown", 1500)) return res.sendStatus(429);
   try {
     const messages = TelegramAdapter.parseInbound(req.body);
     if (messages.length > 100) return res.status(413).json({ error: "Too many messages" });

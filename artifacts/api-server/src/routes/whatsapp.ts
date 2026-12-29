@@ -106,7 +106,10 @@ async function handleWhatsAppWebhook(req: Request, res: Response, forceTwilio: b
     return res.status(401).json({ error: "Invalid signature" });
   }
 
-  if (!allowChannelMessage("whatsapp-ip", req.ip ?? "unknown", 300)) {
+  if (!allowChannelMessage("whatsapp-ip", req.ip ?? "unknown", 1500)) {
+    if (useTwilio) {
+      return res.status(429).type("text/xml").send("<Response/>");
+    }
     return res.sendStatus(429);
   }
 

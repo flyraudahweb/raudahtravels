@@ -1,8 +1,17 @@
 import { getRegistrationConfig } from "../registration/config";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import {
+  agentsTable,
+  aiRegistrationSessionsTable,
+  bookingsTable,
+  profilesTable,
+} from "@workspace/db";
 import { registrationDb as db, registrationTransaction } from "../registration/database";
 import { handleInboundMessage } from "../registration/RegistrationAgentService";
 import { recordMessage } from "../registration/ConversationService";
+import { hasStaffGrant } from "../../lib/bookingAccess";
+import { lookupBinding } from "./bookingDelivery";
 import { getActiveWhatsAppAdapter } from "./WhatsAppAdapter";
 import {
   TelegramAdapter,
@@ -87,9 +96,11 @@ export async function processNextJob(): Promise<boolean> {
   try {
     const processed = await registrationTransaction(async () => {
       // Preserve sender order, even when an earlier message is backing off.
-      // Inbound keeps strict HoL behind failed jobs until staff skip/retry;
-      // outbound only blocks behind pending jobs so a dead-lettered 24h-window
-      // outbound job never permanently blocks future links, approvals, or receipts.
+      // Inbound keeps strict HoL behind pending/failed jobs until staff skip/retry,
+      // EXCEPT escape commands (/cancel, /human, etc.) may bypass a dead-lettered
+      // failed media job so users can always escape or request human help.
+      // Outbound only blocks behind pending jobs, and bulk `broadcast:*` jobs
+      // never HoL-block transactional replies, payment links, or receipts.
       // Always prioritize live inbound chats and transactional outbound messages
       // ahead of bulk `broadcast:*` jobs so bulk sends never starve active pilgrims.
       [job] = rowsOf<Job>(await db.execute(sql`SELECT j.* FROM ai_registration_jobs j
@@ -101,8 +112,28 @@ export async function processNextJob(): Promise<boolean> {
             AND earlier.direction = j.direction
             AND earlier.sequence < j.sequence
             AND (
-              (j.direction = 'inbound' AND earlier.status IN ('pending', 'failed'))
-              OR (j.direction = 'outbound' AND earlier.status = 'pending')
+              (
+                j.direction = 'inbound'
+                AND (
+                  earlier.status = 'pending'
+                  OR (
+                    earlier.status = 'failed'
+                    AND NOT (
+                      earlier.payload->>'type' IN ('image', 'document')
+                      AND j.payload->>'type' IN ('text', 'button')
+                      AND btrim(COALESCE(j.payload->>'text', '')) ~* '^/?(cancel|human|support|help_human|booking_help|payment_help)$'
+                    )
+                  )
+                )
+              )
+              OR (
+                j.direction = 'outbound'
+                AND earlier.status = 'pending'
+                AND NOT (
+                  COALESCE(earlier.dedupe_key, '') LIKE 'broadcast:%'
+                  AND COALESCE(j.dedupe_key, '') NOT LIKE 'broadcast:%'
+                )
+              )
             )
         )
         ORDER BY (COALESCE(j.dedupe_key, '') LIKE 'broadcast:%') ASC, j.sequence ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
@@ -177,6 +208,12 @@ export async function processNextJob(): Promise<boolean> {
               return true;
             }
           }
+          if (job.dedupe_key.startsWith("visa-approved:")) {
+            if (!(await isAuthorizedVisaAlert(job.channel, job.channel_user_id, job.session_id, job.payload))) {
+              await db.execute(sql`UPDATE ai_registration_jobs SET status='completed',payload='{}'::jsonb,completed_at=now(),last_error='Outdated booking or recipient' WHERE id=${job.id}`);
+              return true;
+            }
+          }
           if (job.dedupe_key.startsWith("unpaid_reminder:")) {
             const { prepareReminder } = await import("../payments/packageHolds");
             if (!await prepareReminder(db, job.channel, job.channel_user_id, job.payload)) {
@@ -200,7 +237,7 @@ export async function processNextJob(): Promise<boolean> {
           }
           if (job.payload.travelDocument) {
             const {resolveTravelFile,travelJobKey}=await import("./travelDocuments");
-            const file=await resolveTravelFile(db,job.channel,job.payload.travelDocument);
+            const file=await resolveTravelFile(db,job.channel,job.payload.travelDocument,{forDispatch:true});
             if(!file || file.to.channelUserId!==job.channel_user_id || job.dedupe_key!==travelJobKey(job.payload.travelDocument,job.channel,job.channel_user_id)){
               await db.execute(sql`UPDATE ai_registration_jobs SET status='completed', payload='{}'::jsonb, completed_at=now(), last_error='Document or recipient changed' WHERE id=${job.id}`);
               return true;
@@ -254,7 +291,14 @@ async function recordFailure(job: Job, err: unknown) {
     // When WhatsApp rejects them for being outside the 24h customer-service window (Twilio 63016
     // or Meta 131047), record a terminal skip immediately on attempt 1 without retrying 6 times
     // or escalating the session to needs_assistance / delivery_failed.
+    // Transactional payment links and payment receipts must NEVER be silently skipped.
+    const isTransactionalPayment =
+      dedupeKey.startsWith("paystack_link:") ||
+      dedupeKey.startsWith("payment_receipt:") ||
+      job.payload.delivery?.kind === "checkout" ||
+      job.payload.delivery?.kind === "receipt";
     const isHoldWindowSkip =
+      !isTransactionalPayment &&
       (isHoldNotice || !!job.payload.packageNotice) &&
       job.channel === "whatsapp" &&
       /\b(?:63016|131047)\b|outside the allowed window|re-engagement message|Approved WhatsApp utility template unavailable/i.test(safeError);
@@ -276,20 +320,135 @@ async function recordFailure(job: Job, err: unknown) {
           WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
           ORDER BY created_at DESC LIMIT 1
         )`;
-        await db.execute(sql`
+        const updatedRows = rowsOf<{ id: string }>(await db.execute(sql`
           UPDATE ai_registration_sessions
           SET needs_assistance = true, assistance_reason = 'delivery_failed',
               assistance_requested_at = COALESCE(assistance_requested_at, now()),
               updated_at = now()
           WHERE id = ${target}
             AND (needs_assistance IS NOT TRUE OR assistance_reason IS NULL)
-        `);
+          RETURNING id
+        `));
+        // If a brand-new user has no session row yet when an inbound job fails permanently,
+        // create an assistance-flagged session so admins see the failure in Channel Desk.
+        if (!updatedRows.length && !job.session_id && job.direction === "inbound") {
+          const existingSession = rowsOf<{ id: string }>(await db.execute(sql`
+            SELECT id FROM ai_registration_sessions
+            WHERE channel = ${job.channel} AND channel_user_id = ${job.channel_user_id}
+            LIMIT 1
+          `));
+          if (!existingSession.length) {
+            await db.insert(aiRegistrationSessionsTable).values({
+              id: randomUUID(),
+              channel: job.channel,
+              channelUserId: job.channel_user_id,
+              status: "collecting",
+              currentStep: "awaiting_name",
+              collectedData: {},
+              missingFields: ["fullName", "phone", "packageId"],
+              needsAssistance: true,
+              assistanceReason: "delivery_failed",
+              assistanceRequestedAt: new Date(),
+              expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+            });
+          }
+        }
       } catch {
         await db.execute(sql`ROLLBACK TO SAVEPOINT flag_failure`);
       }
     }
     logger.warn({ jobId: job.id, failed, error: safeError }, "Channel job failed; see admin queue metrics");
     return true;
+}
+
+async function isAuthorizedVisaAlert(
+  channel: AiChannel,
+  chat: string,
+  sessionId: string | null,
+  reply: OutboundReply,
+): Promise<boolean> {
+  const event = reply.packageEvent;
+  if (!event?.id || typeof event.binding !== "string" || !sessionId) return false;
+
+  const booking = await db.query.bookingsTable.findFirst({
+    where: eq(bookingsTable.id, event.id),
+  });
+  if (!booking || booking.isArchived || booking.status === "cancelled") return false;
+  if (booking.aiSessionId !== sessionId) return false;
+
+  const link = await lookupBinding(db, channel, chat);
+  const currentBindingSig = link ? `${link.id}:${link.profileId}:${link.role}` : "";
+  if (currentBindingSig !== event.binding) return false;
+
+  const role = link?.role ?? "user";
+  const session = await db.query.aiRegistrationSessionsTable.findFirst({
+    where: and(
+      eq(aiRegistrationSessionsTable.id, sessionId),
+      eq(aiRegistrationSessionsTable.channel, channel),
+      eq(aiRegistrationSessionsTable.channelUserId, chat),
+    ),
+    columns: { collectedData: true },
+  });
+  if (!session) return false;
+  const data = session.collectedData as {
+    actorRole?: string;
+    actorProfileId?: string;
+  } | null;
+  if (
+    (data?.actorRole && data.actorRole !== role) ||
+    (data?.actorProfileId && data.actorProfileId !== link?.profileId)
+  ) {
+    return false;
+  }
+
+  if (!link) {
+    if (booking.agentId) return false;
+    if (booking.userId) {
+      const owner = await db.query.profilesTable.findFirst({
+        where: eq(profilesTable.id, booking.userId),
+        columns: { accountStatus: true, role: true },
+      });
+      if (owner?.accountStatus !== "active" || owner.role !== "user") return false;
+    }
+    return true;
+  }
+
+  const profile = await db.query.profilesTable.findFirst({
+    where: eq(profilesTable.id, link.profileId),
+  });
+  if (!profile || profile.accountStatus !== "active") return false;
+
+  if (role === "staff") {
+    return (
+      profile.id === booking.registeredByStaffId &&
+      (await hasStaffGrant(profile, "register_pilgrim", "ai_registrations"))
+    );
+  }
+  if (role === "agent") {
+    if (profile.role !== "agent" || !booking.agentId) return false;
+    const activeAgent = await db.query.agentsTable.findFirst({
+      where: and(
+        eq(agentsTable.id, booking.agentId),
+        eq(agentsTable.userId, profile.id),
+        eq(agentsTable.status, "active"),
+      ),
+      columns: { id: true },
+    });
+    return Boolean(activeAgent);
+  }
+  if (role === "user") {
+    if (profile.role !== "user") return false;
+    if (booking.userId === profile.id) return true;
+    if (booking.userId) {
+      const owner = await db.query.profilesTable.findFirst({
+        where: eq(profilesTable.id, booking.userId),
+        columns: { clerkUserId: true },
+      });
+      return Boolean(owner?.clerkUserId?.startsWith("walkin-"));
+    }
+    return true;
+  }
+  return false;
 }
 
 // Each worker owns a transaction. Reserve pool connections for requests and

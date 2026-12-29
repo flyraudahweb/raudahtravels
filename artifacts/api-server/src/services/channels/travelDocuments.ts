@@ -30,6 +30,7 @@ export async function resolveTravelFile(
   db: DbExecutor,
   channel: AiChannel,
   request: Request,
+  options?: { forDispatch?: boolean },
 ) {
   const actor = await db.query.profilesTable.findFirst({
     where: eq(profiles.id, request.staffId),
@@ -115,6 +116,23 @@ export async function resolveTravelFile(
       WHERE s.channel='whatsapp' AND s.channel_user_id=${to.channelUserId} AND m.direction='inbound'
       AND m.created_at::timestamptz>now()-interval '23 hours 55 minutes' LIMIT 1`);
     if (!recent.rows.length) return null;
+  }
+  // When re-queuing via POST /admin/visa/:id/send-document, release a prior skipped/failed
+  // job key so staff can retry once the window reopens, while preserving 409 dedupe for
+  // pending or successfully delivered jobs (status = 'completed' AND last_error IS NULL).
+  if (!options?.forDispatch) {
+    const baseKey = travelJobKey(request, channel, to.channelUserId);
+    try {
+      await db.execute(sql`
+        UPDATE ai_registration_jobs
+        SET dedupe_key = ${baseKey} || ':superseded:' || id
+        WHERE dedupe_key = ${baseKey}
+          AND status IN ('completed', 'failed')
+          AND last_error IS NOT NULL
+      `);
+    } catch {
+      // Ignore when ai_registration_jobs table is absent in minimal unit mocks
+    }
   }
   return { to, key };
 }

@@ -3,7 +3,7 @@ import { interpretCommand } from "./chatCommands";
 import { aircraft } from "../../lib/aircraft";
 import { scheduleAvailability } from "./scheduleAvailability";
 import { holdNotice } from "../payments/holdTiming";
-import { maskedPassport } from "./normalizers";
+import { maskedPassport, normalizePassport } from "./normalizers";
 import { botText } from "../channels/messageStyle";
 import { textCheck, inspectMedia } from "../payments/slipReader";
 import { checkPayment } from "../payments/channelChecks";
@@ -463,7 +463,47 @@ function cleanSnapshotData(data: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
-function actorMetadataPatch(actor: ResolvedChannelActor): Record<string, unknown> {
+const CLEAR_MODAL_FLAGS_PATCH: Record<string, unknown> = {
+  awaitingBulkCount: undefined,
+  awaitingAgentSelect: undefined,
+  awaitingSpecialRequest: undefined,
+  awaitingFlightDate: undefined,
+  flightDatePage: undefined,
+  flightDateMenu: undefined,
+  agentSearchQuery: undefined,
+  agentPage: undefined,
+  activeBookingId: undefined,
+  activeBookingAction: undefined,
+  awaitingDeptInput: undefined,
+  lastFeedback: undefined,
+};
+
+async function resetSessionsOnIdentitySwitch(
+  currentSession: AiRegistrationSession,
+  channel: AiChannel,
+  channelUserId: string,
+  actor: ResolvedChannelActor,
+  reason: string,
+): Promise<AiRegistrationSession> {
+  await db
+    .update(aiRegistrationSessionsTable)
+    .set({ status: "cancelled", updatedAt: new Date() })
+    .where(
+      and(
+        eq(aiRegistrationSessionsTable.channel, channel),
+        eq(aiRegistrationSessionsTable.channelUserId, channelUserId),
+        inArray(aiRegistrationSessionsTable.status, ["collecting", "expired"]),
+      ),
+    );
+  await recordAudit(currentSession.id, undefined, "session_reset_on_identity_change", reason);
+  const fresh = await getOrCreateSession(channel, channelUserId);
+  return syncActorToSession(fresh, actor);
+}
+
+function actorMetadataPatch(
+  actor: ResolvedChannelActor,
+  prevData?: Record<string, unknown>,
+): Record<string, unknown> {
   if (!actor.isLinked) {
     return {
       actorRole: undefined,
@@ -472,20 +512,31 @@ function actorMetadataPatch(actor: ResolvedChannelActor): Record<string, unknown
       agentId: undefined,
       agentName: undefined,
       agentCode: undefined,
+      activeBookingId: undefined,
     };
   }
-  // Never stamp/clear agentId for staff so Staff-selected agency persists across turns
+  const actorSwitched = Boolean(
+    prevData &&
+      ((prevData.actorRole && prevData.actorRole !== actor.actorRole) ||
+        (prevData.actorProfileId && prevData.actorProfileId !== actor.profileId)),
+  );
+  // Preserve Staff-selected agency across turns ONLY for the same linked Staff actor.
+  // If switching from another role/profile (e.g. Agent A -> Staff S), clear stale agentId.
   if (actor.actorRole === "staff") {
     return {
       actorRole: actor.actorRole,
       actorProfileId: actor.profileId,
       actorName: actor.profileName,
+      ...(actorSwitched
+        ? { agentId: undefined, agentName: undefined, agentCode: undefined, activeBookingId: undefined }
+        : {}),
     };
   }
   return {
     actorRole: actor.actorRole,
     actorProfileId: actor.profileId,
     actorName: actor.profileName,
+    ...(actorSwitched ? { activeBookingId: undefined } : {}),
     ...(actor.actorRole === "agent" && actor.agentId
       ? { agentId: actor.agentId, agentName: actor.agentName, agentCode: actor.agentCode }
       : { agentId: undefined, agentName: undefined, agentCode: undefined }),
@@ -500,7 +551,7 @@ async function syncActorToSession(
   const data = (session.collectedData as Record<string, unknown>) || {};
   if (!actor.isLinked) {
     if (data.actorProfileId || data.actorRole || data.agentId) {
-      return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
+      return mergeCollectedData(session.id, actorMetadataPatch(actor, data), "system");
     }
     return session;
   }
@@ -512,7 +563,7 @@ async function syncActorToSession(
     ) {
       return session;
     }
-    return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
+    return mergeCollectedData(session.id, actorMetadataPatch(actor, data), "system");
   }
   if (
     data.actorRole === actor.actorRole &&
@@ -521,7 +572,7 @@ async function syncActorToSession(
   ) {
     return session;
   }
-  return mergeCollectedData(session.id, actorMetadataPatch(actor), "system");
+  return mergeCollectedData(session.id, actorMetadataPatch(actor, data), "system");
 }
 
 function bulkCarryoverFlightPatch(data: Record<string, unknown>): Record<string, unknown> {
@@ -1200,6 +1251,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         session = await getOrCreateSession(msg.channel, msg.channelUserId);
       }
       session = await syncActorToSession(session, actor);
+      session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       const buttons = menuButtonsForRole(msg.channel, actor, true);
       session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
       return {
@@ -1298,6 +1350,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
   if (msg.type === "text" || msg.type === "button") {
     // 1a0. Human handoff request (/human, /support, /help_human, "talk to human", "speak to staff", "need human help")
     if (HUMAN_HELP_CMD_RE.test(trimmedCmd)) {
+      session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       const paymentReview = trimmedCmd.toLowerCase() === "/payment_help";
       const reason = paymentReview ? "payment_review" :
         trimmedCmd.toLowerCase() === "/booking_help" ? "booking_help" : "user_requested_human";
@@ -1334,6 +1387,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         session = await getOrCreateSession(msg.channel, msg.channelUserId);
         session = await syncActorToSession(session, actor);
       }
+      session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       const buttons = menuButtonsForRole(msg.channel, actor, true);
       session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
       return {
@@ -1348,20 +1402,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // 1a2. /menu — clean role menu without discarding any active draft
     if (MENU_CMD_RE.test(trimmedCmd)) {
-      session = await patchTransientSessionData(session, {
-        awaitingBulkCount: undefined,
-        awaitingAgentSelect: undefined,
-        awaitingSpecialRequest: undefined,
-        awaitingFlightDate: undefined,
-        flightDatePage: undefined,
-        flightDateMenu: undefined,
-        agentSearchQuery: undefined,
-        agentPage: undefined,
-        activeBookingId: undefined,
-        activeBookingAction: undefined,
-        awaitingDeptInput: undefined,
-        lastFeedback: undefined,
-      });
+      session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       const buttons = menuButtonsForRole(msg.channel, actor, true);
       session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
       const curData = (session.collectedData as Record<string, unknown>) || {};
@@ -1390,9 +1431,11 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     const linkMatch = trimmedCmd.match(LINK_CODE_RE);
     if (linkMatch) {
       const code = linkMatch[1];
+      const prevActor = actor;
       const displayLabel = msg.displayName || msg.telegramUsername || msg.phone || undefined;
       const redeemed = await redeemLinkCode(msg.channel, msg.channelUserId, code, displayLabel);
       if (!redeemed.ok) {
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
         const buttons = menuButtonsForRole(msg.channel, actor, false);
         session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
         return {
@@ -1402,11 +1445,22 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         };
       }
       actor = redeemed.actor;
-      if (session.status === "expired") {
-        await transitionStatus(session.id, "cancelled", "user");
-        session = await getOrCreateSession(msg.channel, msg.channelUserId);
+      const identityChanged =
+        prevActor.profileId !== actor.profileId ||
+        prevActor.actorRole !== actor.actorRole ||
+        prevActor.agentId !== actor.agentId;
+      if (identityChanged || session.status === "expired") {
+        session = await resetSessionsOnIdentitySwitch(
+          session,
+          msg.channel,
+          msg.channelUserId,
+          actor,
+          "link",
+        );
+      } else {
+        session = await syncActorToSession(session, actor);
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       }
-      session = await syncActorToSession(session, actor);
       const reply = buildLinkedGreetingReply(msg.channel, actor);
       session = await persistQuickChoices(session, quickChoicesFromButtons(reply.buttons));
       return { session, deduped: false, reply };
@@ -1417,6 +1471,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
     if (agentMatch) {
       const agentCode = agentMatch[1];
       if (!agentCode) {
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
         session = await persistQuickChoices(session, undefined);
         return {
           session,
@@ -1431,6 +1486,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           },
         };
       }
+      const prevActor = actor;
       const displayLabel = msg.displayName || msg.telegramUsername || msg.phone || undefined;
       const linked = await linkByAgentCode(
         msg.channel,
@@ -1440,6 +1496,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         displayLabel,
       );
       if (!linked.ok) {
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
         session = await persistQuickChoices(session, undefined);
         return {
           session,
@@ -1448,11 +1505,22 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         };
       }
       actor = linked.actor;
-      if (session.status === "expired") {
-        await transitionStatus(session.id, "cancelled", "user");
-        session = await getOrCreateSession(msg.channel, msg.channelUserId);
+      const identityChanged =
+        prevActor.profileId !== actor.profileId ||
+        prevActor.actorRole !== actor.actorRole ||
+        prevActor.agentId !== actor.agentId;
+      if (identityChanged || session.status === "expired") {
+        session = await resetSessionsOnIdentitySwitch(
+          session,
+          msg.channel,
+          msg.channelUserId,
+          actor,
+          "agent_link",
+        );
+      } else {
+        session = await syncActorToSession(session, actor);
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       }
-      session = await syncActorToSession(session, actor);
       const reply = buildLinkedGreetingReply(msg.channel, actor);
       session = await persistQuickChoices(session, quickChoicesFromButtons(reply.buttons));
       return { session, deduped: false, reply };
@@ -1460,19 +1528,28 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // 1c. /logout or /unlink
     if (/^\/?(logout|unlink)$/i.test(trimmedCmd)) {
-      session = await patchTransientSessionData(session, {
-        activeBookingAction: undefined,
-        awaitingDeptInput: undefined,
-        awaitingSpecialRequest: undefined,
-        awaitingBulkCount: undefined,
-        awaitingAgentSelect: undefined,
-        awaitingFlightDate: undefined,
-        flightDatePage: undefined,
-        flightDateMenu: undefined,
-      });
+      const prevActor = actor;
       const removed = await unlinkChannel(msg.channel, msg.channelUserId);
       actor = { isLinked: false, actorRole: "user", canDirectBook: false, canChargeApprovedWallet: false };
-      session = await syncActorToSession(session, actor);
+      if (
+        removed ||
+        prevActor.isLinked ||
+        prevActor.profileId !== actor.profileId ||
+        prevActor.actorRole !== actor.actorRole ||
+        session.status === "collecting" ||
+        session.status === "expired"
+      ) {
+        session = await resetSessionsOnIdentitySwitch(
+          session,
+          msg.channel,
+          msg.channelUserId,
+          actor,
+          "unlink",
+        );
+      } else {
+        session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
+        session = await syncActorToSession(session, actor);
+      }
       const buttons = menuButtonsForRole(msg.channel, actor, false);
       session = await persistQuickChoices(session, quickChoicesFromButtons(buttons));
       return {
@@ -1489,10 +1566,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // 1d. /whoami
     if (/^\/?whoami$/i.test(trimmedCmd)) {
-      session = await patchTransientSessionData(session, {
-        activeBookingAction: undefined,
-        awaitingDeptInput: undefined,
-      });
+      session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
       session = await persistQuickChoices(session, undefined);
       const lines = !actor.isLinked
         ? [
@@ -1675,6 +1749,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
         session,
         actor,
         payPaystackMatch?.[1] ?? agentPayPaystackMatch?.[1] ?? payLinkCmdMatch?.[1],
+        msg.channelMessageId,
       );
     }
 
@@ -1950,6 +2025,15 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           },
         };
       }
+      if (!actor.canDirectBook) {
+        return {
+          session,
+          deduped: false,
+          reply: {
+            text: "You need Register Pilgrim or AI Registrations permission to register on behalf of a Travel Agent.",
+          },
+        };
+      }
       const queryArg = (forAgentMatch?.[1] ?? inlineAgentMatch?.[1] ?? "").trim();
       if (queryArg) {
         const found = await findActiveAgentByQuery(queryArg, actor.profileId);
@@ -1966,12 +2050,12 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // 3b. Staff /direct — switch back to Direct Pilgrim mode
     if (DIRECT_CMD_RE.test(trimmedCmd)) {
-      if (actor.actorRole !== "staff" || !actor.profileId) {
+      if (actor.actorRole !== "staff" || !actor.profileId || !actor.canDirectBook) {
         return {
           session,
           deduped: false,
           reply: {
-            text: "Only linked Staff members can toggle between Travel Agent and Direct Pilgrim mode.",
+            text: "Only linked Staff members with registration permissions can toggle between Travel Agent and Direct Pilgrim mode.",
           },
         };
       }
@@ -1980,7 +2064,16 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // 3c. Staff Agent Selection callbacks (select_agent:<id>, agent_next, agent_prev)
     const selectAgentMatch = trimmedCmd.match(SELECT_AGENT_CB_RE);
-    if (selectAgentMatch && actor.actorRole === "staff" && actor.profileId) {
+    if (selectAgentMatch) {
+      if (actor.actorRole !== "staff" || !actor.profileId || !actor.canDirectBook) {
+        return {
+          session,
+          deduped: false,
+          reply: {
+            text: "You need Register Pilgrim or AI Registrations permission to select a Travel Agent.",
+          },
+        };
+      }
       const requestedAgentId = selectAgentMatch[1];
       const [agentRow] = await db
         .select({
@@ -2012,7 +2105,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       return applySelectedAgent(session, actor, agentRow);
     }
 
-    if (/^agent_next$/i.test(trimmedCmd) && actor.actorRole === "staff" && activeData.awaitingAgentSelect) {
+    if (/^agent_next$/i.test(trimmedCmd) && actor.actorRole === "staff" && actor.canDirectBook && activeData.awaitingAgentSelect) {
       const curPage = Number.isInteger(Number(activeData.agentPage)) ? Number(activeData.agentPage) : 0;
       return renderAgentPicker(session, actor, {
         page: curPage + 1,
@@ -2020,7 +2113,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       });
     }
 
-    if (/^agent_prev$/i.test(trimmedCmd) && actor.actorRole === "staff" && activeData.awaitingAgentSelect) {
+    if (/^agent_prev$/i.test(trimmedCmd) && actor.actorRole === "staff" && actor.canDirectBook && activeData.awaitingAgentSelect) {
       const curPage = Number.isInteger(Number(activeData.agentPage)) ? Number(activeData.agentPage) : 0;
       return renderAgentPicker(session, actor, {
         page: Math.max(0, curPage - 1),
@@ -2572,7 +2665,7 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
 
     // Handle active Travel Agent selection BEFORE Company Q&A so agency names are never hijacked!
     if (curData.awaitingAgentSelect) {
-      if (actor.actorRole !== "staff" || !actor.profileId) {
+      if (actor.actorRole !== "staff" || !actor.canDirectBook || !actor.profileId) {
         current = await mergeCollectedData(current.id, {
           awaitingAgentSelect: undefined,
           agentSearchQuery: undefined,
@@ -2769,13 +2862,34 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
       };
     }
 
-    // Rebuild the same quote shown to the sender AND verify any selected flight schedule is still open before committing.
+    // Rebuild the same quote shown to the sender AND verify package + flight schedule are still open before committing.
     if (
       current.currentStep === "awaiting_confirmation" &&
       /^(yes|confirm|y|instant_book|agent_instant_book)$/i.test(trimmedCmd) &&
       typeof curData.packageId === "string" &&
       curData.packageId !== "staff_assign"
     ) {
+      const openPackages = await availablePackages();
+      if (!openPackages.some((p) => p.id === curData.packageId)) {
+        const cleared = await mergeCollectedData(current.id, {
+          packageId: undefined,
+          packageDateId: undefined,
+          departureCity: undefined,
+          packageDateSkipped: undefined,
+          awaitingFlightDate: undefined,
+          flightDatePage: undefined,
+          flightDateMenu: undefined,
+          specialRequestAddonIds: undefined,
+          displayedQuote: undefined,
+          confirmed: false,
+          packagePage: 0,
+          quickChoices: undefined,
+          lastFeedback: "⚠️ That package is no longer available or is currently full. Please choose another package:",
+        });
+        const built = await buildReplyWithChoices(cleared, actor);
+        const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
+        return { session: saved, deduped: false, reply: built.reply };
+      }
       if (typeof curData.packageDateId === "string" && curData.packageDateId.trim()) {
         const { dates } = await getAvailableFlightDates(curData.packageId);
         if (!dates.some((d) => d.id === curData.packageDateId)) {
@@ -2798,20 +2912,21 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<AgentTu
           return { session: saved, deduped: false, reply: built.reply };
         }
       }
-      if (curData.displayedQuote || curData.specialRequestAddonIds?.length) {
-        const latest = await buildReplyWithChoices(current, actor);
-        const selected = latest.availableSelections ?? [];
-        if (selected.length !== (curData.specialRequestAddonIds?.length ?? 0) ||
-            curData.displayedQuote !== latest.displayedQuote) {
-          const refreshed = await mergeCollectedData(current.id, {
-            specialRequestAddonIds: selected.length ? selected : undefined,
-            confirmed: false,
-            lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
-          });
-          const built = await buildReplyWithChoices(refreshed, actor);
-          const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
-          return { session: saved, deduped: false, reply: built.reply };
-        }
+      const latest = await buildReplyWithChoices(current, actor);
+      const selected = latest.availableSelections ?? [];
+      if (
+        typeof curData.displayedQuote !== "string" ||
+        selected.length !== (curData.specialRequestAddonIds?.length ?? 0) ||
+        curData.displayedQuote !== latest.displayedQuote
+      ) {
+        const refreshed = await mergeCollectedData(current.id, {
+          specialRequestAddonIds: selected.length ? selected : undefined,
+          confirmed: false,
+          lastFeedback: "Package availability or pricing changed. Review the updated choices and total before confirming again.",
+        });
+        const built = await buildReplyWithChoices(refreshed, actor);
+        const saved = await persistQuickChoices(refreshed, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
+        return { session: saved, deduped: false, reply: built.reply };
       }
     }
 
@@ -3206,6 +3321,7 @@ async function handleStaffPaystackAction(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
   bookingRefOrId?: string,
+  channelMessageId?: string,
 ): Promise<AgentTurnResult> {
   const isStaff = actor.actorRole === "staff" && Boolean(actor.profileId);
   const isLinkedAgent = actor.actorRole === "agent" && actor.isLinked && Boolean(actor.profileId) && Boolean(actor.agentId);
@@ -3233,23 +3349,32 @@ async function handleStaffPaystackAction(
       reply: { text: `Booking "${target}" was not found. Double-check the reference and try again.` },
     };
   }
+  const isAdmin = !isLinkedAgent && (actor.profileRole === "admin" || actor.profileRole === "super_admin");
+  let hasPaymentsGrant = isAdmin;
+  let hasRegisterPilgrimGrant = isAdmin;
+  if (!isLinkedAgent && actor.profileRole === "staff") {
+    const liveGrants = await db
+      .select({ permission: staffPermissionsTable.permission })
+      .from(staffPermissionsTable)
+      .where(
+        and(
+          eq(staffPermissionsTable.userId, actor.profileId!),
+          inArray(staffPermissionsTable.permission, ["payments", "register_pilgrim"]),
+        ),
+      );
+    const grantSet = new Set(liveGrants.map((g) => g.permission));
+    hasPaymentsGrant = grantSet.has("payments");
+    hasRegisterPilgrimGrant = grantSet.has("register_pilgrim");
+  }
+
   let canSendPayLink = false;
   if (isLinkedAgent) {
     canSendPayLink = Boolean(booking.agentId && booking.agentId === actor.agentId);
   } else {
     canSendPayLink =
-      actor.profileRole === "admin" ||
-      actor.profileRole === "super_admin" ||
-      booking.registeredByStaffId === actor.profileId;
-    if (!canSendPayLink && actor.profileRole === "staff") {
-      const grant = await db.query.staffPermissionsTable.findFirst({
-        where: and(
-          eq(staffPermissionsTable.userId, actor.profileId!),
-          inArray(staffPermissionsTable.permission, ["payments", "ai_registrations"]),
-        ),
-      });
-      canSendPayLink = Boolean(grant);
-    }
+      isAdmin ||
+      hasPaymentsGrant ||
+      (hasRegisterPilgrimGrant && booking.registeredByStaffId === actor.profileId);
   }
   if (!canSendPayLink) {
     return {
@@ -3259,44 +3384,67 @@ async function handleStaffPaystackAction(
     };
   }
 
+  const canRevokeWalletApproval = isAdmin || hasPaymentsGrant || isLinkedAgent;
+  if (!canRevokeWalletApproval) {
+    const openApproval = await rootDb.query.walletApprovalsTable.findFirst({
+      where: and(
+        eq(walletApprovalsTable.bookingId, booking.id),
+        isNull(walletApprovalsTable.spentAt),
+        isNull(walletApprovalsTable.revokedAt),
+      ),
+      columns: { id: true },
+    });
+    if (openApproval) {
+      return {
+        session,
+        deduped: false,
+        reply: {
+          text: "This booking has an active Agent Wallet approval. Payments permission or Admin access is required to revoke it and switch to Paystack.",
+        },
+      };
+    }
+  }
+
   try {
     // Initialize Paystack checkout FIRST so any active Agent Wallet Approval stays intact if Paystack is disabled/fails
     const checkout = await runOutsideTransaction(() => createChannelPaystackPaymentLink(booking));
 
-    // Only AFTER Paystack succeeds: lock bookings FOR UPDATE FIRST, clear walletRequested, then revoke open wallet_approvals
-    await runOutsideTransaction(async () => {
-      await rootDb.transaction(async (tx) => {
-        const [locked] = await tx
-          .select()
-          .from(bookingsTable)
-          .where(eq(bookingsTable.id, booking.id))
-          .for("update");
-        if (!locked) return;
-        const freshCustomData =
-          locked.customData && typeof locked.customData === "object" && !Array.isArray(locked.customData)
-            ? (locked.customData as Record<string, unknown>)
-            : {};
-        if (freshCustomData.walletRequested === true) {
+    // Only AFTER Paystack succeeds: lock bookings FOR UPDATE FIRST, clear walletRequested, then revoke open wallet_approvals (when authorized)
+    if (canRevokeWalletApproval) {
+      await runOutsideTransaction(async () => {
+        await rootDb.transaction(async (tx) => {
+          const [locked] = await tx
+            .select()
+            .from(bookingsTable)
+            .where(eq(bookingsTable.id, booking.id))
+            .for("update");
+          if (!locked) return;
+          const freshCustomData =
+            locked.customData && typeof locked.customData === "object" && !Array.isArray(locked.customData)
+              ? (locked.customData as Record<string, unknown>)
+              : {};
+          if (freshCustomData.walletRequested === true) {
+            await tx
+              .update(bookingsTable)
+              .set({
+                customData: { ...freshCustomData, walletRequested: false },
+                updatedAt: new Date(),
+              })
+              .where(eq(bookingsTable.id, locked.id));
+          }
           await tx
-            .update(bookingsTable)
-            .set({
-              customData: { ...freshCustomData, walletRequested: false },
-              updatedAt: new Date(),
-            })
-            .where(eq(bookingsTable.id, locked.id));
-        }
-        await tx
-          .update(walletApprovalsTable)
-          .set({ revokedAt: sql`clock_timestamp()` })
-          .where(
-            and(
-              eq(walletApprovalsTable.bookingId, locked.id),
-              isNull(walletApprovalsTable.spentAt),
-              isNull(walletApprovalsTable.revokedAt),
-            ),
-          );
+            .update(walletApprovalsTable)
+            .set({ revokedAt: sql`clock_timestamp()` })
+            .where(
+              and(
+                eq(walletApprovalsTable.bookingId, locked.id),
+                isNull(walletApprovalsTable.spentAt),
+                isNull(walletApprovalsTable.revokedAt),
+              ),
+            );
+        });
       });
-    });
+    }
 
     const [pkgRow, bookingSession] = await Promise.all([
       booking.packageId
@@ -3322,6 +3470,9 @@ async function handleStaffPaystackAction(
     );
     if (isDifferentCommittedSession && bookingSession) {
       try {
+        const msgSuffix = channelMessageId
+          ? createHash("sha256").update(channelMessageId).digest("hex").slice(0, 12)
+          : session.id.slice(0, 12);
         await enqueueChannelPaymentLink(
           {
             id: bookingSession.id,
@@ -3341,7 +3492,7 @@ async function handleStaffPaystackAction(
           },
           checkout,
           {
-            dedupeKey: `paystack_link:${booking.id}:${checkout.reference}:${randomUUID().slice(0, 8)}`,
+            dedupeKey: `paystack_link:${booking.id}:${checkout.reference}:${msgSuffix}`,
             packageName,
           },
           rootDb,
@@ -4168,10 +4319,7 @@ async function handleListWalletApprovalsAction(
   session: AiRegistrationSession,
   actor: ResolvedChannelActor,
 ): Promise<AgentTurnResult> {
-  session = await patchTransientSessionData(session, {
-    activeBookingAction: undefined,
-    awaitingDeptInput: undefined,
-  });
+  session = await patchTransientSessionData(session, CLEAR_MODAL_FLAGS_PATCH);
   if (!actor.isLinked || !actor.profileId) {
     return {
       session,
@@ -4330,15 +4478,7 @@ async function getEligibleSpecialAddons(
   if (!packageId || packageId === "staff_assign") {
     return { pkg: null, addons: [], includesRoom: false };
   }
-  let pkg: { id: string; name: string; price: string | number; type?: string | null; pricingOverrides?: unknown } | undefined =
-    (await availablePackages()).find((p) => p.id === packageId);
-  if (!pkg) {
-    const row = await db.query.packagesTable.findFirst({
-      where: eq(packagesTable.id, packageId),
-      columns: { id: true, name: true, price: true, type: true, pricingOverrides: true },
-    });
-    if (row) pkg = row;
-  }
+  const pkg = (await availablePackages()).find((p) => p.id === packageId);
   if (!pkg) {
     return { pkg: null, addons: [], includesRoom: false };
   }
@@ -5960,6 +6100,15 @@ async function handleStaffInstantBook(
   if (fields.dateOfBirth! > today) {
     return fallbackToReview("date of birth is in the future");
   }
+  const staffExtraction = (session.extractionResult as Record<string, unknown> | null) || null;
+  const staffExtractedDoc =
+    typeof staffExtraction?.documentNumber === "string"
+      ? normalizePassport(staffExtraction.documentNumber)
+      : "";
+  const staffFieldDoc = normalizePassport(fields.passportNumber);
+  if (data.manualReview === true || !staffExtractedDoc || !staffFieldDoc || staffFieldDoc !== staffExtractedDoc) {
+    return fallbackToReview("passport number does not match scanned passport document");
+  }
 
   // Serialize duplicate checks identically to POST /admin/ai-registrations/:id/approve
   await db.execute(sql`SELECT pg_advisory_xact_lock(746281009)`);
@@ -5967,6 +6116,7 @@ async function handleStaffInstantBook(
     ...fields,
     passportImageHash: session.passportImageHash,
     excludeSessionId: session.id,
+    excludeBatchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
   });
   if (duplicate.status === "duplicate_confirmed") {
     return fallbackToReview("a confirmed duplicate was detected and requires manual override");
@@ -6422,6 +6572,15 @@ async function handleAgentInstantBook(
   if (fields.dateOfBirth! > today) {
     return fallbackToReview("date of birth is in the future");
   }
+  const agentExtraction = (session.extractionResult as Record<string, unknown> | null) || null;
+  const agentExtractedDoc =
+    typeof agentExtraction?.documentNumber === "string"
+      ? normalizePassport(agentExtraction.documentNumber)
+      : "";
+  const agentFieldDoc = normalizePassport(fields.passportNumber);
+  if (data.manualReview === true || !agentExtractedDoc || !agentFieldDoc || agentFieldDoc !== agentExtractedDoc) {
+    return fallbackToReview("passport number does not match scanned passport document");
+  }
 
   const [agentRow] = await db
     .select({
@@ -6453,6 +6612,7 @@ async function handleAgentInstantBook(
     ...fields,
     passportImageHash: session.passportImageHash,
     excludeSessionId: session.id,
+    excludeBatchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
   });
   if (duplicate.status === "duplicate_confirmed") {
     return fallbackToReview("a confirmed duplicate was detected and requires staff review");
@@ -6790,6 +6950,11 @@ async function handleNormalUserSmartAutoApprove(
     !fields.passportExpiry
   ) {
     return fallbackToManualReview("missing required pilgrim or passport fields");
+  }
+  const extractedDocNorm = normalizePassport(extraction.documentNumber);
+  const fieldDocNorm = normalizePassport(fields.passportNumber);
+  if (!extractedDocNorm || !fieldDocNorm || fieldDocNorm !== extractedDocNorm) {
+    return fallbackToManualReview("passport number does not match scanned passport document");
   }
 
   // Guardrail 4: Date of birth valid & passport valid > 6 calendar months from today (Africa/Lagos) and departure
@@ -7616,14 +7781,26 @@ async function handleTextAnswer(
       } as Record<string, string>
     )[rawKey];
     const patch = reviewFieldsSchema.safeParse({ [field]: rawVal });
-    if (!patch.success) {
+    if (!patch.success || (field === "passportNumber" && !patch.data.passportNumber)) {
       return mergeCollectedData(session.id, {
         lastFeedback: `That doesn't look like a valid ${rawKey}. Please try again.`,
       });
     }
+    const extraPatch: Record<string, unknown> = {};
+    if (field === "passportNumber") {
+      // Any manually edited passport number must be reviewed by staff and never bypass OCR verification.
+      extraPatch.manualReview = true;
+      extraPatch.passportExtracted = false;
+    } else if (field === "fullName" && typeof patch.data.fullName === "string") {
+      const nameParts = patch.data.fullName.trim().split(/\s+/).filter(Boolean);
+      extraPatch.firstName = nameParts.length >= 2 ? nameParts[0] : undefined;
+      extraPatch.lastName = nameParts.length >= 2 ? nameParts.slice(1).join(" ") : undefined;
+    }
     return mergeCollectedData(session.id, {
       ...patch.data,
+      ...extraPatch,
       confirmed: false,
+      displayedQuote: undefined,
       quickChoices: undefined,
       lastFeedback: undefined,
     });
@@ -7781,27 +7958,31 @@ async function handlePassportImage(
 ): Promise<AiRegistrationSession> {
   const buffer = Buffer.from(mediaBase64, "base64");
   const mime = imageMime(buffer);
-  if (!(await isR2Configured())) throw new Error("Passport storage unavailable");
+  if (!(await isR2Configured())) {
+    await recordAudit(session.id, undefined, "passport_storage_unavailable", "system");
+    await flagSessionAssistance(session.id, "ocr_failed");
+    return mergeCollectedData(session.id, {
+      lastFeedback:
+        "Passport photo storage is temporarily unavailable. Please try sending your photo again shortly or send /human to chat with our team.",
+    });
+  }
   const hash = createHash("sha256").update(buffer).digest("hex");
 
-  let r2Key = session.passportImageR2Key ?? "";
-  if (await isR2Configured()) {
-    r2Key = `passports/ai/${session.channel}/${createHash("sha256").update(channelMessageId).digest("hex")}.image`;
-    await uploadToR2(r2Key, buffer, mime);
-    await db
-      .update(aiRegistrationMessagesTable)
-      .set({
-        body: "[Passport photo uploaded]",
-        mediaR2Key: r2Key,
-        mediaMimeType: mime,
-      })
-      .where(
-        and(
-          eq(aiRegistrationMessagesTable.sessionId, session.id),
-          eq(aiRegistrationMessagesTable.channelMessageId, `${session.channel}:${channelMessageId}`),
-        ),
-      );
-  }
+  const r2Key = `passports/ai/${session.channel}/${createHash("sha256").update(channelMessageId).digest("hex")}.image`;
+  await uploadToR2(r2Key, buffer, mime);
+  await db
+    .update(aiRegistrationMessagesTable)
+    .set({
+      body: "[Passport photo uploaded]",
+      mediaR2Key: r2Key,
+      mediaMimeType: mime,
+    })
+    .where(
+      and(
+        eq(aiRegistrationMessagesTable.sessionId, session.id),
+        eq(aiRegistrationMessagesTable.channelMessageId, `${session.channel}:${channelMessageId}`),
+      ),
+    );
 
   let current = await attachPassportImage(session.id, { r2Key, hash });
 
@@ -7912,6 +8093,7 @@ async function finalizeSubmission(
   const duplicate = await detectDuplicate({
     passportImageHash: session.passportImageHash,
     excludeSessionId: session.id,
+    excludeBatchId: typeof data.bulkId === "string" ? data.bulkId : undefined,
     passportNumber: data.passportNumber as string | undefined,
     phone: data.phone as string | undefined,
     email: data.email as string | undefined,

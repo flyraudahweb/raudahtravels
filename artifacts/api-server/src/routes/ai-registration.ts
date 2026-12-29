@@ -10,6 +10,8 @@ import { getActiveWhatsAppAdapter } from "../services/channels/WhatsAppAdapter";
 import { TelegramAdapter } from "../services/channels/TelegramAdapter";
 import { purgeRetainedMedia } from "../services/registration/RetentionService";
 import { randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import type { Readable } from "node:stream";
 import {
   profilesTable, staffPermissionsTable, userActivityTable, bookingsTable, packagesTable, packageDatesTable,
   agentsTable, walletApprovalsTable, visaApplicationsTable,
@@ -22,6 +24,7 @@ import { createBooking, RegistrationError } from "../services/registration/Regis
 import { detectPilgrimTypeFromDob } from "../services/registration/pricing";
 import { parseBookingSpecialRequestSnapshots } from "../services/specialRequests";
 import { hasStaffGrant } from "../lib/bookingAccess";
+import { ownsPrivateDocument } from "../lib/privateDocuments";
 import { detectDuplicate, lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { extractPassport } from "../services/passport/PassportExtractionService";
 import { getFromR2 } from "../lib/r2";
@@ -1667,14 +1670,20 @@ router.get(
       res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
       const body = file.body as any;
       if (typeof body?.pipe === "function") {
-        body.pipe(res);
+        await pipeline(body as Readable, res);
       } else {
         res.send(Buffer.from(await body.transformToByteArray()));
       }
       return;
     } catch {
       req.log.error("Failed to fetch conversation media from R2");
-      return res.status(500).json({ error: "Failed to load conversation media" });
+      if (!res.headersSent && !res.destroyed) {
+        return res.status(500).json({ error: "Failed to load conversation media" });
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+      return;
     }
   },
 );
@@ -1887,14 +1896,20 @@ router.get(
       // R2 Body shape varies with SDK version (Node stream vs web ReadableStream) — handle both at runtime.
       const body = file.body as any;
       if (typeof body?.pipe === "function") {
-        body.pipe(res);
+        await pipeline(body as Readable, res);
       } else {
         res.send(Buffer.from(await body.transformToByteArray()));
       }
       return;
     } catch (err: any) {
       req.log.error("Failed to fetch passport image from R2");
-      return res.status(500).json({ error: "Failed to load passport image" });
+      if (!res.headersSent && !res.destroyed) {
+        return res.status(500).json({ error: "Failed to load passport image" });
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+      return;
     }
   },
 );
@@ -1921,10 +1936,41 @@ async function resolveDepartureCityForPackageDate(packageDateId: string): Promis
 router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = reviewFieldsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid review fields", fields: parsed.error.flatten() });
+  const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+  let verifiedOwnedPhoto: string | null = null;
+  if (parsed.data.profilePhotoUrl) {
+    const existing = await db.query.aiRegistrationSubmissionsTable.findFirst({
+      where: eq(aiRegistrationSubmissionsTable.id, req.params.id),
+      columns: { reviewData: true },
+    });
+    const prevSavedPhoto =
+      typeof (existing?.reviewData as Record<string, unknown> | null)?.profilePhotoUrl === "string"
+        ? String((existing?.reviewData as Record<string, unknown>).profilePhotoUrl)
+        : "";
+    if (parsed.data.profilePhotoUrl !== prevSavedPhoto) {
+      if (!(await ownsPrivateDocument(parsed.data.profilePhotoUrl, "photos", staffProfile.id))) {
+        return res.status(400).json({ error: "Upload the pilgrim photo using your own private file upload." });
+      }
+      verifiedOwnedPhoto = parsed.data.profilePhotoUrl;
+    }
+  }
   try {
     const result = await registrationTransaction(async () => {
       const submission = await lockPending(req.params.id);
       const before = (submission.reviewData ?? submission.snapshot) as Record<string, unknown>;
+      const prevRevPhoto =
+        typeof (submission.reviewData as Record<string, unknown> | null)?.profilePhotoUrl === "string"
+          ? String((submission.reviewData as Record<string, unknown>).profilePhotoUrl)
+          : "";
+      if (
+        parsed.data.profilePhotoUrl &&
+        parsed.data.profilePhotoUrl !== prevRevPhoto &&
+        parsed.data.profilePhotoUrl !== verifiedOwnedPhoto
+      ) {
+        if (!(await ownsPrivateDocument(parsed.data.profilePhotoUrl, "photos", staffProfile.id))) {
+          throw new RegistrationError("Upload the pilgrim photo using your own private file upload.", 400);
+        }
+      }
       const prevPkg = typeof before.packageId === "string" ? before.packageId.trim() : "";
       const nextPkg = typeof parsed.data.packageId === "string" ? parsed.data.packageId.trim() : "";
       const packageChanged = Boolean(nextPkg && prevPkg && nextPkg !== prevPkg);
@@ -1964,6 +2010,7 @@ router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, 
           email: typeof candidate.email === "string" ? candidate.email : undefined,
           passportImageHash: submission.passportImageHash,
           excludeSessionId: submission.sessionId,
+          excludeBatchId: typeof snap.bulkId === "string" ? snap.bulkId : undefined,
         });
         duplicatePatch = {
           duplicateStatus: duplicate.status,
@@ -2065,6 +2112,23 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
   const parsed = approveSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid approval fields", fields: parsed.error.flatten() });
   const staffProfile = (req as any).staffProfile as typeof profilesTable.$inferSelect;
+  let verifiedOwnedPhoto: string | null = null;
+  if (parsed.data.profilePhotoUrl) {
+    const existing = await db.query.aiRegistrationSubmissionsTable.findFirst({
+      where: eq(aiRegistrationSubmissionsTable.id, req.params.id),
+      columns: { reviewData: true },
+    });
+    const prevSavedPhoto =
+      typeof (existing?.reviewData as Record<string, unknown> | null)?.profilePhotoUrl === "string"
+        ? String((existing?.reviewData as Record<string, unknown>).profilePhotoUrl)
+        : "";
+    if (parsed.data.profilePhotoUrl !== prevSavedPhoto) {
+      if (!(await ownsPrivateDocument(parsed.data.profilePhotoUrl, "photos", staffProfile.id))) {
+        return res.status(400).json({ error: "Upload the pilgrim photo using your own private file upload." });
+      }
+      verifiedOwnedPhoto = parsed.data.profilePhotoUrl;
+    }
+  }
   try {
     const result = await registrationTransaction(async () => {
       // Serializes duplicate checks across approvals, then locks the submission.
@@ -2084,13 +2148,28 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
           ),
         ),
       );
+      const prevRevPhoto = typeof rev.profilePhotoUrl === "string" ? rev.profilePhotoUrl : "";
+      if (
+        fields.profilePhotoUrl &&
+        fields.profilePhotoUrl !== prevRevPhoto &&
+        fields.profilePhotoUrl !== verifiedOwnedPhoto
+      ) {
+        if (!(await ownsPrivateDocument(fields.profilePhotoUrl, "photos", staffProfile.id))) {
+          throw new RegistrationError("Upload the pilgrim photo using your own private file upload.", 400);
+        }
+      }
       if (!fields.packageId || !fields.fullName || !fields.phone || !fields.passportNumber || !fields.dateOfBirth || !fields.passportExpiry) {
         throw new RegistrationError("Package, full name, phone, passport number, date of birth and passport expiry must be completed before approval", 400);
       }
       const validity = passportValidity(fields.passportExpiry, new Intl.DateTimeFormat("sv-SE", {timeZone:"Africa/Lagos"}).format(new Date()));
       if (validity?.blocked) throw new RegistrationError(validity.message,400);
       if (fields.dateOfBirth > new Date().toISOString().slice(0, 10)) throw new RegistrationError("Date of birth cannot be in the future", 400);
-      const duplicate = await detectDuplicate({ ...fields, passportImageHash: submission.passportImageHash, excludeSessionId: submission.sessionId });
+      const duplicate = await detectDuplicate({
+        ...fields,
+        passportImageHash: submission.passportImageHash,
+        excludeSessionId: submission.sessionId,
+        excludeBatchId: typeof snap.bulkId === "string" ? snap.bulkId : undefined,
+      });
       if (duplicate.status === "duplicate_confirmed" && !duplicateOverrideReason) throw new RegistrationError("Duplicate confirmed: an override reason of at least five characters is required", 409);
       const session = await db.query.aiRegistrationSessionsTable.findFirst({ where: eq(aiRegistrationSessionsTable.id, submission.sessionId) });
       if (!session) throw new RegistrationError("Session not found", 404);
@@ -2311,34 +2390,36 @@ router.post("/admin/ai-registrations/:id/approve", requireAiRegistrationAccess()
 
     let paymentCheckout: ChannelPaystackCheckout | null = null;
     let paymentCheckoutError: string | null = null;
-    try {
-      paymentCheckout = await createChannelPaystackPaymentLink(result.booking);
-      if (paymentCheckout) {
-        await enqueueChannelPaymentLink(result.session, result.booking, paymentCheckout, {
-          dedupeKey: `paystack_link:${result.booking.id}`,
-          packageName: approvedPackageName,
-        });
-        await db.insert(aiRegistrationAuditTable).values({
-          id: randomUUID(),
-          sessionId: result.session.id,
-          submissionId: result.submission.id,
-          event: "payment_link_sent",
-          actor: `staff:${staffProfile.id}`,
-          metadata: {
-            bookingId: result.booking.id,
-            reference: paymentCheckout.reference,
-            amountNgn: paymentCheckout.amountNgn,
-            reused: Boolean(paymentCheckout.reused),
-            autoSentOnApproval: true,
-          },
-        });
+    if (packageBalanceKobo(result.booking) > 0) {
+      try {
+        paymentCheckout = await createChannelPaystackPaymentLink(result.booking);
+        if (paymentCheckout) {
+          await enqueueChannelPaymentLink(result.session, result.booking, paymentCheckout, {
+            dedupeKey: `paystack_link:${result.booking.id}`,
+            packageName: approvedPackageName,
+          });
+          await db.insert(aiRegistrationAuditTable).values({
+            id: randomUUID(),
+            sessionId: result.session.id,
+            submissionId: result.submission.id,
+            event: "payment_link_sent",
+            actor: `staff:${staffProfile.id}`,
+            metadata: {
+              bookingId: result.booking.id,
+              reference: paymentCheckout.reference,
+              amountNgn: paymentCheckout.amountNgn,
+              reused: Boolean(paymentCheckout.reused),
+              autoSentOnApproval: true,
+            },
+          });
+        }
+      } catch (err) {
+        // Never block approval if Paystack initialization is temporarily unavailable
+        paymentCheckoutError =
+          err instanceof ChannelPaystackError
+            ? err.message
+            : "Paystack payment link could not be generated automatically. Use 'Send Payment Link' to retry.";
       }
-    } catch (err) {
-      // Never block approval if Paystack initialization is temporarily unavailable
-      paymentCheckoutError =
-        err instanceof ChannelPaystackError
-          ? err.message
-          : "Paystack payment link could not be generated automatically. Use 'Send Payment Link' to retry.";
     }
     const approvedAgentMap = result.booking.agentId
       ? await fetchActiveAgentMap([result.booking.agentId])

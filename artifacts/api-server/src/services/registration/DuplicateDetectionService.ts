@@ -181,6 +181,17 @@ export async function detectDuplicate(
     }
   }
 
+  let batchWalkinProfileIds = new Set<string>();
+  if (phone && candidate.excludeBatchId) {
+    const batchUsers = await db
+      .select({ userId: bookingsTable.userId })
+      .from(bookingsTable)
+      .where(eq(bookingsTable.batchId, candidate.excludeBatchId));
+    batchWalkinProfileIds = new Set(
+      batchUsers.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+    );
+  }
+
   for (const [source, table] of [["profile", profilesTable], ["agent_client", agentClientsTable]] as const) {
     if (name && dob) {
       const matches = await db.select({ id: table.id, fullName: table.fullName }).from(table).where(eq(table.dateOfBirth, dob));
@@ -189,10 +200,40 @@ export async function detectDuplicate(
       }
     }
     if (phone) {
-      const matches = await db.select({ id: table.id, fullName: table.fullName, passportNumber: table.passportNumber }).from(table)
-        .where(sql`RIGHT(REGEXP_REPLACE(${table.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`);
-      for (const match of matches) {
-        if (!passport || normalizePassport(match.passportNumber) !== passport) possible.push({ source, id: match.id, fullName: match.fullName, reason: "same_phone_different_passport" });
+      if (source === "profile") {
+        const matches = await db
+          .select({
+            id: profilesTable.id,
+            fullName: profilesTable.fullName,
+            passportNumber: profilesTable.passportNumber,
+            clerkUserId: profilesTable.clerkUserId,
+          })
+          .from(profilesTable)
+          .where(sql`RIGHT(REGEXP_REPLACE(${profilesTable.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`);
+        for (const match of matches) {
+          if (
+            candidate.excludeBatchId &&
+            !match.passportNumber &&
+            typeof match.clerkUserId === "string" &&
+            match.clerkUserId.startsWith("walkin-") &&
+            batchWalkinProfileIds.has(match.id)
+          ) {
+            continue;
+          }
+          if (!passport || normalizePassport(match.passportNumber) !== passport) {
+            possible.push({ source, id: match.id, fullName: match.fullName, reason: "same_phone_different_passport" });
+          }
+        }
+      } else {
+        const matches = await db
+          .select({ id: agentClientsTable.id, fullName: agentClientsTable.fullName, passportNumber: agentClientsTable.passportNumber })
+          .from(agentClientsTable)
+          .where(sql`RIGHT(REGEXP_REPLACE(${agentClientsTable.phone}, '[^0-9]', '', 'g'), 10) = ${phone}`);
+        for (const match of matches) {
+          if (!passport || normalizePassport(match.passportNumber) !== passport) {
+            possible.push({ source, id: match.id, fullName: match.fullName, reason: "same_phone_different_passport" });
+          }
+        }
       }
     }
   }

@@ -175,6 +175,17 @@ export function interpretCommand(text: string, ctx: Context): Result {
   // free-text and backwards-compatible spelling shortcuts can reach them.
   if (key.includes("wallet") && sensitive.has(key) && prefix !== "/")
     return suggestion(text, key, args);
+  // When a free-text modal (/special, /for_agent, /note) is active, bare
+  // destructive commands must not bypass the sensitive confirmation guard
+  // and hit legacy optional-slash handlers.
+  if (
+    ctx.freeText &&
+    !prefix &&
+    !args &&
+    ["cancel", "unlink", "logout", "direct"].includes(key)
+  ) {
+    return suggestion(text, key, args);
+  }
   if (ctx.freeText && (!prefix || (prefix === "@" && !known.has(key))))
     return unchanged;
   if (key === "stop" && !args) return { command: "stop" };
