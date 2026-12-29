@@ -7,8 +7,10 @@ const WEB_VIDEO_SRC = "/videos/raudah-whatsapp-launch-web.mp4";
 const WEB_POSTER_SRC = "/videos/raudah-whatsapp-launch-web-poster.jpg";
 const MOBILE_VIDEO_SRC = "/videos/raudah-whatsapp-launch-mobile.mp4";
 const MOBILE_POSTER_SRC = "/videos/raudah-whatsapp-launch-mobile-poster.jpg";
-// Enable only once the public media host has passed TLS and range checks.
-const useMediaHost = import.meta.env.VITE_FLYRAUDAH_MEDIA === "on";
+// Keep previews local unless explicitly testing the public Hostinger origin.
+const mediaMode = import.meta.env.VITE_FLYRAUDAH_MEDIA;
+const useMediaHost = mediaMode === "on" || (mediaMode !== "off" &&
+  typeof window !== "undefined" && ["flyraudah.com.ng", "www.flyraudah.com.ng"].includes(window.location.hostname));
 
 interface PublicChannelLinks {
   enabled?: boolean;

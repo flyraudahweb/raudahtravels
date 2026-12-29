@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically check FlyRaudah public files and liveness
+
+[Timer]
+OnActiveSec=15min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

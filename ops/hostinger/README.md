@@ -18,5 +18,9 @@ Only the four public files under `artifacts/raudah-travels/public/videos` listed
 
 1. Confirm control of `media.flyraudah.com.ng`, verify its DNS record resolves to the intended VPS and check the host's existing site configuration for conflicts. Keep the main domain unchanged.
 2. Import the site block once, validate the complete Caddy configuration, and gracefully reload. Verify trusted HTTPS, correct MIME types, anonymous cross-origin access, byte ranges (206), and 404s on unlisted paths. Recheck existing sites.
-3. Set the Railway frontend build variable `VITE_FLYRAUDAH_MEDIA=on` only after those checks. Rebuild, then verify mobile and desktop playback, including failure of the first media source. The posters and fallback films remain available from the app. Keep posters local to avoid a request to another host on page load.
-4. To revert, unset the build variable, rebuild and confirm the deployed player uses the local film before removing the site block. Do not repoint DNS while clients still use the old host.
+3. The verified media origin is enabled on flyraudah.com.ng and www.flyraudah.com.ng. Use `VITE_FLYRAUDAH_MEDIA=on` for preview testing. Verify mobile and desktop playback, including failure of the first media source. Posters and fallback films remain local.
+4. To revert, set `VITE_FLYRAUDAH_MEDIA=off`, rebuild and confirm the deployed player uses the local film before removing the site block. Do not repoint DNS while clients still use the old host.
+
+The VPS runs `flyraudah-public-check.timer` every 15 minutes. The service checks the public health response and the four local files against /srv/flyraudah-media/media.sha256. Inspect results with `journalctl -u flyraudah-public-check.service`. Update the manifest and media together on replacement. To stop the checks use `systemctl disable --now flyraudah-public-check.timer`. No outbound alerts are configured.
+
+An authorized staff conversation list or detail refresh requests a single chat check on the next worker tick. Multiple requests before that tick are coalesced. The normal inbound signal still starts the full active window.
