@@ -206,7 +206,9 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
         snap("passport")
         sample = BytesIO()
         Image.new("RGB", (640, 480), "#cad0ea").save(sample, "PNG")
-        page.locator('input[type=file][accept="image/*"]').first.set_input_files(
+        # The separate profile-picture picker accepts image/* and doesn't scan passports.
+        scanner = page.locator('input[type=file][accept*="image/png"]')
+        scanner.set_input_files(
             dict(name="fixture.png", mimeType="image/png", buffer=sample.getvalue()))
         crop = page.locator(".ReactCrop")
         expect(crop).to_be_visible(timeout=10000)
@@ -225,7 +227,7 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             page.locator("#passportNumber").fill("QA123")
             page.route("**/api/passport/extract", lambda route: route.fulfill(
                 json={"isAcceptableQuality": False, "rejectionReason": "Glare"}), times=1)
-            page.locator('input[type=file][accept="image/*"]').first.set_input_files(
+            scanner.set_input_files(
                 dict(name="fixture.png", mimeType="image/png", buffer=sample.getvalue()))
             expect(crop).to_be_visible()
             confirm.scroll_into_view_if_needed()
