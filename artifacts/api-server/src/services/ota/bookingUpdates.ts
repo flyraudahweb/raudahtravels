@@ -1,5 +1,6 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { workers } from "../workerActivity";
 
 // Only these customer-safe events leave the operational audit trail. Never expose
 // raw webhook bodies, internal errors, credential events or operator notes.
@@ -102,7 +103,8 @@ export const bookingMessages: Record<
 // NOT EXISTS let a later worker recover missed publication without duplicates.
 // Owners receive their own events; only active super admins receive operations alerts.
 export async function publishBookingUpdates() {
-  await db.execute(sql`
+  const batchSize = 200;
+  const result = await db.execute(sql`
     INSERT INTO notifications (id, user_id, title, message, is_read, type, link, created_at)
     SELECT 'ota:' || e.id || ':' || p.id, p.id,
       CASE WHEN b.mode = 'test' THEN '[Test] ' ELSE '' END || (m.value->>'title'),
@@ -116,9 +118,12 @@ export async function publishBookingUpdates() {
       (p.clerk_user_id = b.clerk_user_id OR
        (p.role = 'super_admin' AND (m.value->>'urgent')::boolean))
     WHERE NOT EXISTS (SELECT 1 FROM notifications n WHERE n.id = 'ota:' || e.id || ':' || p.id)
-    ORDER BY e.created_at, e.id, p.id LIMIT 200
+    ORDER BY e.created_at, e.id, p.id LIMIT ${batchSize}
     ON CONFLICT (id) DO NOTHING
+    RETURNING 1
   `);
+  // A full batch may have more recipients, even for unpaid bookings.
+  if (result.rows.length === batchSize) workers.wakeMaintenance();
 }
 
 export function customerTimeline(

@@ -1242,6 +1242,8 @@ it.each([
   let prebookReadPrice = 100, prebookDisplayPrice = 100;
   let prebookMissing = false;
   let pendingPrebook: Promise<void> | undefined;
+  const { workers } = await import("../src/services/workerActivity");
+  const wakeForClaim = vi.spyOn(workers, "wakeMaintenance");
   let searchJourney = journey;
   let prebooks = 0;
   let updatedJourney = journey;
@@ -1271,6 +1273,7 @@ it.each([
       case "/v3.0/flights/verify":
         return data({ journey: { ...searchJourney, ...fare } });
       case "/v3.0/flights/prebooks":
+        if (prebooks === 0) expect(wakeForClaim).toHaveBeenCalled();
         if (pendingPrebook) await pendingPrebook;
         return data({
           ...prebook,
@@ -1364,6 +1367,7 @@ it.each([
       },
     ],
   };
+  wakeForClaim.mockClear();
   const created = await Promise.all([
     request("/bookings", "user", payload),
     request("/bookings", "user", payload),
@@ -1375,6 +1379,7 @@ it.each([
   booking = first.booking;
   expect(repeat.booking.id).toBe(booking.id);
   expect(prebooks).toBe(1);
+  wakeForClaim.mockRestore();
   expect(booking.offer.slices).toHaveLength(legs.length);
   expect(booking.offer.checkoutSelectionId).toBeUndefined();
   const corrected = await request("/bookings", "user", {
@@ -2206,9 +2211,44 @@ describe("package checkout consistency", () => {
       expect((await pendingWorkerActivity(tx)).maintenance).toBe(false);
       await tx.execute(sql`INSERT INTO package_notices(outcome) VALUES (NULL)`);
       expect((await pendingWorkerActivity(tx)).maintenance).toBe(true);
-      await tx.execute(sql`CREATE TEMP TABLE ai_registration_jobs (status text) ON COMMIT DROP`);
-      await tx.execute(sql`INSERT INTO ai_registration_jobs VALUES ('pending')`);
+      vi.stubEnv("PACKAGE_NOTICES", "off");
+      try {
+        expect((await pendingWorkerActivity(tx)).maintenance).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      await tx.execute(sql`INSERT INTO site_settings(id,key,value) VALUES ('chat-qa','ai_registration_config','{"enabled":true}')`);
+      await tx.execute(sql`CREATE TEMP TABLE ai_registration_jobs (LIKE public.ai_registration_jobs INCLUDING DEFAULTS INCLUDING IDENTITY) ON COMMIT DROP`);
+      await tx.execute(sql`INSERT INTO ai_registration_jobs (dedupe_key,channel,channel_user_id,direction,status,payload) VALUES
+        ('failed','whatsapp','one','inbound','failed','{"type":"image"}'),
+        ('next','whatsapp','one','inbound','pending','{"type":"text","text":"hello"}')`);
+      expect((await pendingWorkerActivity(tx)).chat).toBe(false);
+      await tx.execute(sql`UPDATE ai_registration_jobs SET payload='{"type":"text","text":"/human"}' WHERE dedupe_key='next'`);
       expect((await pendingWorkerActivity(tx)).chat).toBe(true);
+      await tx.execute(sql`UPDATE ai_registration_jobs SET payload='{}' WHERE dedupe_key='failed'`);
+      expect((await pendingWorkerActivity(tx)).chat).toBe(false);
+      await tx.execute(sql`UPDATE ai_registration_jobs SET channel_user_id='two' WHERE dedupe_key='next'`);
+      expect((await pendingWorkerActivity(tx)).chat).toBe(true);
+      await tx.execute(sql`UPDATE site_settings SET value='{"enabled":false}' WHERE key='ai_registration_config'`);
+      expect((await pendingWorkerActivity(tx)).chat).toBe(false);
+      await tx.execute(sql`DELETE FROM site_settings WHERE key='ai_registration_config'`);
+    });
+  });
+
+  it("sleeps through an email cooldown and recognizes eligible retries", async () => {
+    const { pendingWorkerActivity } = await import("../src/services/ota/maintenance");
+    await create();
+    await module.db.transaction(async tx => {
+      await tx.execute(sql`CREATE TEMP TABLE package_notices (outcome text) ON COMMIT DROP`);
+      await tx.execute(sql`UPDATE ota_bookings SET status='cancelled', notification_sent_at=NULL,
+        notification_attempt_at=now() - interval '10 minutes' WHERE id=${booking.id}`);
+      const cooldown = await pendingWorkerActivity(tx);
+      expect(cooldown.maintenance).toBe(false);
+      expect(cooldown.retryMs).toBeGreaterThan(19 * 60_000);
+      await tx.execute(sql`UPDATE ota_bookings SET notification_attempt_at=now() - interval '31 minutes'`);
+      expect((await pendingWorkerActivity(tx)).maintenance).toBe(true);
+      await tx.execute(sql`UPDATE ota_bookings SET notification_sent_at=now()`);
+      expect((await pendingWorkerActivity(tx)).maintenance).toBe(false);
     });
   });
 
@@ -5155,6 +5195,25 @@ describe("OTA authorization and payments", () => {
       "confirmed",
     );
   });
+});
+it("keeps draining full notification batches until the backlog clears", async () => {
+  await create();
+  const { workers } = await import("../src/services/workerActivity");
+  const { publishBookingUpdates } = await import("../src/services/ota/bookingUpdates");
+  await module.db.execute(sql`INSERT INTO ota_events(id, booking_id, actor, action)
+    SELECT 'backlog-' || n, ${booking.id}, 'system', 'checkout_created' FROM generate_series(1, 201) n`);
+  const wake = vi.spyOn(workers, "wakeMaintenance");
+  try {
+    await publishBookingUpdates();
+    expect(wake).toHaveBeenCalledTimes(1);
+    await publishBookingUpdates();
+    await publishBookingUpdates();
+    expect(wake).toHaveBeenCalledTimes(1);
+    const rows = await module.db.execute(sql`SELECT id FROM notifications WHERE id LIKE 'ota:backlog-%'`);
+    expect(rows.rows).toHaveLength(201);
+  } finally {
+    wake.mockRestore();
+  }
 });
 it("publishes durable booking notifications once, routes urgent alerts by role and protects owner timelines", async () => {
   await create();

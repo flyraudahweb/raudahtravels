@@ -167,7 +167,8 @@ app.use("/api", (req, res, next) => {
 // and payments. Never change the response or run queue work on the request path.
 app.use("/api", (req, res, next) => {
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
-    const channelAction = req.path.startsWith("/admin/ai-registrations/");
+    const channelAction = req.path.startsWith("/admin/ai-registrations/") ||
+      (req.method === "PUT" && req.path === "/admin/registration-settings");
     res.once("close", () => {
       if (res.statusCode >= 400 && res.statusCode < 500) return;
       if (channelAction) workers.wakeChat();

@@ -9,6 +9,10 @@ import { processDuffelEvents } from "./duffelWebhooks";
 import { publishBookingUpdates } from "./bookingUpdates";
 import { otaAppOrigin } from "./appOrigin";
 import { workers } from "../workerActivity";
+import { unblockedChannelJob } from "../channels/jobEligibility";
+import { CONFIG_KEY } from "../registration/config";
+
+const emailRetryMs = 30 * 60_000;
 
 function escapeEmailText(value: string) {
   return value
@@ -181,7 +185,7 @@ async function maintainBookings() {
       isNull(bookings.notificationSentAt),
       or(
         isNull(bookings.notificationAttemptAt),
-        lt(bookings.notificationAttemptAt, new Date(Date.now() - 30 * 60000)),
+        lt(bookings.notificationAttemptAt, new Date(Date.now() - emailRetryMs)),
       ),
     ),
     limit: 10,
@@ -200,7 +204,7 @@ async function maintainBookings() {
             isNull(bookings.notificationAttemptAt),
             lt(
               bookings.notificationAttemptAt,
-              new Date(Date.now() - 30 * 60000),
+              new Date(Date.now() - emailRetryMs),
             ),
           ),
         ),
@@ -289,25 +293,38 @@ async function maintainBookings() {
 // Check persistent work even after a restart. A false positive costs some
 // polling, so err towards keeping the normal cadence for unresolved records.
 export async function pendingWorkerActivity(executor: Pick<typeof db,"execute"> = db) {
+  const notices = process.env.PACKAGE_NOTICES === "off"
+    ? sql`false` : sql`EXISTS(SELECT 1 FROM package_notices WHERE outcome IS NULL)`;
   const result = await executor.execute(sql`
-    SELECT EXISTS(SELECT 1 FROM ai_registration_jobs WHERE status='pending') AS chat,
+    SELECT (COALESCE((SELECT (value->>'enabled')::boolean FROM site_settings WHERE key=${CONFIG_KEY}),
+              ${process.env.AI_REGISTRATION_ENABLED === "true"})
+            AND EXISTS(SELECT 1 FROM ai_registration_jobs j WHERE ${unblockedChannelJob})) AS chat,
+      (SELECT extract(epoch FROM min(coalesce(notification_attempt_at, to_timestamp(0)))) * 1000 FROM ota_bookings
+        WHERE ${!!otaAppOrigin()} AND status IN ('confirmed','cancelled','requires_review','refunded')
+        AND notification_sent_at IS NULL) AS oldest_email,
       (EXISTS(SELECT 1 FROM ota_payment_jobs WHERE completed_at IS NULL
         AND (attempts < 10 OR locked_until IS NOT NULL))
       OR EXISTS(SELECT 1 FROM ota_duffel_events WHERE completed_at IS NULL AND attempts < 10)
       OR EXISTS(SELECT 1 FROM ota_prebook_claims)
       OR EXISTS(SELECT 1 FROM ota_bookings WHERE status='processing'
         OR (status='confirmed' AND ${recentTravel()})
-        OR (status='requires_review' AND paid_at > now() - interval '1 day')
-        OR (status IN ('confirmed','cancelled','requires_review','refunded') AND notification_sent_at IS NULL))
+        OR (status='requires_review' AND paid_at > now() - interval '1 day'))
       OR EXISTS(SELECT 1 FROM bookings WHERE status='pending' AND NOT is_archived
         AND parent_booking_id IS NULL AND total_price > 0 AND amount_paid=0
         AND capacity_hold_expires_at IS NOT NULL)
-      OR EXISTS(SELECT 1 FROM package_notices WHERE outcome IS NULL)) AS maintenance
+      OR ${notices}) AS maintenance
   `);
   const row = result.rows[0];
   if (typeof row?.chat !== "boolean" || typeof row?.maintenance !== "boolean")
     throw new Error("Worker activity unavailable");
-  return { chat: row.chat, maintenance: row.maintenance };
+  const remaining = row.oldest_email == null ? null :
+    Number(row.oldest_email) + emailRetryMs - Date.now();
+  if (remaining !== null && !Number.isFinite(remaining)) throw new Error("Invalid email retry time");
+  return {
+    chat: row.chat,
+    maintenance: row.maintenance || (remaining !== null && remaining <= 0),
+    ...(remaining !== null && remaining > 0 ? { retryMs: remaining } : {}),
+  };
 }
 
 export function startOtaMaintenance(
@@ -352,6 +369,7 @@ export function startOtaMaintenance(
       const pending = await probe();
       if (pending.chat) activity.wakeChat();
       if (pending.maintenance) activity.wakeMaintenance();
+      if (pending.retryMs !== undefined) activity.scheduleRetry(pending.retryMs);
     } catch {
       // Missing schema and temporary failures must never put workers to sleep.
       activity.wakeChat();

@@ -3,6 +3,19 @@ import { workerActivity } from "../src/services/workerActivity";
 
 afterEach(() => vi.unstubAllEnvs());
 
+it("wakes once for the earliest email retry between idle sweeps", () => {
+  let now = 0;
+  const worker = workerActivity(() => now);
+  expect(worker.maintenanceDue()).toBe(true);
+  worker.scheduleRetry(4 * 60_000);
+  worker.scheduleRetry(10 * 60_000);
+  now = 3 * 60_000;
+  expect(worker.maintenanceDue()).toBe(false);
+  now += 60_000;
+  expect(worker.maintenanceDue()).toBe(true);
+  expect(worker.maintenanceDue()).toBe(false);
+});
+
 it("coalesces staff inbox refreshes and recovers missed chat signals without restarting maintenance", () => {
   let now = 0;
   const worker = workerActivity(() => now);

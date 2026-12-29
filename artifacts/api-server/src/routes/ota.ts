@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { workers } from "../services/workerActivity";
 import {
   Router,
   type Request,
@@ -1293,6 +1294,9 @@ router.post(
         }
         throw lockedCheckout();
       }
+      // The claim has committed independently. Even a later 409 must leave
+      // cleanup awake until this lease expires or is explicitly released.
+      workers.wakeMaintenance();
       try {
         offerId = await prebookNuiteeFlight(c, nFlightQuote, input.contact, travellers);
       } catch (error) {

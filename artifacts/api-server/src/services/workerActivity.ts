@@ -6,6 +6,7 @@ export const idleSweepMs = 15 * minute;
 export function workerActivity(clock = Date.now) {
   let chatUntil = 0;
   let maintenanceUntil = 0;
+  let retryAt = Infinity;
   let nextSweep = 0;
   let nextChatSweep = 0;
   let inboxCheck = false;
@@ -18,6 +19,10 @@ export function workerActivity(clock = Date.now) {
 
   function wakeMaintenance() {
     maintenanceUntil = clock() + 2 * minute;
+  }
+
+  function scheduleRetry(delayMs: number) {
+    retryAt = Math.min(retryAt, clock() + delayMs);
   }
 
   function wakeChat() {
@@ -39,6 +44,10 @@ export function workerActivity(clock = Date.now) {
 
   function maintenanceDue() {
     const now = clock();
+    if (now >= retryAt) {
+      retryAt = Infinity;
+      return true;
+    }
     if (process.env.FLYRAUDAH_IDLE_MODE === "off") return true;
     if (now >= nextSweep || nextSweep - now > idleSweepMs) {
       nextSweep = now + idleSweepMs;
@@ -47,7 +56,7 @@ export function workerActivity(clock = Date.now) {
     return now < maintenanceUntil;
   }
 
-  return { wakeChat, wakeMaintenance, requestInboxCheck, chatDue, maintenanceDue };
+  return { wakeChat, wakeMaintenance, scheduleRetry, requestInboxCheck, chatDue, maintenanceDue };
 }
 
 export const workers = workerActivity(() => Date.now());

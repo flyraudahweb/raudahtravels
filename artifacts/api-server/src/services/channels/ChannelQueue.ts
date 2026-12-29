@@ -1,3 +1,4 @@
+import { unblockedChannelJob } from "./jobEligibility";
 import { getRegistrationConfig } from "../registration/config";
 import { workers } from "../workerActivity";
 import { and, eq, sql } from "drizzle-orm";
@@ -107,38 +108,7 @@ export async function processNextJob(): Promise<boolean> {
       // Always prioritize live inbound chats and transactional outbound messages
       // ahead of bulk `broadcast:*` jobs so bulk sends never starve active pilgrims.
       [job] = rowsOf<Job>(await db.execute(sql`SELECT j.* FROM ai_registration_jobs j
-        WHERE j.status = 'pending' AND j.available_at <= now()
-        AND NOT EXISTS (
-          SELECT 1 FROM ai_registration_jobs earlier
-          WHERE earlier.channel = j.channel
-            AND earlier.channel_user_id = j.channel_user_id
-            AND earlier.direction = j.direction
-            AND earlier.sequence < j.sequence
-            AND (
-              (
-                j.direction = 'inbound'
-                AND (
-                  earlier.status = 'pending'
-                  OR (
-                    earlier.status = 'failed'
-                    AND NOT (
-                      earlier.payload->>'type' IN ('image', 'document')
-                      AND j.payload->>'type' IN ('text', 'button')
-                      AND btrim(COALESCE(j.payload->>'text', '')) ~* '^/?(cancel|human|support|help_human|booking_help|payment_help)$'
-                    )
-                  )
-                )
-              )
-              OR (
-                j.direction = 'outbound'
-                AND earlier.status = 'pending'
-                AND NOT (
-                  COALESCE(earlier.dedupe_key, '') LIKE 'broadcast:%'
-                  AND COALESCE(j.dedupe_key, '') NOT LIKE 'broadcast:%'
-                )
-              )
-            )
-        )
+        WHERE ${unblockedChannelJob} AND j.available_at <= now()
         ORDER BY (COALESCE(j.dedupe_key, '') LIKE 'broadcast:%') ASC, j.sequence ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`));
       if (!job) return false;
       // Retain the row lock while reversing partial work and scheduling a retry.

@@ -1,5 +1,6 @@
 import { holdNotice, inventoryLine } from "./holdTiming";
 import { workers } from "../workerActivity";
+import { afterRegistrationCommit } from "../registration/database";
 import { maskedPassport } from "../registration/normalizers";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -107,7 +108,7 @@ export async function enqueueOutboundJob(
     ON CONFLICT (dedupe_key) DO NOTHING RETURNING id
   `);
   const queued = rowsOf(inserted).length === 1;
-  if (queued) workers.wakeChat();
+  if (queued) afterRegistrationCommit(workers.wakeChat);
   return queued;
 }
 
