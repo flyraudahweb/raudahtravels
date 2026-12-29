@@ -76,6 +76,66 @@ export default function WhatsAppLaunchSection() {
   const whatsappStartText = channels?.whatsappStartText || "Join total-lead";
   const telegramUrl = channels?.telegramEnabled ? channels.telegramUrl : null;
   const film = isDesktop ? WEB_VIDEO_SRC : MOBILE_VIDEO_SRC;
+  const hostedFilm = `https://media.flyraudah.com.ng${film}`;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !useMediaHost) return;
+    let waiting: number | undefined;
+    let switched = false;
+    let resume = false;
+    let position = 0;
+    const clearWait = () => {
+      window.clearTimeout(waiting);
+      waiting = undefined;
+    };
+    const play = () => { resume = true; };
+    const pause = () => {
+      if (!switched && !video.error) resume = false;
+      clearWait();
+    };
+    const restore = () => {
+      if (position > 0 && Number.isFinite(video.duration)) {
+        video.currentTime = Math.min(position, video.duration);
+      }
+      if (resume) void video.play().catch(() => {
+        if (videoRef.current === video && video.paused) setHasStarted(false);
+      });
+    };
+    const recover = () => {
+      clearWait();
+      // Native source selection handles initial failures. A later range
+      // failure after metadata needs an explicit, one-way switch.
+      if (switched || video.currentSrc !== hostedFilm || video.ended) return;
+      switched = true;
+      position = video.currentTime;
+      video.addEventListener("loadedmetadata", restore, { once: true });
+      video.preload = "auto";
+      video.src = film;
+      video.load();
+    };
+    const onError = (event: Event) => {
+      if (event.target === video) recover();
+    };
+    const onWait = () => {
+      if (switched || !resume || waiting !== undefined || video.currentSrc !== hostedFilm) return;
+      waiting = window.setTimeout(recover, 10_000);
+    };
+    video.addEventListener("play", play);
+    video.addEventListener("pause", pause);
+    video.addEventListener("playing", clearWait);
+    video.addEventListener("waiting", onWait);
+    video.addEventListener("error", onError);
+    return () => {
+      clearWait();
+      video.removeEventListener("play", play);
+      video.removeEventListener("pause", pause);
+      video.removeEventListener("playing", clearWait);
+      video.removeEventListener("waiting", onWait);
+      video.removeEventListener("error", onError);
+      video.removeEventListener("loadedmetadata", restore);
+    };
+  }, [film, hostedFilm]);
 
   return (
     <section
@@ -121,7 +181,7 @@ export default function WhatsAppLaunchSection() {
               aria-label="Raudah Travels WhatsApp Registration Product Launch Video"
               className="h-full w-full object-cover"
             >
-              {useMediaHost && <source src={`https://media.flyraudah.com.ng${film}`} type="video/mp4" />}
+              {useMediaHost && <source src={hostedFilm} type="video/mp4" />}
               <source src={film} type="video/mp4" />
             </video>
 
