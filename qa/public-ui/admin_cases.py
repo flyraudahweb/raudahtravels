@@ -96,6 +96,19 @@ def response(case, path, package, query=""):
         return dict(permissions=["overview"], specialties=["visa"])
     if case == "summaryonly" and path == "/api/admin/staff/my-permissions":
         return dict(permissions=["overview"], specialties=[])
+    if case == "field" and path == "/api/admin/ground-staff":
+        pending = dict(version="test", done=False)
+        lead = dict(id="lead", name="Test Guest", reference="QA-314", kind="adult", count=1,
+                    packageId="qa", packageName="Ramadan Luxury", category="standard", type="umrah",
+                    departure="2031-01-10", returnDate="2031-01-22", city="Kano", airline="Test Air",
+                    room="Quad", request="Step-free access", upgradeStatus="paid",
+                    addons=[dict(id="two_person_room", name="2-person room", category="accommodation")],
+                    visaAvailable=True, visaStatus="approved", ticketAvailable=True,
+                    checks=dict(arrival=dict(pending, flagged=True, by="QA Desk"), visa=pending, ticket=pending))
+        return [lead, dict(lead, id="second", name="Second Guest", reference="QA-315",
+                           upgradeStatus="review", checks=dict(arrival=pending, visa=pending, ticket=pending))]
+    if case == "field" and path == "/api/admin/ground-staff/lead":
+        return dict(hotels=[dict(city="Makkah", hotel="Sample Hotel")], hasPortrait=False)
     staff = case in ("field", "desk", "summaryonly", "specialty")
     booking = dict(id="qa", fullName="Aminah Sample", reference="QA001", package=package,
                    status="confirmed", phone="08000000000", totalPrice=2400000, amountPaid=400000,
@@ -482,6 +495,32 @@ def exercise(case, page, visit, snap, calls, mobile):
             snap("itinerary")
         snap(case)
         if case == "field":
+            on_hold = page.locator("article").filter(has_text="Second Guest")
+            expect(on_hold.get_by_role("button", name="Mark as done")).to_be_disabled()
+            expect(on_hold.get_by_text("Upgrade on hold", exact=False)).to_be_visible()
+            page.get_by_role("button", name="Review flagged rooms", exact=False).click()
+            expect(page.locator("article")).to_have_count(1)
+            card = page.locator("article").filter(has_text="Test Guest")
+            expect(card.get_by_text("Paid room upgrade", exact=False)).to_be_visible()
+            done = card.get_by_role("button", name="Mark as done")
+            occupancy = card.get_by_role("spinbutton")
+            sharing = card.get_by_role("combobox")
+            occupancy.fill("4")
+            sharing.select_option("no")
+            expect(card.get_by_text("exceeds the recorded limit", exact=False)).to_be_visible()
+            expect(done).to_be_disabled()
+            occupancy.fill("2")
+            sharing.select_option("yes")
+            expect(card.get_by_text("Stop. Do not mix", exact=False)).to_be_visible()
+            expect(done).to_be_disabled()
+            snap("blocked")
+            sharing.select_option("no")
+            expect(done).to_be_disabled()
+            card.get_by_role("checkbox").check()
+            expect(done).to_be_enabled()
+            card.get_by_role("button", name="View full pilgrim info").click()
+            expect(card.get_by_text("Makkah · Sample Hotel")).to_be_visible()
+            snap("review")
             for task in ("Visas", "Tickets"):
                 page.get_by_role("button", name=task, exact=True).first.click()
             snap("tickets")

@@ -206,6 +206,7 @@ beforeAll(async () => {
   await module.pool.query("DROP TABLE ota_api_keys");
   await module.pool.query("DROP TABLE ground_staff_checks");
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0029_ground_staff_checks.sql"), "utf8"));
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0036_ground_room_review.sql"), "utf8"));
   await module.pool.query(
     await readFile(
       path.join(root, "lib/db/drizzle/0012_ota_api_keys.sql"),
@@ -2394,7 +2395,7 @@ describe("package checkout consistency", () => {
       id: schedule, packageId, outbound: "2027-02-01", returnDate: "2027-02-07", outboundRoute: "LOS-JED",
     });
     const parent = randomUUID();
-    const base = { packageId, packageDateId: schedule, totalPrice: "700000", status: "confirmed" as const };
+    const base = { packageId, packageDateId: schedule, totalPrice: "700000", amountPaid: "700000", status: "confirmed" as const };
     await module.db.insert(module.bookingsTable).values([
       { ...base, id: parent, fullName: "Lead", roomPreference: "Quad", reference: "TEST-123",
         passportNumber: "SECRET", notes: "SECRET", pilgrimDetails: JSON.stringify({ specialRequests: "Wheelchair", email: "SECRET" }),
@@ -2425,12 +2426,15 @@ describe("package checkout consistency", () => {
     const profile = await legacyRequest(details, staff, undefined, "GET");
     expect(profile.status).toBe(200);
     expect(await profile.json()).toMatchObject({ passportNumber: "SECRET", hotels: [] });
+    const room = { people: 2, mixed: false, verified: true };
     const check = (task: string, version: string, done = true) =>
-      legacyRequest(details + "/check", staff, { task, done, version }, "PUT");
+      legacyRequest(details + "/check", staff, { task, done, version, ...(task === "arrival" && done ? { room } : {}) }, "PUT");
     const getLead = async () => (await (await roster(staff)).json()).find((item: any) => item.id === parent);
     const child = rows.find((item: any) => item.name === "Junior");
+    expect(child.lead.upgradeStatus).toBe("paid");
     const childPath = path + "/" + child.id + "/check";
-    const childArrival = { task: "arrival", version: child.checks.arrival.version, done: true };
+    const childArrival = { task: "arrival", version: child.checks.arrival.version, done: true, room };
+    expect((await legacyRequest(childPath, staff, { ...childArrival, room: { ...room, people: 4 } }, "PUT")).status).toBe(422);
     expect((await legacyRequest(childPath, staff, childArrival, "PUT")).status).toBe(200);
     await module.db.update(module.bookingsTable).set({roomPreference: "Double"}).where(eq(module.bookingsTable.id, parent));
     const refreshed = (await (await roster(staff)).json()).find((item: any) => item.id === child.id);
@@ -2441,7 +2445,7 @@ describe("package checkout consistency", () => {
     const updates = await Promise.all([1, 2].map(() => check("arrival", initial.checks.arrival.version)));
     expect(updates.map(r => r.status).sort()).toEqual([200, 409]);
     const checked = await getLead();
-    expect(checked.checks.arrival).toMatchObject({ done: true, by: "Saudi Staff" });
+    expect(checked.checks.arrival).toMatchObject({ done: true, by: "Saudi Staff", room });
     expect((await check("arrival", checked.checks.arrival.version, false)).status).toBe(200);
     const pdf = "data:application/pdf;base64," + Buffer.from("%PDF-test").toString("base64");
     const visaId = randomUUID();
@@ -2456,6 +2460,25 @@ describe("package checkout consistency", () => {
       expect(file.headers.get("content-type")).toContain("application/pdf");
       expect((await check(kind, attached.checks[kind].version)).status).toBe(200);
     }
+    const { uploadToR2 } = await import("../src/lib/r2");
+    const portrait = "photos/" + randomUUID() + ".jpg";
+    const replacement = "documents/ticket-" + randomUUID() + ".pdf";
+    await uploadToR2(portrait, Buffer.from("portrait"), "image/jpeg", {owner: "user"});
+    await uploadToR2(replacement, Buffer.from("%PDF-new"), "application/pdf", {owner: "admin"});
+    const getDoc = (kind: string, actor = staff) => legacyRequest(details + "/documents/" + kind, actor, undefined, "GET");
+    await module.db.update(module.bookingsTable).set({profilePhotoUrl: "/api/files/passports/scan.jpg"})
+      .where(eq(module.bookingsTable.id, parent));
+    expect((await getDoc("portrait")).status).toBe(404);
+    await module.db.update(module.bookingsTable).set({profilePhotoUrl: "/api/files/" + portrait, ticketDocumentUrl: "/api/files/" + replacement})
+      .where(eq(module.bookingsTable.id, parent));
+    expect((await getDoc("portrait", "user")).status).toBe(403);
+    expect(await (await getDoc("portrait")).text()).toBe("portrait");
+    expect(await (await getDoc("ticket")).text()).toBe("%PDF-new");
+    const replaced = await getLead();
+    expect(replaced.checks).toMatchObject({ visa: { done: true }, ticket: { done: false } });
+    expect((await check("ticket", replaced.checks.ticket.version)).status).toBe(200);
+    await module.db.update(module.visaApplicationsTable).set({ status: "processing" }).where(eq(module.visaApplicationsTable.id, visaId));
+    expect((await check("visa", (await getLead()).checks.visa.version)).status).toBe(422);
     await module.db.update(module.visaApplicationsTable).set({ visaDocumentUrl: null }).where(eq(module.visaApplicationsTable.id, visaId));
     expect((await getLead()).checks).toMatchObject({ visa: { done: false }, ticket: { done: true }, arrival: { done: false } });
     await module.db.update(module.bookingsTable).set({isArchived: true}).where(eq(module.bookingsTable.id, parent));
@@ -2467,6 +2490,46 @@ describe("package checkout consistency", () => {
     expect((await legacyRequest(details + "/documents/visa", staff, undefined, "GET")).status).toBe(403);
     expect((await check("arrival", initial.checks.arrival.version)).status).toBe(403);
     expect((await roster(staff)).status).toBe(403);
+  });
+
+  it("keeps a ground room conflict open through payment changes and requires a reviewed, compatible placement", async () => {
+    const packageId = await packageWithCapacity(2);
+    await module.db.update(module.packagesTable).set({ name: "Luxury Ramadan" }).where(eq(module.packagesTable.id, packageId));
+    const id = randomUUID();
+    await module.db.insert(module.bookingsTable).values({
+      id, packageId, fullName: "Test guest", status: "confirmed", roomPreference: "Quad",
+      totalPrice: "4000000", amountPaid: "3000000",
+      specialRequestAddons: [{ id: "two_person_room", category: "accommodation", name: "Room upgrade", price: 1000000 }],
+    });
+    const path = "/admin/ground-staff";
+    const read = async () => (await (await legacyRequest(path, "super", undefined, "GET")).json()).find((row: any) => row.id === id);
+    const save = (row: any, patch: object) => legacyRequest(path + "/" + id + "/check", "super",
+      { task: "arrival", version: row.checks.arrival.version, done: true, ...patch }, "PUT");
+    const room = { people: 2, mixed: false, verified: true };
+    const unpaid = await read();
+    expect(unpaid.upgradeStatus).toBe("review");
+    expect((await save(unpaid, { room })).status).toBe(422);
+    expect((await save(unpaid, { done: false, flag: true })).status).toBe(200);
+    const flagged = await read();
+    expect(flagged.checks.arrival).toMatchObject({ flagged: true, done: false });
+    await module.db.update(module.bookingsTable).set({ amountPaid: "4000000" }).where(eq(module.bookingsTable.id, id));
+    expect((await save(flagged, { room })).status).toBe(409);
+    const paid = await read();
+    expect(paid.upgradeStatus).toBe("paid");
+    expect(paid.checks.arrival.flagged).toBe(true);
+    for (const proposal of [undefined, { ...room, mixed: true }, { ...room, people: 4 }, { ...room, verified: false }]) {
+      expect((await save(paid, { room: proposal })).status).toBe(422);
+    }
+    expect((await save(paid, { room })).status).toBe(200);
+    const resolved = await read();
+    expect(resolved.checks.arrival).toMatchObject({ room, done: true, flagged: false });
+    const audit = await module.pool.query("SELECT metadata FROM user_activity WHERE event_type='ground_staff_check' AND booking_id=$1", [id]);
+    expect(audit.rows.map(r => r.metadata)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ flagged: true }), expect.objectContaining({ done: true, room }),
+    ]));
+    expect((await save(resolved, { flag: true, done: false })).status).toBe(200);
+    await module.pool.query("DELETE FROM user_activity WHERE booking_id=$1", [id]);
+    expect((await read()).checks.arrival).toMatchObject({ flagged: true, done: false });
   });
 
   it("rejects unpriced room selections and keeps Speed Train separate from accommodation", async () => {

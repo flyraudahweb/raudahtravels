@@ -6,6 +6,8 @@ import {
 } from "@workspace/db";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { roomConflict, roomGuidance, twoPerson } from "./groundRoom";
+import { privateDocumentKey } from "../lib/privateDocuments";
 import { parseBookingSpecialRequestSnapshots } from "./specialRequests";
 
 // Older web checkouts kept this inside the passport/contact snapshot.
@@ -21,6 +23,10 @@ function legacyRequest(snapshot: string | null): string {
 }
 
 type Reader = Pick<typeof db, "select" | "selectDistinctOn">;
+const roomProposal = z.object({
+  people: z.number().int().positive().safe(), mixed: z.boolean(), verified: z.boolean(),
+}).strict();
+const evidence = z.object({ room: roomProposal.optional(), flagged: z.boolean().optional() });
 const eligible = and(eq(booking.status, "confirmed"), eq(booking.isArchived, false));
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -32,6 +38,8 @@ function latestVisa(reader: Reader, id?: string) {
     .orderBy(visa.bookingId, desc(visa.createdAt), desc(visa.id)).as("latest_visa");
 }
 
+const bookingAndLead = (id: string) => sql`(${booking.id} = ${id} OR ${booking.id} = (SELECT parent_booking_id FROM bookings WHERE id = ${id}))`;
+
 export async function groundStaffRoster(reader: Reader = db, id?: string) {
   const application = latestVisa(reader, id);
   const rows = await reader.select({
@@ -42,6 +50,7 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
     departure: sql<string>`coalesce(${schedule.outbound}::text, ${pkg.departureDate})`,
     returnDate: sql<string>`coalesce(${schedule.returnDate}::text, ${pkg.returnDate})`,
     city: booking.departureCity, route: schedule.outboundRoute, airline: schedule.airline,
+    paid: sql<boolean>`${booking.amountPaid} >= ${booking.totalPrice} AND ${booking.totalPrice} > 0`,
     room: booking.roomPreference, request: booking.specialRequests, addons: booking.specialRequestAddons,
     visaId: application.visaId, visaStatus: application.status, expiry: application.expiry,
     visaNumber: application.visaNumber, fallbackVisaNumber: booking.visaNumber,
@@ -51,7 +60,7 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
     .innerJoin(pkg, eq(booking.packageId, pkg.id))
     .leftJoin(schedule, eq(booking.packageDateId, schedule.id))
     .leftJoin(application, eq(application.bookingId, booking.id))
-    .where(and(eligible, id ? sql`(${booking.id} = ${id} OR ${booking.id} = (SELECT parent_booking_id FROM bookings WHERE id = ${id}))` : undefined));
+    .where(and(eligible, id ? bookingAndLead(id) : undefined));
 
   const history = await reader.select({ check: checks, actor: profilesTable.fullName })
     .from(checks).innerJoin(booking, eq(checks.bookingId, booking.id))
@@ -59,25 +68,37 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
     .where(and(eligible, id ? eq(checks.bookingId, id) : undefined));
   const saved = new Map(history.map(item => [item.check.bookingId + "/" + item.check.task, item]));
 
-  const roster = rows.map(({ fullName, firstName, lastName, legacy, request, addons, ...row }) => ({
-    ...row,
-    name: fullName?.trim() || [firstName, lastName].filter(Boolean).join(" ") || "Name missing",
-    request: request?.trim() ?? legacyRequest(legacy),
-    addons: parseBookingSpecialRequestSnapshots(addons).map(({ id, name, category }) => ({ id, name, category })),
-  }));
+  const roster = rows.map(({ fullName, firstName, lastName, legacy, request, addons, paid, ...row }) => {
+    const services = parseBookingSpecialRequestSnapshots(addons);
+    const upgrade = services.find(twoPerson);
+    return {
+      ...row,
+      name: fullName?.trim() || [firstName, lastName].filter(Boolean).join(" ") || "Name missing",
+      request: request?.trim() ?? legacyRequest(legacy),
+      addons: services.map(({ id, name, category }) => ({ id, name, category })),
+      upgradeStatus: upgrade ? (paid && upgrade.price > 0 ? "paid" as const : "review" as const) : null,
+    };
+  });
   const byId = new Map(roster.map(row => [row.id, row]));
   return roster.filter(item => !id || item.id === id).map(({ parentId, visaId, visaNumber, fallbackVisaNumber, visaFile, ticketFile, bookingTicket, ...row }) => {
     const parent = parentId && byId.get(parentId);
     const lead = parent && parent.packageId === row.packageId ? parent : null;
-    const review = (task: typeof checks.$inferSelect.task, data: unknown) => {
+    const review = (task: typeof checks.$inferSelect.task, data: unknown, extra?: unknown) => {
       const previous = saved.get(row.id + "/" + task);
-      const source = fingerprint([row.id, row.packageId, row.name, task, data]);
-      const done = previous?.check.done && previous.check.fingerprint === source;
+      const parts = [row.id, row.packageId, row.name, task, data];
+      const source = fingerprint(extra ? [...parts, extra] : parts);
+      const audit = task === "arrival" ? evidence.safeParse(previous?.check.roomReview).data : undefined;
+      const flagged = !!audit?.flagged && !previous?.check.done;
+      // Preserve completed handoffs recorded before room evidence was captured.
+      const legacy = extra && previous?.check.roomReview == null && previous?.check.fingerprint === fingerprint(parts);
+      const hold = task === "arrival" && (row.upgradeStatus === "review" || lead?.upgradeStatus === "review");
+      const done = !hold && (task !== "visa" || row.visaStatus === "approved") && !!previous?.check.done && (previous.check.fingerprint === source || !!legacy);
       return {
         version: source + ":" + (previous?.check.revision ?? ""),
-        done: !!done,
-        by: done ? previous.actor || "Staff" : null,
-        at: done ? previous.check.updatedAt : null,
+        done,
+        by: done || flagged ? previous?.actor || "Staff" : null,
+        at: done || flagged ? previous?.check.updatedAt : null,
+        ...(task === "arrival" ? { flagged, room: done ? audit?.room ?? null : null } : {}),
       };
     };
     return {
@@ -88,11 +109,12 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
         visa: review("visa", [visaId, row.visaStatus, row.expiry, visaNumber, fallbackVisaNumber, visaFile]),
         ticket: review("ticket", [bookingTicket, ticketFile, row.departure, row.returnDate, row.route, row.airline]),
         arrival: review("arrival", [row.packageName, row.category, row.departure, row.room, row.request, row.addons, parentId,
-          ...(lead ? [lead.room, lead.request, lead.addons] : [])]),
+          ...(lead ? [lead.room, lead.request, lead.addons] : [])],
+          [row.type, row.kind, row.returnDate, row.upgradeStatus, lead?.upgradeStatus]),
       },
       lead: lead ? {
         name: lead.name, reference: lead.reference, tag: lead.tag, room: lead.room,
-        request: lead.request, addons: lead.addons,
+        request: lead.request, addons: lead.addons, upgradeStatus: lead.upgradeStatus,
       } : null,
     };
   });
@@ -100,26 +122,42 @@ export async function groundStaffRoster(reader: Reader = db, id?: string) {
 
 export const groundUpdate = z.object({
   task: z.enum(["arrival", "visa", "ticket"]), done: z.boolean(), version: z.string().regex(/^[a-f0-9]{64}:[a-f0-9-]{0,36}$/),
-}).strict();
+  room: roomProposal.optional(), flag: z.literal(true).optional(),
+}).strict().refine(input => (!input.room || (input.task === "arrival" && input.done)) &&
+  (!input.flag || (input.task === "arrival" && !input.done)));
 
 export async function updateGroundCheck(id: string, actorId: string, input: z.infer<typeof groundUpdate>) {
   return db.transaction(async tx => {
-    const [target] = await tx.select({ id: booking.id }).from(booking)
-      .where(and(eq(booking.id, id), eligible)).for("update");
-    if (!target) return 404;
+    // Group members inherit the lead's room limit. Lock both in a consistent order.
+    const targets = await tx.select({ id: booking.id }).from(booking)
+      .where(and(input.task === "arrival" ? bookingAndLead(id) : eq(booking.id, id), eligible))
+      .orderBy(booking.id).for("update");
+    if (!targets.some(target => target.id === id)) return 404;
     const [current] = await groundStaffRoster(tx, id);
     if (!current) return 404;
     const previous = current.checks[input.task];
     if (input.version !== previous.version) return 409;
-    if (previous.done === input.done) return 200;
-    if (input.done && ((input.task === "visa" && (!current.visaAvailable || current.visaStatus === "rejected")) ||
+    if (input.flag) {
+      if (!roomGuidance(current).hasRoom) return 422;
+      if (current.checks.arrival.flagged) return 200;
+    } else if (previous.done === input.done) return 200;
+    if (input.done && input.task === "arrival") {
+      const rule = roomGuidance(current);
+      const room = input.room;
+      if (rule.attention && !room) return 422;
+      if (room && (roomConflict(rule, room.people, room.mixed) || (rule.review && !room.verified))) return 422;
+    }
+    if (input.done && ((input.task === "visa" && (!current.visaAvailable || current.visaStatus !== "approved")) ||
         (input.task === "ticket" && !current.ticketAvailable))) return 422;
-    const state = { done: input.done, revision: randomUUID(), actorId, updatedAt: new Date(),
+    const roomReview = input.task === "arrival"
+      ? { ...(input.room ? { room: input.room } : {}), flagged: !!input.flag } : null;
+    const state = { roomReview, done: input.done, revision: randomUUID(), actorId, updatedAt: new Date(),
       fingerprint: previous.version.split(":")[0] };
     await tx.insert(checks).values({ ...state, bookingId: id, task: input.task })
       .onConflictDoUpdate({ target: [checks.bookingId, checks.task], set: state });
     await tx.insert(userActivityTable).values({ id: randomUUID(), userId: actorId, bookingId: id,
-      eventType: "ground_staff_check", metadata: { task: input.task, done: input.done } });
+      eventType: "ground_staff_check", metadata: { task: input.task, done: input.done,
+        ...roomReview } });
     return 200;
   });
 }
@@ -142,16 +180,20 @@ export async function groundPilgrim(id: string) {
     emergencyName: booking.emergencyContactName, emergencyPhone: booking.emergencyContactPhone,
     emergencyRelationship: booking.emergencyContactRelationship, observation: booking.observation,
     packageId: booking.packageId, returnRoute: schedule.returnRoute,
+    portrait: booking.profilePhotoUrl, scan: booking.passportCopyUrl,
   }).from(booking).leftJoin(application, eq(application.bookingId, booking.id))
     .leftJoin(schedule, eq(schedule.id, booking.packageDateId)).where(and(eligible, eq(booking.id, id)));
   if (!person) return null;
   const hotels = await db.select({ hotel: stays.hotel, city: stays.city }).from(stays).where(eq(stays.packageId, person.packageId));
-  return { ...person, hotels };
+  const { portrait, scan, ...profile } = person;
+  return { ...profile, hotels, hasPortrait: portrait !== scan && !!privateDocumentKey(portrait, "photos") };
 }
 
-export async function groundDocument(id: string, kind: "visa" | "ticket") {
+export async function groundDocument(id: string, kind: "visa" | "ticket" | "portrait") {
   const application = latestVisa(db, id);
-  const [files] = await db.select({ visa: application.visaFile, ticket: application.ticketFile, direct: booking.ticketDocumentUrl })
+  const [files] = await db.select({ portrait: booking.profilePhotoUrl, scan: booking.passportCopyUrl, visa: application.visaFile, ticket: application.ticketFile, direct: booking.ticketDocumentUrl })
     .from(booking).leftJoin(application, eq(application.bookingId, booking.id)).where(and(eligible, eq(booking.id, id)));
+  if (kind === "portrait") return files && files.portrait !== files.scan && privateDocumentKey(files.portrait, "photos")
+    ? files.portrait : null;
   return kind === "visa" ? files?.visa : files?.direct || files?.ticket;
 }

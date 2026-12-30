@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle, BedDouble, CalendarDays, CarFront, TrainFront, ClipboardList, RefreshCw, Search, Users, FileText, Ticket, PlaneLanding,
 } from "lucide-react";
-import { checkRoom, roomConflict, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
+import { checkRoom, roomConflict, matchesSearch, roomGuidance, needsTask, packageTier, type GroundRecord, type GroundTask, type RoomProposal } from "@/lib/groundStaff";
 import { GroundActions } from "./GroundPilgrim";
 
 const field = "min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
@@ -20,7 +20,7 @@ async function fetchRoster(signal: AbortSignal): Promise<GroundRecord[]> {
   return response.json();
 }
 
-function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: boolean) => void }) {
+function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: RoomProposal | null | undefined) => void }) {
   const [occupancy, setOccupancy] = useState("");
   const [mixed, setMixed] = useState("");
   const [verified, setVerified] = useState(false);
@@ -29,9 +29,11 @@ function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: bo
     setMixed(sharing);
     setVerified(confirmed);
     const complete = !!total && !!sharing && !roomConflict(rule, Number(total), sharing === "yes");
-    onReady((!rule.attention && !total && !sharing) || (complete && (!rule.review || confirmed)));
+    if (!rule.attention && !total && !sharing) return onReady(undefined);
+    onReady(complete && (!rule.review || confirmed)
+      ? { people: Number(total), mixed: sharing === "yes", verified: confirmed } : null);
   }
-  return <details className="mt-3 border-t border-slate-200 pt-3">
+  return <details open={rule.attention || undefined} className="mt-3 border-t border-slate-200 pt-3">
     <summary className="min-h-11 cursor-pointer py-3 text-sm font-bold text-[#2D3199]">Check a proposed room</summary>
     <div className="mt-3 grid gap-3 sm:grid-cols-2">
       <label className="space-y-1 text-xs font-semibold">Total people in the room
@@ -45,7 +47,8 @@ function RoomCheck({ rule, onReady }: { rule: Entry["rule"]; onReady: (value: bo
       </label>
     </div>
     <div aria-live="polite" className="mt-2 text-sm font-semibold text-slate-800">
-      {occupancy && mixed && checkRoom(rule, Number(occupancy), mixed === "yes")}
+      {occupancy && mixed && (verified ? "Room and requests reviewed with the booking team."
+        : checkRoom(rule, Number(occupancy), mixed === "yes"))}
     </div>
     {rule.review && occupancy && mixed && !roomConflict(rule, Number(occupancy), mixed === "yes") &&
       <label className="mt-3 flex items-start gap-2 text-sm font-medium">
@@ -73,7 +76,8 @@ function Requests({ person }: { person: Pick<GroundRecord, "addons" | "request">
 type Entry = { row: GroundRecord; rule: ReturnType<typeof roomGuidance> };
 function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
   const lead = row.lead;
-  const [roomReady, setRoomReady] = useState(!rule.attention);
+  const [room, setRoom] = useState<RoomProposal | null | undefined>(rule.attention ? null : undefined);
+  const arrival = row.checks.arrival;
   return <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm [overflow-wrap:anywhere] sm:p-5">
     <div className="grid items-start gap-4 lg:grid-cols-[1fr_1.05fr_1fr]">
       <div className="min-w-0 space-y-1.5">
@@ -99,7 +103,10 @@ function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
         {rule.hasRoom && <>
           {rule.separate && <p className="mt-2 text-sm font-bold text-rose-800">Do not mix with other bookings.</p>}
           {rule.review && <p className="mt-1 text-xs leading-5">Verify room details and requests with the booking team before placement.</p>}
-          {rule.upgraded && <p className="mt-2 inline-flex rounded-full bg-[#1C1F66] px-3 py-1 text-sm font-bold text-white">Room upgrade · {rule.maximum} max</p>}
+          {rule.upgraded && <p className="mt-2 inline-flex rounded-full bg-[#1C1F66] px-3 py-1 text-sm font-bold text-white">{rule.paymentReview ? "Upgrade on hold" : row.upgradeStatus === "paid" || lead?.upgradeStatus === "paid" ? "Paid room upgrade" : "Room upgrade"} · {rule.maximum} max</p>}
+          {rule.paymentReview && <p className="mt-2 font-bold text-sm text-rose-800">Hold placement until the booking team confirms payment. Keep the requested room limit.</p>}
+          {arrival.flagged && <p className="mt-2 text-sm font-bold text-rose-800">Room conflict flagged by {arrival.by}. Contact the booking team before check-in.</p>}
+          {arrival.done && arrival.room && <p className="mt-2 text-sm font-semibold">Checked occupancy · {arrival.room.people} · {arrival.room.mixed ? "Shared with another booking" : "Same booking only"}</p>}
           <p className="mt-2 text-xs">{rule.upgraded || rule.separate ? "Original choice (verify)" : "Room choice"} · <span className="capitalize">{row.room || "Unspecified"}</span></p>
         </>}
       </div>
@@ -114,8 +121,8 @@ function RosterCard({ row, rule, task }: Entry & { task: GroundTask }) {
         </div>}
       </div>
     </div>
-    {rule.hasRoom && task === "arrival" && <RoomCheck rule={rule} onReady={setRoomReady} />}
-    <GroundActions row={row} task={task} roomBlocked={task === "arrival" && !roomReady} />
+    {rule.hasRoom && task === "arrival" && !arrival.done && !rule.paymentReview && <RoomCheck rule={rule} onReady={setRoom} />}
+    <GroundActions row={row} task={task} room={room} canFlag={task === "arrival" && rule.hasRoom && !arrival.flagged} />
   </article>;
 }
 
@@ -165,7 +172,7 @@ export default function AdminGroundStaff() {
     { label: "Missing tickets", icon: Ticket, total: scoped.filter(({row}) => needsTask(row, "ticket") && !row.ticketAvailable).length, section: "ticket", view: "all", tone: "bg-sky-50 text-sky-800" },
   ] as const;
   const matches = scoped.filter(({ row }) => {
-    const matchesProgress = !progress || (progress === "missing"
+    const matchesProgress = !progress || (progress === "flagged" ? row.checks.arrival.flagged : progress === "missing"
       ? task === "visa" ? !row.visaAvailable : !row.ticketAvailable
       : row.checks[task].done === (progress === "done"));
     return needsTask(row, task) && matchesProgress;
@@ -202,6 +209,12 @@ export default function AdminGroundStaff() {
           </button>;
         })}
       </section>
+      {scoped.some(({ row }) => row.checks.arrival.flagged) && <button type="button"
+        aria-pressed={progress === "flagged"}
+        onClick={() => { setTask("arrival"); setProgress(progress === "flagged" ? "" : "flagged"); setFilter("all"); setLimit(30); }}
+        className="min-h-11 w-full rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-left text-sm font-bold text-rose-900">
+        Room conflicts · {scoped.filter(({ row }) => row.checks.arrival.flagged).length} · {progress === "flagged" ? "Show all arrivals" : "Review flagged rooms"}
+      </button>}
       <section aria-label="Roster filters" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-indigo-50 p-1">
           {sections.map(({ key, label, icon: Icon }) => <button type="button" key={key} aria-pressed={task === key}
@@ -237,6 +250,7 @@ export default function AdminGroundStaff() {
           </select>
           <select aria-label="Check status" className={field} value={progress} onChange={event => { setProgress(event.target.value); setLimit(30); }}>
             <option value="">All checks</option><option value="pending">Pending</option><option value="done">Done</option>
+            {task === "arrival" && <option value="flagged">Room conflicts</option>}
             {task !== "arrival" && <option value="missing">Missing file</option>}
           </select>
         </div>

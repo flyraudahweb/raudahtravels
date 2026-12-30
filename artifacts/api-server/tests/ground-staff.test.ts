@@ -47,6 +47,70 @@ it("flags luxury, premium, dependants, missing room details and written exceptio
   expect(matchesSearch(base, "#320 guest")).toBe(true);
 });
 
+it("keeps the two-person limit on an unsettled upgrade and carries the hold to a dependent", () => {
+  const hold = { ...upgraded, upgradeStatus: "review" as const };
+  for (const record of [hold, { ...base, kind: "child", lead: hold }]) {
+    const rule = roomGuidance(record);
+    expect(rule.maximum).toBe(2);
+    expect(checkRoom(rule, 2, false)).toContain("verify the room upgrade payment");
+    expect(checkRoom(rule, 4, false)).toContain("exceeds");
+  }
+});
+
+it("records a room conflict separately and submits only the reviewed placement after a correction", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const row = { ...upgraded, packageName: "Luxury", upgradeStatus: "paid" };
+  const flagged = { ...row, checks: { ...row.checks, arrival: { ...pending, flagged: true, by: "Desk", version: "next" } } };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json([row]))
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockResolvedValueOnce(Response.json([flagged]))
+    .mockResolvedValueOnce(Response.json({ success: true }))
+    .mockResolvedValueOnce(Response.json([{ ...row, checks: { ...row.checks, arrival: {
+      ...pending, done: true, version: "done", room: { people: 2, mixed: false, verified: true },
+    } } }]));
+  vi.stubGlobal("fetch", fetcher);
+  const client = new QueryClient();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.includes(label))!;
+  const see = (text: string) => vi.waitFor(async () => {
+    await act(async () => {});
+    expect(container.textContent).toContain(text);
+  });
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AdminGroundStaff))));
+    await see("Paid room upgrade");
+    expect(button("Mark as done").disabled).toBe(true);
+    await act(async () => button("Flag room conflict").click());
+    await see("Room conflict flagged by Desk");
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ version: "v1", task: "arrival", done: false, flag: true });
+    await act(async () => button("Review flagged rooms").click());
+    const people = container.querySelector<HTMLInputElement>("article input[type=number]")!;
+    const mixed = container.querySelector<HTMLSelectElement>("article select")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(people, "2");
+      people.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      mixed.value = "no";
+      mixed.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(button("Mark as done").disabled).toBe(true);
+    await act(async () => container.querySelector<HTMLInputElement>("article input[type=checkbox]")!.click());
+    await act(async () => button("Mark as done").click());
+    await see("No bookings match");
+    expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({
+      version: "next", task: "arrival", done: true, room: { people: 2, mixed: false, verified: true },
+    });
+    await act(async () => button("Clear filters").click());
+    await see("Checked occupancy");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("loads a profile only on demand and saves the selected check without completing other tasks", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const row = { ...base, packageName: "December Economy" };

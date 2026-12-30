@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useUser } from "@clerk/react";
 import { CheckCircle2, ChevronDown, ExternalLink, FileText, Ticket, UserRound } from "lucide-react";
-import { needsTask, packageTier, type GroundRecord, type GroundTask } from "@/lib/groundStaff";
+import { needsTask, packageTier, type GroundRecord, type GroundTask, type RoomProposal } from "@/lib/groundStaff";
 
 const profileGroups = [
   ["Personal information", {
@@ -37,6 +37,8 @@ function Details({ row }: { row: GroundRecord }) {
   if (!profile.isSuccess) return <p role="status">Loading pilgrim details…</p>;
   const data = profile.data;
   return <div className="mt-3 rounded-xl bg-slate-50 p-4 text-sm">
+    {data.hasPortrait === true && <img className="mb-3 h-24 w-20 rounded-xl object-cover" alt={`Portrait of ${row.name}`}
+      src={endpoint(row.id) + "/documents/portrait"} onError={event => { event.currentTarget.hidden = true; }} />}
     <h3 className="font-extrabold text-indigo-950">{row.name} · {packageTier(row)} · {row.packageName}</h3>
     {data.hotels.map((stay, i) => <p key={i} className="mt-1">{stay.city} · {stay.hotel}</p>)}
     {profileGroups.map(([title, labels]) => {
@@ -73,23 +75,28 @@ function DocumentLink({ row, kind }: { row: GroundRecord; kind: "visa" | "ticket
   </div>;
 }
 
-export function GroundActions({ row, task, roomBlocked }: { row: GroundRecord; task: GroundTask; roomBlocked: boolean }) {
+export function GroundActions({ row, task, room, canFlag }: {
+  row: GroundRecord; task: GroundTask; room?: RoomProposal | null; canFlag: boolean;
+}) {
+  const roomBlocked = task === "arrival" && room === null;
   const [open, setOpen] = useState(false);
   const { user } = useUser();
   const client = useQueryClient();
   const state = row.checks[task];
   const label = { arrival: "Arrival check-in", visa: "Visa review", ticket: "Ticket review" }[task];
-  const unavailable = task === "visa" ? !row.visaAvailable || row.visaStatus === "rejected"
+  const unavailable = task === "visa" ? !row.visaAvailable || row.visaStatus !== "approved"
     : task === "ticket" && !row.ticketAvailable;
   const save = useMutation({
     retry: false,
-    mutationFn: async () => {
+    mutationFn: async (action: "flag" | "toggle") => {
       const response = await fetch(endpoint(row.id) + "/check", {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task, version: state.version, done: !state.done }),
+        body: JSON.stringify({ task, version: state.version, done: action !== "flag" && !state.done,
+          ...(action === "flag" ? { flag: true } : task === "arrival" && !state.done && room ? { room } : {}) }),
       });
       if (!response.ok) throw new Error(response.status === 409
         ? "Another update was saved. Review the latest record."
+        : response.status === 422 ? "Check the room or document with the booking team before continuing."
         : "Could not save this check. Refresh and check your access.");
     },
     onSettled: async () => {
@@ -107,6 +114,10 @@ export function GroundActions({ row, task, roomBlocked }: { row: GroundRecord; t
       <ChevronDown size={16} className={open ? "rotate-180" : ""} />
     </button>
     {open && <Details row={row} />}
+    {canFlag && <button type="button" disabled={save.isPending} onClick={() => save.mutate("flag")}
+      className="min-h-11 rounded-xl border border-rose-200 px-3 text-sm font-bold text-rose-800 disabled:opacity-50">
+      {state.done ? "Reopen and flag room conflict" : "Flag room conflict"}
+    </button>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
         <p className={"flex items-center gap-1.5 text-sm font-bold " + (state.done ? "text-emerald-800" : "text-slate-700")}>
@@ -117,7 +128,7 @@ export function GroundActions({ row, task, roomBlocked }: { row: GroundRecord; t
         })} KSA</p> : <p className="text-xs text-slate-600">{roomBlocked ? "Complete the proposed room check above before marking arrival." : unavailable ? "Check with the booking team before proceeding."
           : task === "arrival" ? "Confirm the package, room and requests first." : "Open and verify the document first."}</p>}
       </div>
-      <button type="button" disabled={save.isPending || (!state.done && (unavailable || roomBlocked))} onClick={() => save.mutate()}
+      <button type="button" disabled={save.isPending || (!state.done && (unavailable || roomBlocked))} onClick={() => save.mutate("toggle")}
         aria-label={(state.done ? "Reopen " : "Mark as done for ") + label + " · " + row.name}
         className={"min-h-11 rounded-xl px-4 text-sm font-bold disabled:opacity-50 " +
           (state.done ? "border border-slate-300 bg-white text-slate-700" : "bg-[#2D3199] text-white")}>
