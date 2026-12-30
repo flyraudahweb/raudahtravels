@@ -360,9 +360,13 @@ export type DocumentType = (typeof DocumentType)[keyof typeof DocumentType];
 
 export const DocumentType = {
   passport: "passport",
+  vaccine_certificate: "vaccine_certificate",
   visa: "visa",
-  ticket: "ticket",
-  voucher: "voucher",
+  flight_ticket: "flight_ticket",
+  hotel_voucher: "hotel_voucher",
+  booking_confirmation: "booking_confirmation",
+  payment_receipt: "payment_receipt",
+  pre_departure_guide: "pre_departure_guide",
 } as const;
 
 export type DocumentStatus =
@@ -390,9 +394,8 @@ export type CreateDocumentBodyType =
 
 export const CreateDocumentBodyType = {
   passport: "passport",
-  visa: "visa",
-  ticket: "ticket",
-  voucher: "voucher",
+  vaccine_certificate: "vaccine_certificate",
+  payment_receipt: "payment_receipt",
 } as const;
 
 export interface CreateDocumentBody {
@@ -1125,6 +1128,15 @@ export type ListDocumentsParams = {
   userId?: string;
   bookingId?: string;
   type?: ListDocumentsType;
+  /**
+   * @minimum 1
+   * @maximum 200
+   */
+  limit?: number;
+  /**
+   * @minimum 0
+   */
+  offset?: number;
 };
 
 export type ListDocumentsType =
@@ -1132,9 +1144,13 @@ export type ListDocumentsType =
 
 export const ListDocumentsType = {
   passport: "passport",
+  vaccine_certificate: "vaccine_certificate",
   visa: "visa",
-  ticket: "ticket",
-  voucher: "voucher",
+  flight_ticket: "flight_ticket",
+  hotel_voucher: "hotel_voucher",
+  booking_confirmation: "booking_confirmation",
+  payment_receipt: "payment_receipt",
+  pre_departure_guide: "pre_departure_guide",
 } as const;
 
 export type ListNotificationsParams = {

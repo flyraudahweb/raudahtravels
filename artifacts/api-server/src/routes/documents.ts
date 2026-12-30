@@ -4,12 +4,17 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { agentsTable, bookingsTable, documentsTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
-import { eq, and, sql } from "drizzle-orm";
+import { desc, eq, and, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { z } from "zod";
 import { ehajjDocumentPath, openEhajjDocument } from "../services/ehajjDocuments";
 
 const router = Router();
+
+router.use("/documents", (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 
 const getProfileByClerkId = activeBookingProfile;
 
@@ -63,6 +68,7 @@ router.get("/documents", async (req, res) => {
 
   const docs = await db.query.documentsTable.findMany({
     where: and(...conditions),
+    orderBy: [desc(documentsTable.createdAt), desc(documentsTable.id)],
     limit: safeLimit,
     offset: safeOffset,
   });
@@ -112,7 +118,6 @@ router.post("/documents", async (req, res) => {
 });
 
 router.get("/documents/:id/ehajj-download", async (req, res) => {
-  res.setHeader("Cache-Control", "private, no-store");
   const { userId } = getAuth(req);
   if (!userId) return res.status(401).json({ error: "Sign in to download your document." });
   const profile = await getProfileByClerkId(userId);

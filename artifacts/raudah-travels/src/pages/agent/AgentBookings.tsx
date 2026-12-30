@@ -52,11 +52,6 @@ function ProofUploadBox({ value, onChange, onError }: { value: string; onChange:
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      onError?.(`File too large (${(file.size / 1024).toFixed(0)}KB). Maximum size is 3MB.`);
-      e.target.value = "";
-      return;
-    }
     setUploading(true);
     try {
       const url = await uploadFile(file, "receipts");
@@ -103,7 +98,7 @@ function ProofUploadBox({ value, onChange, onError }: { value: string; onChange:
             className="w-full rounded-xl border-2 border-dashed border-[#DCE3F0] hover:border-[#2D3199]/40 bg-[#F8FAFC] hover:bg-[#EEF0FF] transition-all p-3 flex flex-col items-center gap-1 text-center">
             <Upload className="w-4 h-4 text-[#94A3B8]" />
             <span className="text-xs font-semibold text-[#64748B]">Upload receipt or screenshot</span>
-            <span className="text-[10px] text-[#94A3B8]">Max 3MB · Images or PDF</span>
+            <span className="text-[10px] text-[#94A3B8]">Images up to 3 MB · PDF under 2 MB</span>
           </button>
         )}
         <input ref={inputRef} type="file" accept="image/*,.pdf" onChange={handleFile} className="hidden" />

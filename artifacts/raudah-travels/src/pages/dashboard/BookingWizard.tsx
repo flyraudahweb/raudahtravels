@@ -73,11 +73,6 @@ function FileUploadBox({
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      alert(`File too large (${(file.size / 1024).toFixed(0)}KB). Maximum size is 3MB.`);
-      e.target.value = "";
-      return;
-    }
     setUploading(true);
     try {
       const url = await uploadFile(file, folder);
@@ -122,7 +117,7 @@ function FileUploadBox({
             className="w-full rounded-lg border-2 border-dashed border-muted-foreground/25 hover:border-primary/40 bg-muted/30 hover:bg-primary/5 transition-all p-4 flex flex-col items-center gap-2">
             <Upload className="w-5 h-5 text-muted-foreground/50" />
             <span className="text-xs font-medium text-muted-foreground">{uploading ? "Uploading..." : "Click to upload"}</span>
-            <span className="text-[10px] text-muted-foreground/60">{accept.includes("pdf") ? "JPG, PNG or PDF" : "JPG or PNG"} · Max 3MB</span>
+            <span className="text-[10px] text-muted-foreground/60">JPG or PNG up to 3 MB{accept.includes("pdf") && " · PDF under 2 MB"}</span>
           </button>
         )}
         <input ref={inputRef} type="file" accept={accept} onChange={handleFile} className="hidden" />

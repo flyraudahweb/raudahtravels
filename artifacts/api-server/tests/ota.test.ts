@@ -3068,6 +3068,55 @@ it("requires an active account and a staff grant for protected booking operation
   }
 });
 
+it("paginates a pilgrim’s private documents and keeps customer uploads separate from issued files", async () => {
+  const root = baseUrl.replace(/\/ota$/, "");
+  const get = (path: string, user = "user") => legacyRequest(path, user, undefined, "GET");
+  const ids: string[] = [];
+  const staff = randomUUID();
+  await module.db.insert(module.profilesTable).values({
+    id: staff, clerkUserId: staff, email: "finance@example.test", fullName: "Finance fixture", role: "staff",
+  });
+  await module.db.insert(module.staffPermissionsTable).values({ id: randomUUID(), userId: staff, permission: "payments" });
+  for (const [type, folder] of [
+    ["passport", "passports"], ["vaccine_certificate", "documents"], ["payment_receipt", "receipts"],
+  ] as const) {
+    const form = new FormData();
+    form.set("folder", folder);
+    form.set("file", new Blob(["%PDF-1.4\n%%EOF"], { type: "application/pdf" }), "test.pdf");
+    const file = await httpFetch(root + "/files/upload", {
+      method: "POST", headers: { "x-test-user": "user" }, body: form,
+    });
+    expect(file.status).toBe(200);
+    const { url } = await file.json();
+    const body = { type, url, fileName: "test.pdf" };
+    expect((await legacyRequest("/documents", "other", body)).status).toBe(400);
+    expect((await legacyRequest("/documents", "user", { ...body, type: "visa" })).status).toBe(400);
+    const saved = await legacyRequest("/documents", "user", body);
+    expect(saved.status).toBe(201);
+    const doc = await saved.json();
+    expect(doc).toMatchObject({ ...body, status: "pending" });
+    ids.push(doc.id);
+    const download = await get(url.slice(4), staff);
+    expect(download.status).toBe(type === "payment_receipt" ? 200 : 404);
+    await download.arrayBuffer();
+  }
+  // A timestamp tie must not cause missing or repeated rows across page boundaries.
+  await module.pool.query("UPDATE documents SET created_at=now() WHERE user_id='user'");
+  ids.sort().reverse();
+  for (const offset of [0, 2]) {
+    const page = await get(`/documents?limit=2&offset=${offset}`);
+    expect(page.headers.get("cache-control")).toBe("private, no-store");
+    const list = await page.json();
+    expect(list.total).toBe(3);
+    expect(list.documents.map((d: { id: string }) => d.id)).toEqual(ids.slice(offset, offset + 2));
+  }
+  expect(await (await get("/documents", "other")).json()).toEqual({ documents: [], total: 0 });
+  expect((await get("/documents/" + ids[0], "other")).status).toBe(403);
+  const detail = await get("/documents/" + ids[0]);
+  expect(detail.status).toBe(200);
+  expect(detail.headers.get("cache-control")).toBe("private, no-store");
+});
+
 it("requires private upload ownership and prevents shared caching", async () => {
   const { uploadToR2 } = await import("../src/lib/r2");
   const key = "passports/" + randomUUID() + ".pdf";

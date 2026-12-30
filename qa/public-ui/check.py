@@ -101,7 +101,7 @@ def run_case(browser, build, out, size, case, baseline_only):
             if reply is not None:
                 return route.fulfill(json=reply)
         if case in pilgrim_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/"):
-            reply = pilgrim_cases.response(case, req.method, url.path, calls, PACKAGES[0])
+            reply = pilgrim_cases.response(case, req, url.path, calls, PACKAGES[0])
             if reply is not None:
                 return route.fulfill(json=reply)
         if case in travel_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/ota/"):
@@ -433,6 +433,7 @@ def report(out, results, revision, baseline, baseline_only):
 
 def main():
     cli = argparse.ArgumentParser()
+    cli.add_argument("--portals-only", action="store_true", help="Pilgrim, agent and staff acceptance checks")
     cli.add_argument("--pilgrim-only", action="store_true", help="Only exercise the pilgrim journey")
     cli.add_argument("--travel-only", action="store_true", help="Only exercise the app and OTA journeys")
     cli.add_argument("--channels-only", action="store_true", help="Channel desk, settings and team chat")
@@ -458,6 +459,7 @@ def main():
                                                  "imagery", "about", "contact", "faq", "privacy", "terms"]
             for size in SIZES:
                 scenarios = (admin_cases.CHANNEL_CASES if args.channels_only else admin_cases.CASES if args.admin_only else agent_cases.CASES if args.agent_only else pilgrim_cases.CASES if args.pilgrim_only
+                             else [*pilgrim_cases.CASES, *agent_cases.CASES, *admin_cases.CASES] if args.portals_only
                              else [*cases, *travel_cases.CASES] if args.travel_only
                              else [*cases, *travel_cases.CASES, *pilgrim_cases.CASES, *agent_cases.CASES, *admin_cases.CASES])
                 for case in scenarios:

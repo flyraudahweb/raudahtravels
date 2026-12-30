@@ -160,6 +160,7 @@ it("keeps the latest document selection when the previous file finishes last", a
   upload.mockResolvedValueOnce("/second");
   await select("first.pdf");
   await select("second.pdf");
+  expect(upload.mock.calls.map(([, folder]) => folder)).toEqual(["passports", "passports"]);
   await act(async () => resolveFirst("/first"));
   expect(document.body.textContent).toContain("second.pdf");
   await act(async () => {

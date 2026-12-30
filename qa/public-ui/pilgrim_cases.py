@@ -1,5 +1,7 @@
 """Pilgrim dashboard tests. The browser harness intercepts every request."""
 from io import BytesIO
+import re
+from urllib.parse import parse_qs, urlsplit
 from PIL import Image
 from playwright.sync_api import expect
 
@@ -11,7 +13,9 @@ CASES = {
     "pilgrim": "UserDashboard, UserDashboardIndex, PortalShell",
     "newcomer": "UserDashboardIndex · empty account",
     "pass": "PilgrimJourney · portrait, QR and documents",
+    "documents": "Private documents · download, pagination and upload",
     "visas": "DashboardVisa · linked card",
+    "resume": "BookingWizard · account-specific saved checkout and expiry",
     "registration": "BookingWizard · steps and crop",
     "balance": "DashboardPayExisting · inline payment",
     "return": "DashboardPayExisting · payment return",
@@ -22,7 +26,8 @@ VERIFY = "/api/payments/paystack/verify"
 PAY = "/dashboard/bookings/sample/pay"
 
 
-def response(case, method, path, calls, package):
+def response(case, req, path, calls, package):
+    method = req.method
     trip = dict(id="sample", reference="QA-314", userId="fixture", fullName="Amina Test",
                 packageId=package["id"], package=package, pilgrimCount=1, passportStatus="verified",
                 nationality="Nigerian", status="confirmed", amountPaid=2200000, totalPrice=2400000,
@@ -38,6 +43,28 @@ def response(case, method, path, calls, package):
             return dict(enabled=True)
         if path == "/api/package-followups/callback" and method == "POST":
             return dict(ok=True)
+    if case in ("registration", "documents") and method == "POST" and path == "/api/files/upload":
+        match = re.search(rb'name="folder"\r\n\r\n(photos|passports|documents|receipts)\r\n', req.post_data_buffer or b"")
+        if match:
+            folder = match[1].decode()
+            if case == "documents":
+                calls.append(("UPLOAD", folder))
+            return dict(url="/api/files/" + folder + ("/test.pdf" if case == "documents" else "/test.jpg"))
+    if case == "documents" and path == "/api/documents":
+        ticket = dict(id="issued", type="flight_ticket", fileName="flight-ticket-" + "A"*55 + ".pdf",
+                      status="approved", createdAt="2030-10-02", url="/api/documents/issued/ehajj-download")
+        certificate = dict(id="saved", type="vaccine_certificate", status="pending",
+                           url="/api/files/documents/test.pdf", fileName="test.pdf", createdAt="2030-10-03")
+        if method == "POST":
+            if req.post_data_json == {k: certificate[k] for k in ("type", "url", "fileName")}:
+                return certificate
+            return None
+        query = parse_qs(urlsplit(req.url).query)
+        rows = [ticket] + [dict(certificate, id=str(i), fileName=f"record-{i}.pdf") for i in range(1, 21)]
+        if ("POST", path) in calls:
+            rows.insert(0, certificate)
+        start = int(query["offset"][0])
+        return dict(documents=rows[start:start+int(query["limit"][0])], total=len(rows))
     if method == "GET":
         if path == "/api/files/passports/blocked.jpg":
             return {}
@@ -62,8 +89,6 @@ def response(case, method, path, calls, package):
         }.get(path)
     if method == "POST":
         if case == "registration":
-            if path == "/api/files/upload":
-                return dict(url="/api/files/photos/test.jpg")
             if path == "/api/passport/extract":
                 return dict(isAcceptableQuality=True, firstName="Amina", lastName="Test",
                             documentNumber="QA100", nationality="Nigerian", sex="F",
@@ -171,6 +196,57 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
         expect(page.locator("header").first).not_to_be_visible()
         expect(page.get_by_role("navigation", name="Quick links")).not_to_be_visible()
         page.pdf(path=out/f"card-{page.viewport_size['width']}.pdf", format="A4")
+        return
+    if case == "resume":
+        path = "/dashboard/book/umrah-a"
+        visit(path, "main h1")
+        page.evaluate("""() => {
+          const key = user => 'package-checkout:' + user + ':umrah-a';
+          sessionStorage.setItem(key('someone-else'), JSON.stringify({
+            bookingId:'foreign', reference:'OTHER-123', expiresAt:Date.now()+60000
+          }));
+          sessionStorage.setItem(key('fixture-user'), JSON.stringify({
+            bookingId:'expired', reference:'OLD-123', expiresAt:Date.now()-1000
+          }));
+        }""")
+        visit(path, "main h1")
+        expect(page.get_by_text("Package Summary", exact=True)).to_be_visible()
+        expect(page.get_by_text("Booking saved", exact=True)).to_have_count(0)
+        page.evaluate("""() => sessionStorage.setItem('package-checkout:fixture-user:umrah-a',
+          JSON.stringify({bookingId:'sample', reference:'QA-314', expiresAt:Date.now()+60000}))""")
+        visit(path, "main h1")
+        expect(page.get_by_text("QA-314", exact=True)).to_be_visible()
+        snap("resume")
+        page.get_by_role("button", name="Review and pay").click()
+        expect(page.get_by_role("button", name="Pay Online · ₦200,000")).to_be_visible()
+        assert ("GET", "/api/bookings/sample") in calls
+        assert ("POST", "/api/bookings") not in calls and ("POST", INIT) not in calls
+        return
+    if case == "documents":
+        visit("/dashboard/documents", '[data-testid="card-document-issued"]')
+        expect(page.get_by_role("link", name="Download flight-ticket-")).to_have_attribute(
+            "href", "/api/documents/issued/ehajj-download")
+        snap("issued")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_text("record-20.pdf", exact=False)).to_be_visible()
+        page.locator('[data-testid="button-upload-document"]').click()
+        page.locator('[data-testid="select-doc-type"]').click()
+        expect(page.get_by_role("option")).to_have_count(3)
+        submit = page.locator('[data-testid="button-submit-document"]')
+        for kind in ("Payment receipt", "Vaccination certificate"):
+            page.get_by_role("option", name=kind).click()
+            expect(submit).to_be_disabled()
+            expect(page.locator("#fileUpload")).to_have_value("")
+            page.locator("#fileUpload").set_input_files(dict(name="test.pdf", mimeType="application/pdf", buffer=b"%PDF-1.4"))
+            expect(submit).to_be_enabled()
+            if kind == "Payment receipt":
+                expect(page.get_by_text("This saves a copy only.", exact=False)).to_be_visible()
+                page.locator('[data-testid="select-doc-type"]').click()
+        assert [folder for method, folder in calls if method == "UPLOAD"] == ["receipts", "documents"]
+        snap("upload")
+        submit.click()
+        expect(page.locator('[data-testid="card-document-saved"]')).to_be_visible()
+        assert calls.count(("POST", "/api/documents")) == 1
         return
     if case == "visas":
         visit("/dashboard/visa", "main h1")

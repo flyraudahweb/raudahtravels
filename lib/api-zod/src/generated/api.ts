@@ -1116,10 +1116,27 @@ export const VerifyPaymentResponse = zod.object({
 /**
  * @summary List documents
  */
+export const listDocumentsQueryLimitMax = 200;
+
+export const listDocumentsQueryOffsetMin = 0;
+
 export const ListDocumentsQueryParams = zod.object({
   userId: zod.coerce.string().optional(),
   bookingId: zod.coerce.string().optional(),
-  type: zod.enum(["passport", "visa", "ticket", "voucher"]).optional(),
+  type: zod
+    .enum([
+      "passport",
+      "vaccine_certificate",
+      "visa",
+      "flight_ticket",
+      "hotel_voucher",
+      "booking_confirmation",
+      "payment_receipt",
+      "pre_departure_guide",
+    ])
+    .optional(),
+  limit: zod.coerce.number().min(1).max(listDocumentsQueryLimitMax).optional(),
+  offset: zod.coerce.number().min(listDocumentsQueryOffsetMin).optional(),
 });
 
 export const ListDocumentsResponse = zod.object({
@@ -1128,7 +1145,16 @@ export const ListDocumentsResponse = zod.object({
       id: zod.string(),
       userId: zod.string(),
       bookingId: zod.string().nullish(),
-      type: zod.enum(["passport", "visa", "ticket", "voucher"]),
+      type: zod.enum([
+        "passport",
+        "vaccine_certificate",
+        "visa",
+        "flight_ticket",
+        "hotel_voucher",
+        "booking_confirmation",
+        "payment_receipt",
+        "pre_departure_guide",
+      ]),
       url: zod.string(),
       status: zod.enum(["pending", "approved", "rejected"]),
       fileName: zod.string().nullish(),
@@ -1143,7 +1169,7 @@ export const ListDocumentsResponse = zod.object({
  */
 export const CreateDocumentBody = zod.object({
   bookingId: zod.string().optional(),
-  type: zod.enum(["passport", "visa", "ticket", "voucher"]),
+  type: zod.enum(["passport", "vaccine_certificate", "payment_receipt"]),
   url: zod.string(),
   fileName: zod.string().optional(),
 });
@@ -1159,7 +1185,16 @@ export const GetDocumentResponse = zod.object({
   id: zod.string(),
   userId: zod.string(),
   bookingId: zod.string().nullish(),
-  type: zod.enum(["passport", "visa", "ticket", "voucher"]),
+  type: zod.enum([
+    "passport",
+    "vaccine_certificate",
+    "visa",
+    "flight_ticket",
+    "hotel_voucher",
+    "booking_confirmation",
+    "payment_receipt",
+    "pre_departure_guide",
+  ]),
   url: zod.string(),
   status: zod.enum(["pending", "approved", "rejected"]),
   fileName: zod.string().nullish(),
@@ -2519,7 +2554,16 @@ export const GetPilgrimResponse = zod
           id: zod.string(),
           userId: zod.string(),
           bookingId: zod.string().nullish(),
-          type: zod.enum(["passport", "visa", "ticket", "voucher"]),
+          type: zod.enum([
+            "passport",
+            "vaccine_certificate",
+            "visa",
+            "flight_ticket",
+            "hotel_voucher",
+            "booking_confirmation",
+            "payment_receipt",
+            "pre_departure_guide",
+          ]),
           url: zod.string(),
           status: zod.enum(["pending", "approved", "rejected"]),
           fileName: zod.string().nullish(),

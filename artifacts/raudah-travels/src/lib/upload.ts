@@ -11,9 +11,12 @@ export async function uploadFile(
   file: File,
   folder: "passports" | "photos" | "receipts" | "documents",
 ): Promise<string> {
-  const MAX_UPLOAD_SELECTION = 3 * 1024 * 1024; // 3MB limit for selection
-  if (file.size > MAX_UPLOAD_SELECTION) {
-    throw new Error(`File too large (${(file.size / 1024).toFixed(0)}KB). Maximum size is 3MB.`);
+  const maxBytes = 2 * 1024 * 1024;
+  if (file.type === "application/pdf" && file.size >= maxBytes) {
+    throw new Error("Choose a PDF smaller than 2 MB.");
+  }
+  if (file.size > 3 * 1024 * 1024) {
+    throw new Error("Choose an image up to 3 MB.");
   }
 
   const ALLOWED_TYPES = [
@@ -42,6 +45,11 @@ export async function uploadFile(
     }
   }
 
+  // Multer stops the stream when the file reaches its 2 MiB limit.
+  if (finalFile.size >= maxBytes) {
+    throw new Error("The image is still too large. Choose a smaller image or crop it and try again.");
+  }
+
   const formData = new FormData();
   formData.append("file", finalFile);
   formData.append("folder", folder);
@@ -58,7 +66,13 @@ export async function uploadFile(
   }
 
   const data = await response.json();
-  return data.url as string;
+  const url = data?.url;
+  const prefix = `/api/files/${folder}/`;
+  if (typeof url !== "string" || !url.startsWith(prefix) ||
+      !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,179}$/.test(url.slice(prefix.length))) {
+    throw new Error("The file could not be confirmed. Please upload it again.");
+  }
+  return url;
 }
 
 export function uploadScannedImage(value: unknown, folder: "passports" | "photos") {

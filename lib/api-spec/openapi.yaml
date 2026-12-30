@@ -494,7 +494,18 @@ paths:
           in: query
           schema:
             type: string
-            enum: [passport, visa, ticket, voucher]
+            enum: [passport, vaccine_certificate, visa, flight_ticket, hotel_voucher, booking_confirmation, payment_receipt, pre_departure_guide]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
       responses:
         "200":
           description: List of documents
@@ -2215,7 +2226,7 @@ components:
           nullable: true
         type:
           type: string
-          enum: [passport, visa, ticket, voucher]
+          enum: [passport, vaccine_certificate, visa, flight_ticket, hotel_voucher, booking_confirmation, payment_receipt, pre_departure_guide]
         url:
           type: string
         status:
@@ -2235,7 +2246,7 @@ components:
           type: string
         type:
           type: string
-          enum: [passport, visa, ticket, voucher]
+          enum: [passport, vaccine_certificate, payment_receipt]
         url:
           type: string
         fileName:
