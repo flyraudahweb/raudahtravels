@@ -817,13 +817,15 @@ export async function listPackageBroadcastHistory(limit = 20) {
 
   const deliveryByBroadcast = new Map<
     string,
-    { completed: number; pending: number; failed: number }
+    { completed: number; pending: number; failed: number; skipped?: number }
   >();
 
   if (broadcastIds.length > 0 && (await hasJobsTable())) {
     const stats = rowsOf<{ broadcast_id: string; status: string; count: string }>(
       await db.execute(sql`
-        SELECT split_part(dedupe_key, ':', 2) AS broadcast_id, status, count(*)::text AS count
+        SELECT split_part(dedupe_key, ':', 2) AS broadcast_id,
+          CASE WHEN status='completed' AND last_error='Skipped by recipient preference' THEN 'skipped' ELSE status END AS status,
+          count(*)::text AS count
         FROM ai_registration_jobs
         WHERE dedupe_key >= 'broadcast:'
           AND dedupe_key < 'broadcast;'
@@ -841,7 +843,8 @@ export async function listPackageBroadcastHistory(limit = 20) {
         failed: 0,
       };
       const n = Number(s.count || 0);
-      if (s.status === "completed") entry.completed = n;
+      if (s.status === "skipped") entry.skipped = n;
+      else if (s.status === "completed") entry.completed = n;
       else if (s.status === "pending") entry.pending = n;
       else if (s.status === "failed") entry.failed = n;
       deliveryByBroadcast.set(s.broadcast_id, entry);

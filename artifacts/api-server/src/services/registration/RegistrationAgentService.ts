@@ -1325,7 +1325,9 @@ async function processInboundTurn(msg: InboundMessage): Promise<AgentTurnResult>
   if (reminder) {
     return { session, deduped: false, reply: { text: effectiveCmd.toLowerCase() === "/resume_reminders"
       ? "Payment reminders resumed for this chat."
-      : "Payment reminders paused for this chat. Send /resume_reminders to turn them back on." } };
+      : effectiveCmd.toLowerCase() === "stop"
+      ? "Broadcasts and booking reminders are paused. Send /resume_reminders to resume booking updates only."
+      : "Booking reminders paused for this chat. Send /resume_reminders to turn them back on." } };
   }
   const trimmedCmd = effectiveCmd;
 

@@ -253,16 +253,9 @@ async function sendWithRetry(body: Record<string, unknown> | FormData, attempt =
   }
 
   if (res.ok) {
-    if (isForm) {
-      let jsonOk = true;
-      try {
-        const parsed = (await res.json()) as { ok?: boolean } | null;
-        if (parsed && parsed.ok === false) jsonOk = false;
-      } catch {
-        // Non-JSON 200 response
-      }
-      if (!jsonOk) throw new Error("Telegram attachment failed");
-    }
+    const result = await res.json().catch(() => null) as {ok?:boolean} | null;
+    if (result?.ok !== true)
+      throw new Error(isForm ? "Telegram attachment failed" : "Telegram did not acknowledge the message");
     return;
   }
 

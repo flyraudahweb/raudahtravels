@@ -750,7 +750,7 @@ describe("unit / adapter layer", () => {
       },
     ]);
 
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const longText = Array.from({ length: 45 }, (_, i) => `Line ${i + 1}: ${"Raudah Travels Umrah itinerary details. ".repeat(3)}`).join("\n");
@@ -872,6 +872,74 @@ describe("real PostgreSQL + Express E2E layer", () => {
     vi.spyOn(telegramMod.TelegramAdapter, "sendReply").mockImplementation(mocks.telegramSend);
     vi.spyOn(twilioMod.TwilioWhatsAppAdapter, "fetchMedia").mockResolvedValue({ base64: jpg, mimeType: "image/jpeg" });
     vi.spyOn(telegramMod.TelegramAdapter, "fetchMedia").mockResolvedValue({ base64: jpg, mimeType: "image/jpeg" });
+  });
+
+  it("tracks signed multipart delivery without replaying failed or delivered WhatsApp messages", async () => {
+    const session = randomUUID(), phone="2348081234555";
+    process.env.APP_URL="https://flyraudah.test";
+    await dbModule.pool.query(`INSERT INTO ai_registration_sessions(id,channel,channel_user_id,status,expires_at)
+      VALUES ($1,'whatsapp',$2,'approved',now()+interval '1 day')`,[session,phone]);
+    let callback="";
+    const first="SM"+"1".repeat(32), second="SM"+"2".repeat(32);
+    mocks.twilioSend.mockImplementationOnce(async (_to,_reply,tracker) => {
+      callback=tracker.url;
+      tracker.accepted(first);
+      tracker.accepted(second);
+    });
+    await queue.enqueueReply("whatsapp",phone,{text:"Update"},"delivery-test",session);
+    await queue.processNextJob();
+    const sendStatus = (sid:string, status:string, invalid=false, recipient=phone) => {
+      const params={MessageSid:sid,MessageStatus:status,AccountSid:TWILIO_SID,To:"whatsapp:+"+recipient,ErrorCode:"63015"};
+      const url=new URL(callback);
+      return fetch(originUrl+url.pathname+url.search,{method:"POST",body:new URLSearchParams(params),
+        headers:{"X-Twilio-Signature":invalid?"bad":twilioMod.computeTwilioSignature(TWILIO_TOKEN,callback,params)}});
+    };
+    const state=async()=> (await dbModule.pool.query("SELECT metadata->>'deliveryStatus' AS state FROM ai_registration_messages WHERE session_id=$1",[session])).rows[0].state;
+    expect(await state()).toBe("accepted");
+    expect((await sendStatus(first,"failed",true)).status).toBe(401);
+    expect((await sendStatus(first,"failed",false,"9876543210")).status).toBe(204);
+    await sendStatus("SM"+"4".repeat(32),"failed");
+    expect(await state()).toBe("accepted");
+    await sendStatus(first,"read");
+    await sendStatus(first,"failed");
+    await sendStatus(second,"sent");
+    expect(await state()).toBe("sent");
+    await Promise.all([sendStatus(second,"undelivered"),sendStatus(second,"undelivered")]);
+    await sendStatus(second,"sent");
+    expect(await state()).toBe("failed");
+    const job=(await dbModule.pool.query("SELECT id,status,payload FROM ai_registration_jobs WHERE dedupe_key='delivery-test'")).rows[0];
+    expect(job).toMatchObject({status:"failed",payload:{}});
+    expect((await api("/admin/ai-registrations/jobs/"+job.id+"/retry","POST",{},"clerk-admin")).status).toBe(409);
+    expect((await dbModule.pool.query("SELECT needs_assistance FROM ai_registration_sessions WHERE id=$1",[session])).rows[0].needs_assistance).toBe(true);
+    expect(mocks.twilioSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not replay accepted WhatsApp chunks on a later failure", async () => {
+    process.env.APP_URL="https://flyraudah.test";
+    mocks.twilioSend.mockImplementationOnce(async (_to,_reply,tracker) => {
+      tracker.accepted("SM"+"1".repeat(32));
+      throw new Error("second part failed");
+    });
+    await queue.enqueueReply("whatsapp","2348012341234",{text:"Update"},"partially-accepted");
+    await queue.processNextJob();
+    const result = await dbModule.pool.query("SELECT status,payload FROM ai_registration_jobs WHERE dedupe_key='partially-accepted'");
+    expect(result.rows[0]).toEqual({status:"failed",payload:{}});
+    expect(await queue.processNextJob()).toBe(false);
+  });
+
+  it("honours STOP before processing a queued broadcast and keeps reminder consent separate",async()=>{
+    const user="2348012341234";
+    await queue.enqueueReply("whatsapp",user,{text:"Package"},"broadcast:one:wa");
+    const inbound=(text:string)=>({type:"text" as const,text,channel:"whatsapp" as const,channelUserId:user,channelMessageId:randomUUID()});
+    await queue.enqueueInbound([inbound("STOP")]);
+    await queue.processNextJob();
+    expect(mocks.twilioSend).not.toHaveBeenCalled();
+    await queue.enqueueInbound([inbound("/resume_reminders")]);
+    await queue.enqueueReply("whatsapp",user,{text:"Package"},"broadcast:two:wa");
+    for(let i=0;i<10 && await queue.processNextJob();i++);
+    const rows=await dbModule.pool.query("SELECT last_error FROM ai_registration_jobs WHERE dedupe_key LIKE 'broadcast:%'");
+    expect(rows.rows.map(r=>r.last_error)).toEqual(["Skipped by recipient preference","Skipped by recipient preference"]);
+    expect((await dbModule.pool.query("SELECT metadata FROM ai_registration_audit WHERE event='channel_preference'")).rows[0].metadata).toMatchObject({paused:false,broadcastsBlocked:true});
   });
 
   it("drains ordered channel bursts across workers with retry isolation", async () => {

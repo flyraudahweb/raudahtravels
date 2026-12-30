@@ -166,6 +166,9 @@ export function interpretCommand(text: string, ctx: Context): Result {
     return prefix ? unknown : unchanged;
   }
   const key = word.toLowerCase().replace(/-/g, "_");
+  // Consent commands apply in a human conversation or free-text step too.
+  if (!args && !punctuation && ["stop","stop_reminders","resume_reminders"].includes(key))
+    return { command: key === "stop" ? key : "/" + key };
   if (
     ctx.paused &&
     (!["bot", "resume_bot"].includes(key) || args || punctuation)

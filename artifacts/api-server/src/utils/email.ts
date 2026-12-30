@@ -89,6 +89,9 @@ async function sendViaSMTP(cfg: NonNullable<EmailConfig["smtp"]>, opts: {
 }): Promise<boolean> {
   const transporter = nodemailer.createTransport({
     host: cfg.host,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
     port: cfg.port,
     secure: cfg.secure,
     auth: { user: cfg.user, pass: cfg.pass },
@@ -128,6 +131,7 @@ async function sendViaResend(apiKey: string, from: string, opts: {
     const req = https.request(
       {
         hostname: "api.resend.com",
+        signal: AbortSignal.timeout(20000),
         path: "/emails",
         method: "POST",
         headers: {
@@ -139,6 +143,8 @@ async function sendViaResend(apiKey: string, from: string, opts: {
       },
       (res) => {
         let body = "";
+        res.on("aborted", () => reject(new Error("Resend response interrupted")));
+        res.on("error", reject);
         res.on("data", (chunk: Buffer) => { body += chunk.toString(); });
         res.on("end", () => {
           try {

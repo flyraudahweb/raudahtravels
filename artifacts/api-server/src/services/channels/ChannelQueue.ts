@@ -1,3 +1,5 @@
+import { preferenceKey, trackDelivery } from "./deliveryStatus";
+import { TwilioWhatsAppAdapter } from "./TwilioWhatsAppAdapter";
 import { unblockedChannelJob } from "./jobEligibility";
 import { getRegistrationConfig } from "../registration/config";
 import { workers } from "../workerActivity";
@@ -60,6 +62,19 @@ export async function enqueueInbound(messages: NormalizedInboundMessage[]) {
       await db.execute(sql`INSERT INTO ai_registration_jobs(dedupe_key, direction, channel, channel_user_id, payload, status, completed_at)
         VALUES (${key}, 'inbound', ${msg.channel}, ${msg.channelUserId}, ${JSON.stringify(throttled ? {} : msg)}::jsonb,
           ${throttled ? 'completed' : 'pending'}, ${throttled ? new Date() : null}) ON CONFLICT (dedupe_key) DO NOTHING`);
+      // Persist an opt-out even if the normal command is throttled or a media job is stuck.
+      // Only a processed, explicit resume command can lift a reminder pause.
+      const optOut = msg.type === "text" && /^[/@]?(stop|stop[_-]reminders)$/i.test(msg.text?.trim() ?? "");
+      if (optOut) {
+        const all = /^[/@]?stop$/i.test(msg.text!.trim());
+        await db.execute(sql`INSERT INTO ai_registration_audit(id,event,actor,metadata)
+          VALUES (${preferenceKey(msg.channel,msg.channelUserId)}, 'channel_preference','user',
+            json_build_object('paused',true,'broadcastsBlocked',${all}::boolean,'stopSequence',
+              (SELECT sequence FROM ai_registration_jobs WHERE dedupe_key=${key})))
+          ON CONFLICT(id) DO UPDATE SET created_at=now(), metadata=json_build_object(
+            'paused',true,'stopSequence',excluded.metadata->>'stopSequence',
+            'broadcastsBlocked',${all} OR (ai_registration_audit.metadata->>'broadcastsBlocked')::boolean)`);
+      }
       if (throttled) {
         // The sender lock above also serializes notices across workers and webhook retries.
         const recent = rowsOf(await db.execute(sql`SELECT 1 FROM ai_registration_jobs
@@ -67,7 +82,7 @@ export async function enqueueInbound(messages: NormalizedInboundMessage[]) {
             AND direction = 'outbound' AND dedupe_key LIKE 'slow-down:%'
             AND created_at > now() - interval '1 minute' LIMIT 1`));
         if (!recent.length) await enqueueReply(msg.channel, msg.channelUserId, {
-          text: "Too many messages at once. Your latest reply was not processed. Wait one minute, then send /status to check your progress before trying again.",
+          text: optOut ? "Your notification preference is saved. Reminders are paused." : "Too many messages at once. Your latest reply was not processed. Wait one minute, then send /status to check your progress before trying again.",
           suppressButtonMenu: true,
         }, `slow-down:${key}`);
       }
@@ -115,6 +130,7 @@ export async function processNextJob(): Promise<boolean> {
       // Otherwise another worker could claim this job between rollback and backoff.
       await db.execute(sql`SAVEPOINT channel_attempt`);
       const discardAttemptCallbacks = registrationCommitCheckpoint();
+      let tracker: Awaited<ReturnType<typeof trackDelivery>>;
       try {
         const adapter = job.channel === "whatsapp" ? await getActiveWhatsAppAdapter() : TelegramAdapter;
         if (job.direction === "inbound") {
@@ -128,6 +144,14 @@ export async function processNextJob(): Promise<boolean> {
               msg = { ...msg, mediaBase64: media.base64, mediaMimeType: media.mimeType };
             }
             const result = await handleInboundMessage(msg);
+            if (msg.type === "text" && /^[/@]?resume[_-]reminders$/i.test(msg.text?.trim() ?? "")) {
+              await db.execute(sql`UPDATE ai_registration_audit SET
+                metadata=(metadata::jsonb || '{"paused":false}'::jsonb)::json
+                WHERE id=${preferenceKey(job.channel,job.channel_user_id)}
+                  AND (metadata->>'stopSequence')::bigint < (SELECT sequence FROM ai_registration_jobs WHERE id=${job.id})
+                  AND EXISTS (SELECT 1 FROM ai_registration_messages WHERE channel_message_id=${msg.channel+":"+msg.channelMessageId}
+                    AND lower(body)='/resume_reminders')`);
+            }
             if (!result.deduped && result.reply) await enqueueReply(job.channel, job.channel_user_id, result.reply, `reply:${job.id}`, result.session.id);
             await db.execute(sql`UPDATE ai_registration_jobs SET session_id = ${result.session.id} WHERE id = ${job.id}`);
           } catch (err) {
@@ -174,6 +198,24 @@ export async function processNextJob(): Promise<boolean> {
             }
           }
         } else {
+          // A STOP already persisted by the webhook takes effect even while an
+          // earlier inbound attachment is still backing off. Receipts stay transactional.
+          const broadcast = job.dedupe_key.startsWith("broadcast:");
+          if (broadcast || job.dedupe_key.startsWith("unpaid_reminder:") || job.dedupe_key.startsWith("package_notice:")) {
+            const paused = await db.execute(sql`
+              SELECT 1 FROM ai_registration_audit WHERE id=${preferenceKey(job.channel,job.channel_user_id)}
+              AND (metadata->>${broadcast ? 'broadcastsBlocked':'paused'}::text)::boolean
+              UNION ALL
+              SELECT 1 FROM ai_registration_messages m JOIN ai_registration_sessions s ON s.id=m.session_id
+                WHERE ${broadcast} AND s.channel=${job.channel} AND s.channel_user_id=${job.channel_user_id}
+                AND m.direction='inbound' AND lower(btrim(m.body))='stop'
+              LIMIT 1`);
+            if (paused.rows.length) {
+              await db.execute(sql`UPDATE ai_registration_jobs SET status='completed', payload='{}'::jsonb,
+                completed_at=now(),last_error='Skipped by recipient preference' WHERE id=${job.id}`);
+              return true;
+            }
+          }
           // Older queued messages lack an original binding. Never infer one at dispatch.
           if (job.payload.delivery || /^(payment_receipt|paystack_link|journey|booking_expired):/.test(job.dedupe_key)) {
             const {authorizedDelivery}=await import("./bookingDelivery");
@@ -209,6 +251,9 @@ export async function processNextJob(): Promise<boolean> {
                     AND m.direction='inbound' AND m.created_at::timestamptz > now()-interval '23 hours 55 minutes') AS recent`));
             job.payload.requiresPackageTemplate = !window?.recent;
           }
+          tracker = adapter === TwilioWhatsAppAdapter
+            ? await trackDelivery(`out:${job.id}`, job.channel_user_id, job.session_id, job.dedupe_key.startsWith("broadcast:"))
+            : undefined;
           if (job.payload.travelDocument) {
             const {resolveTravelFile,travelJobKey}=await import("./travelDocuments");
             const file=await resolveTravelFile(db,job.channel,job.payload.travelDocument,{forDispatch:true});
@@ -220,16 +265,18 @@ export async function processNextJob(): Promise<boolean> {
             try {
               const link=await signTravelFile(file.key);
               const filename="FlyRaudah-"+job.payload.travelDocument.kind+"."+file.key.split(".").pop();
-              await adapter.sendReply(job.channel_user_id,{text:job.payload.text,travelMedia:{link,filename}});
+              await adapter.sendReply(job.channel_user_id,{text:job.payload.text,travelMedia:{link,filename}},tracker);
             } catch { throw new Error("Travel attachment delivery failed"); }
-          } else await adapter.sendReply(job.channel_user_id, job.payload);
+          } else if (tracker) await adapter.sendReply(job.channel_user_id, job.payload, tracker);
+          else await adapter.sendReply(job.channel_user_id, job.payload);
+          const delivery = tracker ? await tracker.save() : {deliveryStatus:"accepted"};
           if (job.session_id) {
             await recordMessage({
               sessionId: job.session_id,
               direction: "outbound",
               channelMessageId: `out:${job.id}`,
               body: job.payload.text,
-              metadata: { sender: "bot", ...(job.payload.travelDocument ? {travelDocument:job.payload.travelDocument} : {}) },
+              metadata: { sender: "bot", ...delivery, ...(job.payload.travelDocument ? {travelDocument:job.payload.travelDocument} : {}) },
             });
           }
         }
@@ -238,6 +285,11 @@ export async function processNextJob(): Promise<boolean> {
       } catch (error) {
         await db.execute(sql`ROLLBACK TO SAVEPOINT channel_attempt`);
         discardAttemptCallbacks();
+        // Never replay already accepted chunks if a later chunk or local save failed.
+        if (tracker?.started) {
+          await db.execute(sql`UPDATE ai_registration_jobs SET payload='{}'::jsonb WHERE id=${job.id}`);
+          return recordFailure(job, new Error("WhatsApp accepted part or all of this message. Check the chat before sending more."), true);
+        }
         return recordFailure(job, error);
       }
     });
@@ -247,7 +299,7 @@ export async function processNextJob(): Promise<boolean> {
   }
 }
 
-async function recordFailure(job: Job, err: unknown) {
+async function recordFailure(job: Job, err: unknown, stopRetry = false) {
     const dedupeKey = typeof job.dedupe_key === "string" ? job.dedupe_key : "";
     const isBroadcast = dedupeKey.startsWith("broadcast:");
     const isHoldNotice =
@@ -283,7 +335,11 @@ async function recordFailure(job: Job, err: unknown) {
       logger.warn({ jobId: job.id, skipped: true, error: safeError }, "Booking notice skipped outside WhatsApp window");
       return true;
     }
-    const failed = isPermanentBroadcastFailure || job.attempts + 1 >= 6;
+    const rejectedRecipient = job.direction === "outbound" && (
+      (job.channel === "whatsapp" && /\bcode (63015|21610)\b/.test(safeError)) ||
+      (job.channel === "telegram" && /Telegram send failed: HTTP 403\b/.test(safeError))
+    );
+    const failed = stopRetry || isPermanentBroadcastFailure || rejectedRecipient || job.attempts + 1 >= 6;
     await db.execute(sql`UPDATE ai_registration_jobs SET attempts = attempts + 1, status = ${failed ? 'failed' : 'pending'},
       available_at = now() + ${Math.min(300, 2 ** job.attempts)} * interval '1 second', last_error = ${safeError} WHERE id = ${job.id} AND status = 'pending'`);
     if (failed && !isBroadcast) {

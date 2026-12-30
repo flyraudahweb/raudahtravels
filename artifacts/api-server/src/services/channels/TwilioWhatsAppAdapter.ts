@@ -196,8 +196,10 @@ async function sendWithRetry(
   endpoint: string,
   authHeader: string,
   form: URLSearchParams,
+  tracker?: import("./deliveryStatus").DeliveryTracker,
   attempt = 1,
 ): Promise<void> {
+  if (tracker) form.set("StatusCallback", tracker.url);
   let res: Response;
   try {
     res = await fetch(endpoint, {
@@ -215,10 +217,16 @@ async function sendWithRetry(
       throw new Error("Twilio send failed: network error");
     }
     await new Promise((r) => setTimeout(r, Math.min(5000, 1000 * 2 ** (attempt - 1))));
-    return sendWithRetry(endpoint, authHeader, form, attempt + 1);
+    return sendWithRetry(endpoint, authHeader, form, tracker, attempt + 1);
   }
 
-  if (res.ok) return;
+  if (res.ok) {
+    if (tracker) {
+      const data = await res.json().catch(() => null) as { sid?: unknown } | null;
+      tracker.accepted(typeof data?.sid === "string" ? data.sid : "");
+    }
+    return;
+  }
 
   const retryable = res.status === 429 || res.status >= 500;
   if (!retryable || attempt >= 3) {
@@ -248,7 +256,7 @@ async function sendWithRetry(
     Math.min(5000, 1000 * 2 ** (attempt - 1)),
   );
   await new Promise((r) => setTimeout(r, delayMs));
-  return sendWithRetry(endpoint, authHeader, form, attempt + 1);
+  return sendWithRetry(endpoint, authHeader, form, tracker, attempt + 1);
 }
 
 export const TwilioWhatsAppAdapter: ChannelAdapter = {
@@ -421,7 +429,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     return downloadImage(res);
   },
 
-  async sendReply(channelUserId, reply: OutboundReply) {
+  async sendReply(channelUserId, reply: OutboundReply, tracker) {
     const config = await getRegistrationConfig();
     if (!isTwilioWhatsAppConfigured(config)) {
       throw new Error("Twilio WhatsApp is not configured");
@@ -438,6 +446,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(config.twilioAccountSid)}/Messages.json`;
     const authHeader = `Basic ${Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString("base64")}`;
 
+    const send = (form: URLSearchParams) => sendWithRetry(endpoint, authHeader, form, tracker);
     const journeySid = process.env.TWILIO_JOURNEY_CONTENT_SID?.trim();
     if (reply.journeyUpdate && journeySid) {
       reply = {
@@ -453,12 +462,12 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
       await preparePackageTemplate(config, reply);
     }
     if(reply.travelMedia){
-      await sendWithRetry(endpoint,authHeader,new URLSearchParams({From:from,To:to,MediaUrl:reply.travelMedia.link}));
+      await send(new URLSearchParams({From:from,To:to,MediaUrl:reply.travelMedia.link}));
       return;
     }
     if (reply.paystackReceiptId) {
       try {
-        await sendWithRetry(endpoint, authHeader, new URLSearchParams({
+        await send(new URLSearchParams({
           From: from, To: to, MediaUrl: receiptMediaUrl(reply.paystackReceiptId),
         }));
         return;
@@ -480,7 +489,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         ContentVariables: JSON.stringify(reply.twilioContent.variables ?? {}),
       });
       try {
-        await sendWithRetry(endpoint, authHeader, form);
+        await send(form);
         sentWithContentSid = true;
       } catch (err) {
         if (reply.requiresPackageTemplate || reply.holdReminder || !(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
@@ -498,7 +507,7 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         ContentVariables: JSON.stringify(variables),
       });
       try {
-        await sendWithRetry(endpoint, authHeader, form);
+        await send(form);
         sentWithContentSid = true;
       } catch (err) {
         if (!(err instanceof TwilioSendError && err.status === 400 && reply.text?.trim())) {
@@ -521,9 +530,9 @@ export const TwilioWhatsAppAdapter: ChannelAdapter = {
         await sendSchedulePreview(reply, chunk, async photo => {
           if (photo) form.set("MediaUrl", photo);
           else form.delete("MediaUrl");
-          await sendWithRetry(endpoint, authHeader, form);
+          await send(form);
         });
-      } else await sendWithRetry(endpoint, authHeader, form);
+      } else await send(form);
     }
   },
 };

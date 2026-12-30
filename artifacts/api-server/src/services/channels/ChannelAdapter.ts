@@ -66,5 +66,5 @@ export interface ChannelAdapter {
   fetchMedia(ref: { mediaId: string }): Promise<{ base64: string; mimeType: string }>;
 
   /** Send a reply back to the user on this channel. */
-  sendReply(channelUserId: string, reply: OutboundReply): Promise<void>;
+  sendReply(channelUserId: string, reply: OutboundReply, tracker?: import("./deliveryStatus").DeliveryTracker): Promise<void>;
 }

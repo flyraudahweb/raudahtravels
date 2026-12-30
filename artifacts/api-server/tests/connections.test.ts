@@ -70,6 +70,7 @@ it("validates Twilio WhatsApp active accounts with Basic auth and read-only GET"
   const wa = result.find(check => check.integration === "WhatsApp");
   expect(wa?.status).toBe("passed");
   expect(wa?.message).toContain("whatsapp:+14155238886");
+  expect(wa?.message).toContain("shared sandbox");
   expect(wa?.message).toContain("/api/whatsapp/twilio/webhook");
   expect(fetch).toHaveBeenCalledTimes(1);
   const [url, options] = fetch.mock.calls[0] as [string, RequestInit];

@@ -40,7 +40,9 @@ export async function checkRegistrationConnections(): Promise<ConnectionCheck[]>
         }
         const sender = String(config.twilioWhatsAppNumber || "").trim();
         const senderNote = sender
-          ? `Sender ${sender} is configured.`
+          ? sender.replace(/\D/g, "") === "14155238886"
+            ? `${sender} is the shared sandbox for joined testers only. A dedicated online sender and approved templates are needed for production notifications.`
+            : `Sender ${sender} is configured. Check sender status and template approvals in Twilio.`
           : "Save a Twilio WhatsApp Number before enabling.";
         return `Twilio WhatsApp account is active. ${senderNote} Point your Twilio webhook to /api/whatsapp/twilio/webhook and verify delivery with a live chat test.`;
       }
@@ -56,7 +58,8 @@ export async function checkRegistrationConnections(): Promise<ConnectionCheck[]>
       if (webhook.ok !== true) throw new Error("invalid_response");
       const expected = `${(process.env.APP_URL || "").replace(/\/+$/, "")}/api/telegram/webhook`;
       if (!process.env.APP_URL || webhook.result?.url !== expected) throw new Error("webhook_mismatch");
-      return "Bot token accepted and webhook URL matches. Secret-token delivery still requires a live chat test.";
+      return "Bot token accepted and webhook URL matches. Secret-token delivery still requires a live chat test." +
+        (!config.telegramBotUsername ? " No public bot username configured." : "");
     } },
     { integration: "Gemini", configured: Boolean(geminiKey), run: async () => {
       const model = await readJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.geminiModel)}`, z.object({ supportedGenerationMethods: z.array(z.string()) }), { "x-goog-api-key": geminiKey });

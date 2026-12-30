@@ -23,8 +23,9 @@ type Notice = {
   kind: string;
   detail: string;
   attempts: number;
+  allowed?: boolean;
 };
-const ready = async () =>
+export const packageNoticesReady = async () =>
   (
     await db.execute(
       sql`SELECT to_regclass('public.package_notices') IS NOT NULL AS ok`,
@@ -36,7 +37,7 @@ export async function sendBookingReceipt(
   ...args: Parameters<typeof deliverBookingReceipt>
 ) {
   try {
-    if (process.env.PACKAGE_NOTICES !== "off" && (await ready())) {
+    if (process.env.PACKAGE_NOTICES !== "off" && (await packageNoticesReady())) {
       const result =
         await db.execute(sql`SELECT id FROM package_notices WHERE kind='receipt'
         AND booking_id=${args[1]} AND detail=${args[0]}`);
@@ -79,7 +80,7 @@ export async function stillDeparting(
 }
 
 export async function maintainNotices() {
-  if (process.env.PACKAGE_NOTICES === "off" || !(await ready())) return;
+  if (process.env.PACKAGE_NOTICES === "off" || !(await packageNoticesReady())) return;
   // Only active, fully paid schedules, one day before departure in Lagos.
   const date = dateInLagos(new Date(Date.now() + 86400000));
   await db.execute(sql`INSERT INTO package_notices(booking_id,kind,detail)
@@ -90,6 +91,11 @@ export async function maintainNotices() {
   for (let i = 0; i < 20; i++) if (!(await drain())) break;
 }
 
+// A manual retry must run within the original Resend idempotency window,
+// including when a maintenance worker has been offline since the request.
+export const canRetryNotice = sql`created_at > now() - interval '23 hours'
+  AND EXISTS (SELECT 1 FROM site_settings WHERE key='email_provider' AND value #>> '{}' = 'resend')`;
+
 async function drain(id?: string) {
   // Lease one job at a time. External calls never hold a row lock.
   const [job] = (
@@ -98,12 +104,13 @@ async function drain(id?: string) {
       SELECT id FROM package_notices WHERE outcome IS NULL AND available_at<=now()
         ${id ? sql`AND id=${id}` : sql``}
       ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-    RETURNING id,booking_id,kind,detail,attempts`)
+    RETURNING id,booking_id,kind,detail,attempts,
+      (attempts < 5 OR (attempts=5 AND ${canRetryNotice})) AS allowed`)
   ).rows as unknown as Notice[];
   if (!job) return false;
   let outcome: string | null = null;
   try {
-    const result = await deliver(job);
+    const result = job.allowed === true ? await deliver(job) : false;
     if (result !== false) outcome = result ? "sent" : "skipped";
   } catch {
     logger.warn({ noticeId: job.id }, "Package notification unavailable");

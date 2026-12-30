@@ -19,7 +19,7 @@ AND NOT EXISTS (
             AND NOT (
               COALESCE(earlier.payload->>'type', '') IN ('image', 'document')
               AND COALESCE(j.payload->>'type', '') IN ('text', 'button')
-              AND btrim(COALESCE(j.payload->>'text', '')) ~* '^/?(cancel|human|support|help_human|booking_help|payment_help)$'
+              AND btrim(COALESCE(j.payload->>'text', '')) ~* '^[/@]?(cancel|human|support|help_human|booking_help|payment_help|stop|stop[_-]reminders)$'
             )
           )
         )

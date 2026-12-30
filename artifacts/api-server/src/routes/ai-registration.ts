@@ -1,3 +1,6 @@
+import { canRetryNotice, packageNoticesReady } from "../services/payments/packageNotices";
+import { trackDelivery } from "../services/channels/deliveryStatus";
+import { TwilioWhatsAppAdapter } from "../services/channels/TwilioWhatsAppAdapter";
 import { workers } from "../services/workerActivity";
 import { passportValidity } from "../services/registration/passportValidity";
 import { holdNotice, inventoryLine } from "../services/payments/holdTiming";
@@ -418,8 +421,37 @@ router.post(
     });
   },
 );
-router.get("/admin/ai-registrations/jobs", requireAiRegistrationAccess() as any, async (_req, res) => {
-  return res.json({ jobs: rowsOf(await db.execute(sql`SELECT id, direction, channel, attempts, created_at, last_error FROM ai_registration_jobs WHERE status = 'failed' AND COALESCE(dedupe_key, '') NOT LIKE 'broadcast:%' ORDER BY created_at LIMIT 100`)) });
+router.post("/admin/ai-registrations/notices/:id/retry", requireAiRegistrationAccess() as any, async (req, res) => {
+  const profile = (req as any).staffProfile;
+  if (!["admin", "super_admin"].includes(profile.role)) return res.sendStatus(403);
+  const id = req.params.id;
+  if (!/^[1-9]\d{0,17}$/.test(id)) return res.sendStatus(400);
+  if (process.env.PACKAGE_NOTICES === "off" || !(await packageNoticesReady())) return res.sendStatus(409);
+  const queued = await registrationTransaction(async () => {
+    const rows = rowsOf(await db.execute(sql`UPDATE package_notices SET outcome=NULL,
+      finished_at=NULL, available_at=now() WHERE id=${id} AND outcome='failed'
+      AND attempts=4 AND ${canRetryNotice} RETURNING id`));
+    if (!rows.length) return false;
+    await db.insert(userActivityTable).values({
+      id: randomUUID(), userId: profile.id, eventType: "package_notice_retry", metadata: { noticeId: id },
+    });
+    return true;
+  });
+  if (!queued) return res.sendStatus(409);
+  workers.wakeMaintenance();
+  return res.json({ queued });
+});
+router.get("/admin/ai-registrations/jobs", requireAiRegistrationAccess() as any, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const notices = ["admin", "super_admin"].includes((req as any).staffProfile.role)
+    && process.env.PACKAGE_NOTICES !== "off" && await packageNoticesReady()
+    ? rowsOf(await db.execute(sql`SELECT n.id::text, n.kind, b.reference, n.attempts, n.retryable
+        FROM (SELECT *, (attempts=4 AND ${canRetryNotice}) AS retryable FROM package_notices
+          WHERE outcome='failed' AND created_at > now()-interval '30 days'
+          ORDER BY finished_at DESC LIMIT 50) n JOIN bookings b ON b.id=n.booking_id
+        ORDER BY n.finished_at DESC`))
+    : [];
+  return res.json({ notices, jobs: rowsOf(await db.execute(sql`SELECT id, direction, channel, attempts, created_at, last_error, payload <> '{}'::jsonb AS retryable FROM ai_registration_jobs WHERE status = 'failed' AND COALESCE(dedupe_key, '') NOT LIKE 'broadcast:%' ORDER BY created_at LIMIT 100`)) });
 });
 router.post("/admin/ai-registrations/jobs/:jobId/skip", requireAiRegistrationAccess() as any, async (req, res) => {
   const parsed = rejectSchema.safeParse(req.body);
@@ -432,12 +464,14 @@ router.post("/admin/ai-registrations/jobs/:jobId/skip", requireAiRegistrationAcc
       eventType: "ai_registration_job_skipped", metadata: { jobId: req.params.jobId, reason: parsed.data.reason } });
     return true;
   });
+  if (skipped) workers.wakeChat();
   return res.status(skipped ? 200 : 409).json({ skipped });
 });
 router.post("/admin/ai-registrations/jobs/:jobId/retry", requireAiRegistrationAccess() as any, async (req, res) => {
   const rows = rowsOf(await db.execute(sql`UPDATE ai_registration_jobs SET status = 'pending', attempts = 0, available_at = now(), last_error = NULL
     WHERE id = ${req.params.jobId} AND status = 'failed' AND payload <> '{}'::jsonb RETURNING id`));
   if (!rows.length) return res.status(409).json({ error: "Job is not retryable" });
+  workers.wakeChat();
   return res.json({ retried: true });
 });
 
@@ -968,7 +1002,7 @@ router.get(
           AND m.direction = 'inbound'
       `),
       db.execute(sql`
-        SELECT id, direction, channel, attempts, created_at, last_error
+        SELECT id, direction, channel, attempts, created_at, last_error, payload <> '{}'::jsonb AS retryable
         FROM ai_registration_jobs
         WHERE channel = ${session.channel}
           AND channel_user_id = ${session.channelUserId}
@@ -1133,7 +1167,9 @@ router.get(
       attempts: number;
       created_at: string | Date;
       last_error: string | null;
+    retryable: boolean;
     }>(failedJobsResult).map((j) => ({
+      retryable: j.retryable,
       id: j.id,
       direction: j.direction,
       channel: j.channel,
@@ -1261,8 +1297,11 @@ router.post(
       if (latestSession?.humanTakeover && latestSession.assignedStaffId && latestSession.assignedStaffId !== staffProfile.id) {
         return { code: 409, error: "Another team member is handling this chat. Ask them to resume the bot before replying." };
       }
+      const tracker = adapter === TwilioWhatsAppAdapter
+        ? await trackDelivery(channelMessageId, session.channelUserId, session.id) : undefined;
       try {
-        await adapter.sendReply(session.channelUserId, { text });
+        if (tracker) await adapter.sendReply(session.channelUserId, { text }, tracker);
+        else await adapter.sendReply(session.channelUserId, { text });
       } catch (err) {
         const rawMessage = err instanceof Error ? err.message : "Failed to send message via channel";
         const sanitizedError = sanitizeQueueError(rawMessage);
@@ -1281,6 +1320,7 @@ router.post(
           channelMessageId,
           metadata: {
             sender: "staff",
+            ...(tracker ? await tracker.save() : {deliveryStatus:"accepted"}),
             staffId: staffProfile.id,
             staffName: staffProfile.fullName,
           },
@@ -1710,7 +1750,9 @@ router.get(
     });
     const sessionAudit = session
       ? await db.query.aiRegistrationAuditTable.findMany({
-          where: eq(aiRegistrationAuditTable.sessionId, session.id),
+          // Transport bookkeeping stays internal. Staff see the aggregate on the message.
+          where: and(eq(aiRegistrationAuditTable.sessionId, session.id),
+            sql`${aiRegistrationAuditTable.event} <> 'delivery_status'`),
           orderBy: aiRegistrationAuditTable.createdAt,
         })
       : [];

@@ -57,11 +57,17 @@ def response(case, path, package, query=""):
         for row in sessions:
             if path == base + "/conversations/" + row["sessionId"]:
                 return dict(conversation=row, messages=[dict(id="qa1", type="text", direction="inbound",
-                            body=row["lastMessageBody"], createdAt="2026-12-25T12:30:00Z")])
+                            body=row["lastMessageBody"], createdAt="2026-12-25T12:30:00Z"),
+                            dict(id="qa2", type="text", direction="outbound", body="We can help.",
+                                 metadata=dict(sender="staff", deliveryStatus="read" if row["channel"] == "whatsapp" else "accepted"),
+                                 createdAt="2026-12-25T12:31:00Z"),
+                            dict(id="qa3", type="text", direction="outbound", body="Package information",
+                                 metadata=dict(sender="bot", deliveryStatus="failed"), createdAt="2026-12-25T12:32:00Z")])
         result = {
             base: dict(submissions=[], total=0, totalPages=1),
             base + "/stats": dict(byStatus={}, conversations={}),
-            base + "/jobs": dict(jobs=[]),
+            base + "/jobs": dict(jobs=[dict(id="qa", channel="whatsapp", direction="outbound", retryable=False)],
+                                 notices=[dict(id="42", reference="RDH-test", kind="receipt", retryable=True)]),
             base + "/conversations": dict(conversations=sessions, total=65, health=dict(pending=12, failed=1, oldestSeconds=130, reviewSeconds=2400), counts=dict(all=2, active=2, unread=0, needsAssistance=0, failed=0, humanTakeover=0)),
             "/api/admin/agents-list": dict(agents=[]),
             "/api/admin/settings": dict(settings={}),
@@ -282,6 +288,8 @@ def exercise(case, page, visit, snap, calls, mobile):
         visit("/admin/ai-registrations?tab=conversations&session=whatsapp", "#pause-bot-on-reply")
         field = page.get_by_label("Reply to conversation")
         expect(field).to_have_attribute("placeholder", "Reply via WhatsApp…")
+        expect(page.get_by_text("Read ·", exact=False).first).to_be_visible()
+        expect(page.get_by_text("Delivery failed", exact=False).first).to_be_visible()
         field.fill("Draft for WhatsApp")
         expect(page.locator("#pause-bot-on-reply")).to_be_checked()
         snap("reply")
@@ -307,6 +315,8 @@ def exercise(case, page, visit, snap, calls, mobile):
                     "/api/admin/ai-registrations/conversations/whatsapp/reply",
                     {"text": "Draft for WhatsApp", "pauseBot": True})
         page.get_by_role("button", name="Registrations", exact=True).click()
+        expect(page.get_by_role("button", name="Retry once")).to_be_visible()
+        expect(page.get_by_role("button", name="Dismiss failure")).to_be_visible()
         snap("registrations")
     elif case == "teamchat":
         visit("/admin/chat", ".chat-pane button:has-text('Operations')")

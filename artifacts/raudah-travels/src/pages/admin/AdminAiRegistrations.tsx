@@ -777,6 +777,20 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
     refetchInterval: 30000,
   });
 
+  type Notice = { id: string; kind: string; reference: string | null; retryable: boolean };
+  const notices = (failedJobs as { notices?: Notice[] } | undefined)?.notices;
+  const retryNotice = useMutation({
+    mutationFn: async (id: string) => {
+      const response = await fetch(`/api/admin/ai-registrations/notices/${encodeURIComponent(id)}/retry`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      if (!response.ok || !(await response.json()).queued) throw new Error();
+    },
+    onSuccess: () => toast({ title: "Notice queued for another attempt" }),
+    onError: () => toast({ title: "Unable to queue retry. Check the latest status.", variant: "destructive" }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["ai-registration-failed-jobs"] }),
+  });
+
   const retryJob = useMutation({
     mutationFn: (id: string) => retryAiRegistrationJob(id),
     onSuccess: () => {
@@ -1527,10 +1541,25 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
         </div>
       )}
 
+      {Array.isArray(notices) && notices.length > 0 && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+          <h2 className="text-sm font-semibold text-[#1C1F66]">Failed booking notifications</h2>
+          <p className="text-xs text-slate-700">Check the email provider before retrying. Only recent failures can be queued once more.</p>
+          <ul className="max-h-64 overflow-y-auto divide-y divide-slate-200 rounded-lg bg-white px-3">
+            {notices.map(n => <li key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+              <span className="break-all">{n.reference || `Notice ${n.id}`} · <span className="capitalize">{n.kind}</span></span>
+              {n.retryable
+                ? <Button variant="outline" size="sm" disabled={retryNotice.isPending} onClick={() => retryNotice.mutate(n.id)}>Retry once</Button>
+                : <span className="text-xs text-slate-600">Review with provider</span>}
+            </li>)}
+          </ul>
+        </section>
+      )}
+
       {Array.isArray(failedJobs?.jobs) && failedJobs.jobs.length > 0 && (
         <div className="border border-red-200 bg-red-50/40 rounded-xl p-4 space-y-2.5">
           <p className="font-semibold text-sm text-red-900">Some channel messages need attention</p>
-          {(failedJobs.jobs as Array<{ id: string; direction: string; channel: string; attempts?: number; last_error?: string | null }>).map((job) => (
+          {(failedJobs.jobs as Array<{ id: string; direction: string; channel: string; retryable?: boolean; attempts?: number; last_error?: string | null }>).map((job) => (
             <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg bg-white border border-red-100 px-3 py-2.5">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1546,8 +1575,8 @@ export default function AdminAiRegistrations({canSendTravelFiles=false}:{canSend
                 )}
               </div>
               <div className="flex gap-2 shrink-0">
-                <Button variant="outline" size="sm" disabled={retryJob.isPending} onClick={() => retryJob.mutate(job.id)}>Retry</Button>
-                <Button variant="outline" size="sm" disabled={skipJob.isPending} onClick={() => skipJob.mutate(job.id)}>Skip failed message</Button>
+                {job.retryable !== false && <Button variant="outline" size="sm" disabled={retryJob.isPending} onClick={() => retryJob.mutate(job.id)}>Retry</Button>}
+                <Button variant="outline" size="sm" disabled={skipJob.isPending} onClick={() => skipJob.mutate(job.id)}>{job.retryable === false ? "Dismiss failure" : "Skip failed message"}</Button>
               </div>
             </div>
           ))}

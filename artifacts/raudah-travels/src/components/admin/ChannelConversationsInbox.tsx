@@ -125,7 +125,18 @@ interface ConversationMessage {
   createdAt: string;
 }
 
+function DeliveryLabel({ status }: { status: unknown }) {
+  const labels = new Map([
+    ["accepted", "Provider accepted"], ["queued", "Queued"], ["sending", "Sending"],
+    ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["failed", "Delivery failed"],
+  ]);
+  const label = typeof status === "string" && labels.get(status);
+  if (!label) return null;
+  return <span className={status === "failed" ? "rounded bg-red-50 text-red-800 font-bold px-1" : ""}>{label} · </span>;
+}
+
 interface FailedJobItem {
+  retryable?: boolean;
   id: string;
   direction: string;
   channel: string;
@@ -1176,7 +1187,7 @@ export default function ChannelConversationsInbox({
                             <p className="text-[11px] text-red-700 break-words">{errText}</p>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <Button
+                            {job.retryable !== false && <Button
                               type="button"
                               size="sm"
                               variant="outline"
@@ -1190,7 +1201,7 @@ export default function ChannelConversationsInbox({
                               className="h-7 rounded-lg text-[11px] px-2.5"
                             >
                               Retry
-                            </Button>
+                            </Button>}
                             <Button
                               type="button"
                               size="sm"
@@ -1204,7 +1215,7 @@ export default function ChannelConversationsInbox({
                               }
                               className="h-7 rounded-lg text-[11px] px-2.5"
                             >
-                              Skip
+                              {job.retryable === false ? "Dismiss" : "Skip"}
                             </Button>
                           </div>
                         </div>
@@ -1330,8 +1341,8 @@ export default function ChannelConversationsInbox({
                               {msg.body}
                             </p>
                           )}
-                          <p className="text-[10px] text-white/65 text-right">
-                            {safeMessageTime(msg.createdAt)}
+                          <p className="text-[10px] text-white text-right">
+                            <DeliveryLabel status={msg.metadata?.deliveryStatus} />{safeMessageTime(msg.createdAt)}
                           </p>
                         </div>
                       </div>
@@ -1352,7 +1363,7 @@ export default function ChannelConversationsInbox({
                           </p>
                         )}
                         <p className="text-[10px] text-[#52627A] text-right">
-                          {safeMessageTime(msg.createdAt)}
+                          <DeliveryLabel status={msg.metadata?.deliveryStatus} />{safeMessageTime(msg.createdAt)}
                         </p>
                       </div>
                     </div>

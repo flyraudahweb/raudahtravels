@@ -85,6 +85,7 @@ interface BroadcastHistoryItem {
   skippedCount: number;
   delivery: {
     completed: number;
+    skipped?: number;
     pending: number;
     failed: number;
   };
@@ -772,8 +773,9 @@ export default function ChannelBulkMessagePanel() {
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-1">
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-700 px-2 py-0.5 font-semibold">
                         <CheckCircle2 className="w-3 h-3" />
-                        Delivered: {item.delivery.completed}
+                        Processed: {item.delivery.completed}
                       </span>
+                      {!!item.delivery.skipped && <span className="font-semibold text-slate-600">Skipped: {item.delivery.skipped}</span>}
                       {item.delivery.pending > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-700 px-2 py-0.5 font-semibold">
                           <Clock className="w-3 h-3" />

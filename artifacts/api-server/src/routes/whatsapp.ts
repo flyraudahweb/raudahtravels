@@ -1,3 +1,4 @@
+import { applyTwilioStatus } from "../services/channels/deliveryStatus";
 import { timingSafeEqual } from "node:crypto";
 import { Router, urlencoded, type IRouter, type Request, type Response } from "express";
 import { getRegistrationConfig, resolveWhatsAppProvider } from "../services/registration/config";
@@ -130,6 +131,24 @@ async function handleWhatsAppWebhook(req: Request, res: Response, forceTwilio: b
     return res.status(503).json({ error: "Please retry webhook delivery" });
   }
 }
+
+// Keep status webhooks separate from inbound chat, including when intake is paused.
+router.post("/whatsapp/twilio/status", formParser, async (req,res) => {
+  const base = process.env.APP_URL?.replace(/\/+$/, "");
+  if (!base || !req.is("application/x-www-form-urlencoded") || typeof req.query.id !== "string")
+    return res.sendStatus(400);
+  try {
+    const config = await getRegistrationConfig();
+    if (!config.twilioAccountSid || req.body?.AccountSid !== config.twilioAccountSid ||
+        !await TwilioWhatsAppAdapter.verifyWebhook({
+          headers:req.headers, body:req.body, url:base + req.originalUrl,
+        })) return res.sendStatus(401);
+    await applyTwilioStatus(req.query.id, req.body);
+    return res.sendStatus(204);
+  } catch {
+    return res.sendStatus(503);
+  }
+});
 
 router.post("/whatsapp/webhook", formParser, (req, res) => handleWhatsAppWebhook(req, res, false));
 router.post("/whatsapp/twilio/webhook", formParser, (req, res) => handleWhatsAppWebhook(req, res, true));
