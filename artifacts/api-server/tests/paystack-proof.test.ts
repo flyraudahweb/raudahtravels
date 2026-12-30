@@ -103,3 +103,21 @@ describe("canonical payment proof", () => {
       expect(providerTransactionId(value)).toBeUndefined();
   });
 });
+
+it("allows a fee difference only for retiring a bound expired unpaid package session", async () => {
+  const { matchesExpiredPackageAttempt } = await import("../src/services/payments/paystackProof");
+  const binding = { ...expected, purpose: "package" as const, packagePaymentId: "p", userId: "u" };
+  const old = new Date(Date.now() - 3600000);
+  const proof = { ...payment, status: "abandoned", created_at: old.toISOString(),
+    requested_amount: expected.amountKobo, amount: expected.amountKobo + 200000,
+    metadata: { bookingId: expected.bookingId, packagePaymentId: "p", userId: "u" } };
+  const retire = (patch: Record<string, unknown>, expiry = old) =>
+    matchesExpiredPackageAttempt({ ...proof, ...patch }, binding, 600, expiry);
+  expect(retire({})).toBe(true);
+  expect(retire({}, new Date(Date.now()+60000))).toBe(false);
+  for (const patch of [{paid_at:old}, {paidAt:old}, {status:"success"}, {status:"ongoing"},
+    {status:"reversed"}, {reference:"other"}, {requested_amount:1}, {currency:"USD"},
+    {metadata:{...proof.metadata,userId:"other"}}, {metadata:{...proof.metadata,packagePaymentId:"other"}}])
+    expect(retire(patch)).toBe(false);
+  expect(matchesPaystackProof({...proof,status:"success"},binding)).toBe(false);
+});

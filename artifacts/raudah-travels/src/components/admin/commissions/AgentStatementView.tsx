@@ -171,7 +171,7 @@ export function AgentStatementView({
             <div className="rounded-2xl p-5 text-white shadow-sm bg-gradient-to-br from-[#1C1F66] to-[#2D3199]">
               <div className="flex items-center justify-between mb-2">
                 <p className="text-[10px] font-black uppercase tracking-wider text-white/70">
-                  Total Commission Earned
+                  Total Commission Recorded
                 </p>
                 <TrendingUp className="w-4 h-4 text-white/80" />
               </div>
@@ -241,7 +241,7 @@ export function AgentStatementView({
             <div className="px-5 py-4 border-b border-[#F1F5F9] flex items-center justify-between">
               <div>
                 <h3 className="font-black text-[#1C1F66] text-sm">
-                  Commission Earnings & Balances
+                  Commission Records & Balances
                 </h3>
                 <p className="text-xs text-[#94A3B8]">
                   Every online and offline booking commission in this period
@@ -262,8 +262,8 @@ export function AgentStatementView({
                       <th className="text-left py-3 px-4 font-bold">Booking Ref</th>
                       <th className="text-left py-3 px-4 font-bold">Type</th>
                       <th className="text-left py-3 px-4 font-bold">Customer</th>
-                      <th className="text-left py-3 px-4 font-bold">Earned Date</th>
-                      <th className="text-right py-3 px-4 font-bold">Earned</th>
+                      <th className="text-left py-3 px-4 font-bold">Recorded Date</th>
+                      <th className="text-right py-3 px-4 font-bold">Recorded</th>
                       <th className="text-right py-3 px-4 font-bold">Paid</th>
                       <th className="text-right py-3 px-4 font-bold">Balance</th>
                       <th className="text-left py-3 px-4 font-bold">Status</th>
@@ -284,10 +284,10 @@ export function AgentStatementView({
                         <td data-label="Customer" className="py-3 px-4 text-[#334155]">
                           {r.customerName || "—"}
                         </td>
-                        <td data-label="Earned Date" className="py-3 px-4 text-[#64748B]">
+                        <td data-label="Recorded Date" className="py-3 px-4 text-[#64748B]">
                           {fmtDate(r.earnedAt)}
                         </td>
-                        <td data-label="Earned" className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
+                        <td data-label="Recorded" className="py-3 px-4 text-right font-bold text-[#1C1F66] tabular-nums">
                           {fmtNaira(r.commissionAmount)}
                         </td>
                         <td data-label="Paid" className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">
@@ -298,6 +298,8 @@ export function AgentStatementView({
                         </td>
                         <td data-label="Status" className="py-3 px-4">
                           <CommissionRecordStatusBadge status={r.status} />
+                          {r.payoutHold && <p className="mt-1 text-xs text-amber-900">{r.payoutHold}</p>}
+                          {r.availableToPay > 0 && <p className="mt-1 text-xs text-slate-700">{r.possibleDiscount ? "Discount check required" : `Eligible ${fmtNaira(r.availableToPay)}`}</p>}
                         </td>
                       </tr>
                     ))}

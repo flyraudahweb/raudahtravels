@@ -163,6 +163,7 @@ export function CommissionDetailDialog({
                         Cancel Offline Record
                       </Button>
                     )}
+                    {rec.payoutHold && <p className="text-sm text-rose-800">{rec.payoutHold}</p>}
                     {canRecord && rec.availableToPay > 0 && rec.status !== "cancelled" && (
                       <Button
                         size="sm"
@@ -255,7 +256,7 @@ export function CommissionDetailDialog({
                       {rec.customerName || "—"}
                     </p>
                     <p className="text-xs text-[#64748B]">
-                      Earned {fmtDate(rec.earnedAt)}
+                      Recorded {fmtDate(rec.earnedAt)}
                     </p>
                   </div>
                   <div>
@@ -273,7 +274,7 @@ export function CommissionDetailDialog({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                     <div className="rounded-xl bg-white border border-[#E2E8F0] p-2.5">
                       <p className="text-[10px] font-bold uppercase text-[#94A3B8]">
-                        Commission Earned
+                        Commission Recorded
                       </p>
                       <p className="font-black text-base text-[#1C1F66]">
                         {fmtNaira(rec.commissionAmount)}
@@ -441,6 +442,9 @@ export function CommissionDetailDialog({
                             <User className="w-3 h-3" />
                             {log.actorName} ({log.actorRole.replace(/_/g, " ")})
                           </p>
+                          {typeof log.details?.discountEvidence === "string" && (
+                            <p className="text-xs break-words">Discount review · {log.details.discountEvidence}</p>
+                          )}
                           {typeof log.details?.reason === "string" && (
                             <p className="text-red-700">
                               Reason: {log.details.reason}

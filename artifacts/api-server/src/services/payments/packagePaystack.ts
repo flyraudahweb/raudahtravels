@@ -1,7 +1,7 @@
 import { db, paymentsTable, siteSettingsTable } from "@workspace/db";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { createHash } from "node:crypto";
-import { expiredUnpaidPaystackSession, getPaystackSessionTimeout, lookupPaystackTransaction, matchesPaystackBinding } from "./paystackProof";
+import { getPaystackSessionTimeout, lookupPaystackTransaction, matchesExpiredPackageAttempt } from "./paystackProof";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -192,9 +192,8 @@ async function verifyAttemptExpired(
     timeoutRequest,
     lookupPaystackTransaction(reference, key),
   ]);
-  if (
-    proof &&
-    !matchesPaystackBinding(proof, {
+  return (
+    matchesExpiredPackageAttempt(proof, {
       reference,
       amountKobo: Math.round(Number(payment.amount) * 100),
       bookingId: payment.bookingId,
@@ -202,18 +201,7 @@ async function verifyAttemptExpired(
       purpose: "package",
       userId: payment.userId,
       packagePaymentId: payment.checkoutMode ? payment.id : undefined,
-    })
-  ) {
-    return false;
-  }
-  return (
-    expiredUnpaidPaystackSession(
-      proof,
-      mode,
-      timeout,
-      payment.checkoutExpiresAt,
-      payment.createdAt,
-    ) ||
+    }, timeout, payment.checkoutExpiresAt, payment.createdAt) ||
     (!proof &&
       !!payment.checkoutInitializedAt &&
       !payment.checkoutUrl &&

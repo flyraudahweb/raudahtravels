@@ -251,6 +251,119 @@ describe("Agent Commission Payment Management System", () => {
     expect((await dbModule.pool.query("SELECT count(*)::int AS n FROM bookings")).rows[0].n).toBe(3);
   });
 
+  it("holds unpaid commissions and rechecks confirmed credits under the payout approval lock", async () => {
+    const { booking } = await registrationService.createBooking({
+      packageId, agentId: agentAId, firstName: "Review", lastName: "Fixture",
+      paymentMethod: "cash", amountPaid: 100000, markVerified: true, registeredByStaffId: superAdminId,
+    });
+    const dashboard = async () => (await api("/admin/commission-payments/dashboard", {user:"clerk-super"})).json;
+    expect((await dashboard()).payoutTotals).toMatchObject({earned:0, eligible:0, waiting:50000, disputed:0});
+    const record = (await api("/admin/commission-payments/records", {user:"clerk-accounts"})).json.records[0];
+    expect(record.availableToPay).toBe(0);
+    const group = async (name:string) => (await api("/admin/commission-payments/records?eligibility="+name,
+      {user:"clerk-accounts"})).json.total;
+    expect(await group("waiting")).toBe(1);
+    expect(await group("eligible")).toBe(0);
+    const submit = (discountEvidence?:string) => api("/admin/commission-payments/payments", {method:"POST",user:"clerk-accounts",
+      body:{discountEvidence,agentId:agentAId,paymentMethod:"bank_transfer",transactionReference:"REVIEW-01",idempotencyKey:randomUUID(),
+        allocations:[{commissionRecordId:record.id,amount:50000}]}});
+    expect((await submit()).status).toBe(409);
+    await dbModule.pool.query("UPDATE bookings SET status='confirmed',amount_paid=450000 WHERE id=$1",[booking.id]);
+    expect((await dashboard()).payoutTotals.disputed).toBe(50000);
+    expect(await group("disputed")).toBe(1);
+    expect((await submit()).status).toBe(409);
+    await dbModule.pool.query("UPDATE payments SET amount=450000 WHERE booking_id=$1",[booking.id]);
+    expect((await dashboard()).payoutTotals).toMatchObject({eligible:0,discount:50000,earned:0});
+    expect(await group("discount")).toBe(1);
+    expect(await group("eligible")).toBe(0);
+    expect((await submit()).status).toBe(409);
+    await dbModule.pool.query("UPDATE packages SET price=505000 WHERE id=$1",[packageId]);
+    expect(await group("eligible")).toBe(1);
+    expect((await dashboard()).payoutTotals.eligible).toBe(50000);
+    await dbModule.pool.query("UPDATE packages SET price=500000 WHERE id=$1",[packageId]);
+    await api("/admin/commission-payments/settings",{method:"PUT",user:"clerk-finance",
+      body:{approvalWorkflowEnabled:true,requireDualApproval:true,approvalThresholdAmount:0}});
+    const submitted = await submit("FIN-REVIEW-01");
+    expect(submitted.status).toBe(201);
+    expect((await dashboard()).payoutTotals).toMatchObject({eligible:0,reserved:50000});
+    expect(await group("reserved")).toBe(1);
+    const approvals = await api("/admin/commission-payments/payments",{user:"clerk-finance"});
+    expect(approvals.json.payments[0].discountEvidence).toBe("FIN-REVIEW-01");
+    expect(await group("eligible")).toBe(0);
+    await dbModule.pool.query("UPDATE payments SET status='rejected' WHERE booking_id=$1",[booking.id]);
+    const decision = await api("/admin/commission-payments/payments/"+submitted.json.payment.id+"/approve",
+      {method:"POST",user:"clerk-finance",body:{}});
+    expect(decision.status).toBe(409);
+    expect((await dashboard()).totalCommissionPaid).toBe(0);
+    const check = await api("/payments/review",{user:"clerk-super"});
+    expect(check.json.rows[0].reasons).toContain("Saved credit differs");
+    expect((await api("/payments/review",{user:"clerk-user"})).status).toBe(403);
+    await dbModule.pool.query("UPDATE payments SET status='verified' WHERE booking_id=$1",[booking.id]);
+    const approved = await api("/admin/commission-payments/payments/"+submitted.json.payment.id+"/approve",
+      {method:"POST",user:"clerk-finance",body:{}});
+    expect(approved.status).toBe(200);
+    expect((await dashboard()).payoutTotals).toMatchObject({earned:50000,discount:0,reserved:0,eligible:0});
+  });
+
+  it("holds fully covered bookings with excess pending proof, missing settlements or test credits", async () => {
+    const { booking } = await registrationService.createBooking({
+      packageId, agentId:agentAId, firstName:"Credit", lastName:"Check",
+      paymentMethod:"cash", amountPaid:450000, markVerified:true, registeredByStaffId:superAdminId,
+    });
+    const current = async () => (await api("/admin/commission-payments/records", {user:"clerk-accounts"})).json.records[0];
+    expect((await current()).availableToPay).toBe(50000);
+    const write = (query:string) => dbModule.pool.query(query,[booking.id]);
+    await write("INSERT INTO payments(id,booking_id,amount,method,status) VALUES ('duplicate-proof',$1,100,'cash','pending')");
+    expect(await current()).toMatchObject({availableToPay:0,payoutHold:"Pending payments exceed the balance"});
+    await write("UPDATE payments SET status='rejected' WHERE booking_id=$1 AND id='duplicate-proof'");
+    await write("UPDATE payments SET method='paystack', checkout_mode='live' WHERE booking_id=$1 AND status='verified'");
+    expect(await current()).toMatchObject({availableToPay:0,payoutHold:"Missing Paystack settlement"});
+    await write("UPDATE payments SET checkout_mode='test' WHERE booking_id=$1 AND status='verified'");
+    expect(await current()).toMatchObject({availableToPay:0,payoutHold:"Paystack test credit"});
+  });
+
+  it("flags unmatched gateway successes and reports no customer metadata", async () => {
+    const {reviewPaystackMonth} = await import("../src/services/payments/financeReview");
+    const deny = await api("/payments/review?month=2026-05",{user:"clerk-user"});
+    expect(deny.status).toBe(403);
+    const base = {domain:"test",currency:"NGN",amount:100000,customer:{email:"private@example.org"}};
+    const mock = vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({
+      status:true, meta:{page:1,pageCount:1}, data:[
+        {...base,reference:"test1",status:"success",id:10},
+        {...base,reference:"test2",status:"abandoned",id:11},
+        {...base,reference:"test3",status:"abandoned",id:12,requested_amount:99000},
+      ],
+    }));
+    try {
+      const audit = await reviewPaystackMonth("sk_test_fixture","2026-05",1);
+      expect(audit.checked).toBe(3);
+      expect(audit.issues.map(i=>i.reference)).toEqual(["test1","test3"]);
+      expect(JSON.stringify(audit)).not.toContain("private@example.org");
+    } finally { mock.mockRestore(); }
+  });
+
+  it("blocks concurrent duplicate bank credits even across bookings", async () => {
+    const add = (paymentReference:string) => registrationService.createBooking({
+      packageId, firstName:"Duplicate", lastName:"Fixture", paymentReference, paymentMethod:"bank_transfer",
+      amountPaid:500000, markVerified:true, registeredByStaffId:superAdminId,
+    });
+    const results = await Promise.allSettled([add("BANK-XYZ"),add(" bank-xyz ")]);
+    expect(results.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const rejected = results.find(r=>r.status==="rejected");
+    expect(String(rejected?.reason)).toContain("already verified");
+    expect((await dbModule.pool.query("SELECT count(*)::int n FROM payments")).rows[0].n).toBe(1);
+    const second = await registrationService.createBooking({
+      packageId, firstName:"Review", lastName:"Copy", paymentReference:"bank-xyz", paymentMethod:"bank_transfer",
+      amountPaid:500000, markVerified:false, registeredByStaffId:superAdminId,
+    });
+    const review = () => api("/payments/review",{user:"clerk-super"});
+    const flagged = (await review()).json.rows;
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]).toMatchObject({reference:second.booking.reference, reasons:["Repeated transfer reference"]});
+    await dbModule.pool.query("UPDATE payments SET status='rejected' WHERE booking_id=$1",[second.booking.id]);
+    expect((await review()).json.rows).toHaveLength(0);
+  });
+
   it("flags a cancelled booking and blocks its payout without destroying the source", async () => {
     const { booking } = await registrationService.createBooking({
       packageId, agentId: agentBId, firstName: "Cancelled", lastName: "Fixture",
@@ -397,6 +510,7 @@ describe("Agent Commission Payment Management System", () => {
     // First payment: ₦20,000 by bank transfer
     const idemKey1 = randomUUID();
     const firstPayout = {
+      discountEvidence: "FIN-REVIEW-02",
       agentId: agentAId,
       allocations: [{ commissionRecordId: rec.id, amount: 20000 }],
       paymentMethod: "bank_transfer",
@@ -458,6 +572,7 @@ describe("Agent Commission Payment Management System", () => {
 
     // Second payment: ₦15,000 in cash -> total paid ₦35,000, balance ₦15,000, status: partially_paid
     const cashBody = {
+      discountEvidence: "FIN-REVIEW-02",
       agentId: agentAId,
       allocations: [{ commissionRecordId: rec.id, amount: 15000 }],
       paymentMethod: "cash",
@@ -510,6 +625,7 @@ describe("Agent Commission Payment Management System", () => {
         agentId: agentAId,
         allocations: [{ commissionRecordId: rec.id, amount: 15000 }],
         paymentMethod: "bank_transfer",
+        discountEvidence: "FIN-REVIEW-02",
         transactionReference: "NIP-GTB-2026-0002",
         idempotencyKey: randomUUID(),
       },
@@ -930,6 +1046,7 @@ describe("Agent Commission Payment Management System", () => {
           { commissionRecordId: offlineRec.id, amount: 25000 },
         ],
         paymentMethod: "bank_transfer",
+        discountEvidence: "FIN-BATCH-03",
         transactionReference: "NIP-BATCH-2026-88",
         idempotencyKey: randomUUID(),
       },
@@ -1142,6 +1259,7 @@ describe("Agent Commission Payment Management System", () => {
       user: "clerk-accounts",
       body: {
         agentId: agentAId,
+        discountEvidence: "FIN-SOURCE-04",
         allocations: [{ commissionRecordId: original.id, amount: 10000 }],
         paymentMethod: "bank_transfer",
         transactionReference: reference,

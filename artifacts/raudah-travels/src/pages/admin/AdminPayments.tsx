@@ -1,3 +1,4 @@
+import { PaymentReview } from "@/components/admin/PaymentReview";
 import { useSearch } from "wouter";
 import { RecordPanel } from "@/components/admin/RecordPanel";
 import { DocumentLibraryRecordButton } from "./AdminDocumentLibrary";
@@ -61,6 +62,8 @@ function isPdfProofUrl(url: string | null | undefined): boolean {
 function invalidatePaymentRelatedQueries(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["/api/payments"] });
   qc.invalidateQueries({ queryKey: ["payments", "stats"] });
+  qc.invalidateQueries({ queryKey: ["payments", "review"] });
+  qc.invalidateQueries({ queryKey: ["commission-payments"] });
   qc.invalidateQueries({ queryKey: ["payments", "outstanding"] });
   qc.invalidateQueries({ queryKey: ["payments", "booking"] });
   qc.invalidateQueries({ queryKey: ["/api/bookings"] });
@@ -953,6 +956,9 @@ export default function AdminPayments() {
           </div>
 
           </>}
+          <PaymentReview onFind={reference=>{
+            setFilterArchived(false); setStatusFilter("all"); setSearch(reference); setPage(1);
+          }} />
           {/* Search + Filter */}
           <div className="ops-filters flex gap-3 flex-wrap items-center">
             <div className="relative flex-1 min-w-[200px]">

@@ -92,6 +92,7 @@ export default function AdminCommissionPayments() {
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [search, setSearch] = useState("");
   const [filterAgent, setFilterAgent] = useState("all");
+  const [eligibility, setEligibility] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
   const [filterBookingType, setFilterBookingType] = useState("all");
   const [filterPaymentMethod, setFilterPaymentMethod] = useState("all");
@@ -180,6 +181,7 @@ export default function AdminCommissionPayments() {
       "records",
       debouncedSearch,
       filterAgent,
+      eligibility,
       filterStatus,
       filterBookingType,
       filterPaymentMethod,
@@ -198,6 +200,7 @@ export default function AdminCommissionPayments() {
       });
       if (debouncedSearch.trim()) p.set("search", debouncedSearch.trim());
       if (filterAgent !== "all") p.set("agentId", filterAgent);
+      if (eligibility !== "all") p.set("eligibility", eligibility);
       if (filterStatus !== "all") p.set("status", filterStatus);
       if (filterBookingType !== "all") p.set("bookingType", filterBookingType);
       if (filterPaymentMethod !== "all")
@@ -305,6 +308,7 @@ export default function AdminCommissionPayments() {
   const resetRecordFilters = () => {
     setSearch("");
     setFilterAgent("all");
+    setEligibility("all");
     setFilterStatus("all");
     setFilterBookingType("all");
     setFilterPaymentMethod("all");
@@ -320,6 +324,7 @@ export default function AdminCommissionPayments() {
   const hasActiveFilters =
     !!search ||
     filterAgent !== "all" ||
+    eligibility !== "all" ||
     filterStatus !== "all" ||
     filterBookingType !== "all" ||
     filterPaymentMethod !== "all" ||
@@ -509,12 +514,27 @@ export default function AdminCommissionPayments() {
         </div>
       )}
 
-      {summary && (summary.unpaidBookingCount > 0 || summary.cancelledBookingCount > 0) && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950">
-          <p className="font-bold">Included in recorded commissions</p>
-          {summary.unpaidBookingCount > 0 && <p>{fmtNaira(summary.unpaidBookingCommission)} across {summary.unpaidBookingCount} bookings with no customer payment recorded.</p>}
-          {summary.cancelledBookingCount > 0 && <p>{fmtNaira(summary.cancelledBookingCommission)} on cancelled bookings. Payouts for these records are blocked.</p>}
-        </div>
+      {summary?.payoutTotals && (
+        <section aria-label="Commission eligibility" className="rounded-2xl border border-indigo-100 bg-white p-4">
+          <h2 className="font-bold text-[#1C1F66]">Payout eligibility</h2>
+          <p className="mt-1 text-xs text-slate-600">Check prior payouts before releasing funds. A possible agent discount requires an evidence reference.</p>
+          <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+            {([
+              ["Earned", summary.payoutTotals.earned, "Includes amounts already paid", "bg-indigo-50 text-[#1C1F66]"],
+              ["Eligible now", summary.payoutTotals.eligible, "Available for payout", "bg-emerald-50 text-emerald-900"],
+              ["Discount check", summary.payoutTotals.discount, "Check the original agreement", "bg-orange-50 text-orange-950"],
+              ["Pending booking", summary.payoutTotals.waiting, "Awaiting payment or confirmation", "bg-amber-50 text-amber-900"],
+              ["Disputed", summary.payoutTotals.disputed, "Finance review required", "bg-rose-50 text-rose-900"],
+              ["Awaiting approval", summary.payoutTotals.reserved, "Reserved for existing payouts", "bg-sky-50 text-sky-900"],
+            ] as const).map(([label, amount, hint, style]) => (
+              <div key={label} className={`rounded-xl p-3 min-w-0 ${style}`}>
+                <div className="text-xs font-semibold">{label}</div>
+                <div className="mt-1 break-words font-black tabular-nums">{fmtNaira(amount)}</div>
+                <div className="mt-1 text-xs">{hint}</div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* 8 Dashboard KPI Cards */}
@@ -740,6 +760,21 @@ export default function AdminCommissionPayments() {
                 </SelectContent>
               </Select>
 
+              <Select value={eligibility} onValueChange={v => {
+                setEligibility(v); setRecordsPage(1); setSelectedRecordIds([]);
+              }}>
+                <SelectTrigger aria-label="Payout eligibility" className="w-44 h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All payout groups</SelectItem>
+                  <SelectItem value="eligible">Eligible now</SelectItem>
+                  <SelectItem value="discount">Discount check</SelectItem>
+                  <SelectItem value="waiting">Pending booking</SelectItem>
+                  <SelectItem value="disputed">Disputed</SelectItem>
+                  <SelectItem value="reserved">Awaiting approval</SelectItem>
+                </SelectContent>
+              </Select>
               <Select
                 value={filterStatus}
                 onValueChange={(v) => {
@@ -860,7 +895,7 @@ export default function AdminCommissionPayments() {
 
                 <div className="space-y-1">
                   <Label className="text-[10px] font-bold uppercase text-[#64748B]">
-                    Earned Date Range
+                    Recorded Date Range
                   </Label>
                   <div className="flex gap-1">
                     <Input
@@ -1002,7 +1037,7 @@ export default function AdminCommissionPayments() {
                       <th className="text-left py-3 px-3 font-bold">Agent</th>
                       <th className="text-left py-3 px-3 font-bold">Customer</th>
                       <th className="text-left py-3 px-3 font-bold">Type</th>
-                      <th className="text-right py-3 px-3 font-bold">Earned</th>
+                      <th className="text-right py-3 px-3 font-bold">Recorded</th>
                       <th className="text-right py-3 px-3 font-bold">Paid</th>
                       <th className="text-right py-3 px-3 font-bold">Balance</th>
                       <th className="text-left py-3 px-3 font-bold">Status</th>
@@ -1060,12 +1095,12 @@ export default function AdminCommissionPayments() {
                           <td data-field="Type" className="py-3 px-3">
                             <BookingTypeBadge type={rec.bookingType} />
                           </td>
-                          <td data-field="Earned" className="py-3 px-3 text-right font-bold text-[#1C1F66] tabular-nums">
+                          <td data-field="Recorded" className="py-3 px-3 text-right font-bold text-[#1C1F66] tabular-nums">
                             {fmtNaira(rec.commissionAmount)}
                             <p className="text-[10px] font-normal text-[#94A3B8]">
                               Book: {fmtNaira(rec.bookingAmount)}
                             </p>
-                            {rec.bookingCancelled ? <span className="text-xs text-rose-700">Booking cancelled</span>
+                            {rec.payoutHold ? <span className="block text-xs text-rose-800">{rec.payoutHold}</span>
                               : rec.possibleDiscount && rec.availableToPay > 0 && <span className="text-xs text-amber-700">Check agent discount</span>}
                           </td>
                           <td data-field="Paid" className="py-3 px-3 text-right font-bold text-emerald-700 tabular-nums">
@@ -1530,7 +1565,7 @@ export default function AdminCommissionPayments() {
                           Online / Offline
                         </th>
                         <th className="text-right py-3 px-4 font-bold">
-                          Total Earned
+                          Total Recorded
                         </th>
                         <th className="text-right py-3 px-4 font-bold">Paid</th>
                         <th className="text-right py-3 px-4 font-bold">
@@ -1690,6 +1725,9 @@ export default function AdminCommissionPayments() {
                         {typeof log.details?.reason === "string"
                           ? ` · Reason: ${log.details.reason}`
                           : ""}
+                        {typeof log.details?.discountEvidence === "string" && (
+                          <span className="break-all"> · Discount review {log.details.discountEvidence}</span>
+                        )}
                         {typeof log.details?.transactionReference === "string"
                           ? ` · Ref: ${log.details.transactionReference}`
                           : ""}
@@ -1769,6 +1807,9 @@ export default function AdminCommissionPayments() {
               <strong>{fmtNaira(approveTarget?.totalAmount)}</strong> to{" "}
               <strong>{approveTarget?.agentName}</strong> initiated by{" "}
               {approveTarget?.processedByName}.
+              {approveTarget?.discountEvidence && <span className="mt-2 block break-all font-bold">
+                Check the agent discount review before approving · {approveTarget.discountEvidence}
+              </span>}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">

@@ -1,3 +1,4 @@
+import { creditLedger } from "../payments/financeReview";
 import { randomUUID } from "node:crypto";
 import {
   and,
@@ -730,6 +731,7 @@ export interface RecordPaymentAllocationInput {
 }
 
 export interface RecordCommissionPaymentInput {
+  discountEvidence?: string;
   agentId: string;
   allocations: RecordPaymentAllocationInput[];
   paymentMethod: string;
@@ -777,25 +779,14 @@ async function checkOnlineSources(tx: Tx, ids: string[]) {
     ORDER BY c.id
     FOR SHARE
   `);
-  const invalid = await tx.execute(sql`
-    SELECT r.id FROM commission_records r
-    LEFT JOIN commissions c ON c.id = r.source_commission_id
-    LEFT JOIN bookings b ON b.id = r.booking_id
-    LEFT JOIN agents a ON a.id = r.agent_id
-    LEFT JOIN packages p ON p.id = b.package_id
-    WHERE r.id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})
-      AND r.booking_type = 'online'
-      AND (b.id IS NULL OR b.status = 'cancelled' OR b.is_archived = true OR c.id IS NULL
-        OR c.agent_id <> r.agent_id OR c.booking_id <> r.booking_id
-        OR c.amount <> r.commission_amount OR c.status <> 'pending'
-        OR (a.commission_type = 'percentage' AND a.commission_rate > 100)
-        OR (c.amount > b.total_price AND c.amount > p.price * GREATEST(b.pilgrim_count, 1)
-            AND b.pilgrim_type = 'adult' AND p.price > 0))
-    LIMIT 1
+  const review = await tx.execute(sql`
+    SELECT id,reason,possible_discount FROM (${payoutReview}) checked
+      WHERE id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})
   `);
-  if (invalid.rows.length) throw new CommissionServiceError(409,
-    "The booking or commission needs finance review before payout. Check the source amount, booking status and agent rate.",
+  if (review.rows.length !== ids.length || review.rows.some(row => row.reason != null)) throw new CommissionServiceError(409,
+    "The booking or commission needs finance review before payout. Check verified payments, booking status and the commission source.",
     "COMMISSION_SOURCE_CHANGED");
+  return review.rows.some(row => row.possible_discount === true);
 }
 
 export async function recordCommissionPayment(
@@ -866,6 +857,7 @@ export async function recordCommissionPayment(
     cashVoucherNumber: input.cashVoucherNumber?.trim() || null,
   };
   const { cashVoucherNumber } = submittedDetails;
+  const discountEvidence = input.discountEvidence?.trim() || null;
   const requestedAuthorizer = input.authorizedBy?.trim() || null;
 
   if (
@@ -913,7 +905,7 @@ export async function recordCommissionPayment(
             ),
           });
           const originalDetails = originalAudit?.details as
-            | { requestedAuthorizer?: string | null }
+            | { requestedAuthorizer?: string | null; discountEvidence?: string | null }
             | undefined;
           const existingAllocs = await tx
             .select({
@@ -943,6 +935,7 @@ export async function recordCommissionPayment(
               txRef?.toLowerCase() ||
             (Object.keys(submittedDetails) as (keyof typeof submittedDetails)[])
               .some((key) => existingByKey[key] !== submittedDetails[key]) ||
+            (originalDetails?.discountEvidence ?? null) !== discountEvidence ||
             (originalDetails?.requestedAuthorizer !== undefined &&
               originalDetails.requestedAuthorizer !== requestedAuthorizer) ||
             (input.paymentDate &&
@@ -1080,7 +1073,10 @@ export async function recordCommissionPayment(
         }
       }
 
-      await checkOnlineSources(tx, sortedIds);
+      if (await checkOnlineSources(tx, sortedIds) && !discountEvidence)
+        throw new CommissionServiceError(409,
+          "Check that the agent did not already receive this commission as a discount. Enter the internal evidence reference.",
+          "DISCOUNT_REVIEW_REQUIRED");
 
       // 6. Determine workflow status (pending_verification vs completed)
       const thresholdKobo = toKobo(settings.approvalThresholdAmount);
@@ -1210,6 +1206,7 @@ export async function recordCommissionPayment(
           cashVoucherNumber,
           status: paymentStatus,
           requestedAuthorizer,
+          discountEvidence,
           authorizedByName,
           allocations: normalizedAllocations.map((a) => ({
             commissionRecordId: a.commissionRecordId,
@@ -1294,7 +1291,16 @@ export async function approveCommissionPayment(
       `);
     }
 
-    await checkOnlineSources(tx, recordIds);
+    if (await checkOnlineSources(tx, recordIds)) {
+      const submission = await tx.query.commissionPaymentAuditLogsTable.findFirst({
+        where: and(eq(commissionPaymentAuditLogsTable.paymentId, paymentId),
+          eq(commissionPaymentAuditLogsTable.action, "payment_initiated")),
+      });
+      if (!(submission?.details as { discountEvidence?: string } | undefined)?.discountEvidence)
+        throw new CommissionServiceError(409,
+          "Discount evidence is missing. Cancel this request and resubmit with a supporting reference.",
+          "DISCOUNT_REVIEW_REQUIRED");
+    }
     const now = new Date();
     await tx
       .update(commissionPaymentsTable)
@@ -1497,6 +1503,64 @@ export async function reconcileCommissionPayment(
   });
 }
 
+// Same classification at display, submission and approval. No catalogue repricing.
+const waitingReason = "Waiting for full payment and confirmation";
+const payoutReview = sql`
+  SELECT r.id, r.status, r.commission_amount, r.amount_paid, r.pending_verification_amount,
+    COALESCE(r.booking_type='online' AND
+      b.total_price+r.commission_amount=p.price*b.pilgrim_count,false) AS possible_discount,
+    CASE
+      WHEN r.status='cancelled' THEN 'Commission cancelled'
+      WHEN r.amount_paid+r.pending_verification_amount>r.commission_amount THEN 'Allocation exceeds commission'
+      WHEN r.booking_type='offline' THEN NULL
+      WHEN b.id IS NULL OR b.status='cancelled' OR b.is_archived THEN 'Booking cancelled, archived or missing'
+      WHEN c.id IS NULL OR a.id IS NULL OR c.agent_id<>r.agent_id OR c.booking_id<>r.booking_id
+        OR b.agent_id IS DISTINCT FROM r.agent_id OR c.amount<>r.commission_amount
+        OR c.status::text<>CASE WHEN r.status='paid' THEN 'paid' ELSE 'pending' END
+        OR (a.commission_type='percentage' AND a.commission_rate>100)
+        OR (c.amount>b.total_price AND c.amount>p.price*GREATEST(b.pilgrim_count,1)
+          AND b.pilgrim_type='adult' AND p.price>0) THEN 'Commission source needs review'
+      WHEN t.duplicate THEN 'Repeated bank reference'
+      WHEN t.test_payment THEN 'Paystack test credit'
+      WHEN t.missing_proof THEN 'Missing Paystack settlement'
+      WHEN b.amount_paid IS DISTINCT FROM t.verified OR b.amount_paid>b.total_price
+        OR b.total_price<=0 THEN 'Booking credit needs review'
+      WHEN t.awaiting>0 AND t.awaiting+t.verified>b.total_price THEN 'Pending payments exceed the balance'
+      WHEN b.status NOT IN ('confirmed','completed') OR t.verified<b.total_price THEN ${waitingReason}::text
+      ELSE NULL
+    END reason
+  FROM commission_records r LEFT JOIN commissions c ON c.id=r.source_commission_id
+  LEFT JOIN bookings b ON b.id=r.booking_id LEFT JOIN agents a ON a.id=r.agent_id
+  LEFT JOIN packages p ON p.id=b.package_id LEFT JOIN (${creditLedger}) t ON t.id=b.id
+`;
+
+async function holdReasons(ids: string[]) {
+  if (!ids.length) return new Map<string,string | null>();
+  const rows = await db.execute(sql`SELECT id,reason FROM (${payoutReview}) checked
+    WHERE id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`);
+  return new Map(rows.rows.map(row => [String(row.id), row.reason == null ? null : String(row.reason)]));
+}
+
+async function payoutTotals() {
+  const result = await db.execute(sql`
+    SELECT
+      coalesce(sum(amount_paid + CASE WHEN reason IS NOT NULL THEN 0
+        WHEN possible_discount THEN pending_verification_amount ELSE commission_amount-amount_paid END),0) earned,
+      coalesce(sum(available) FILTER (WHERE reason IS NULL AND NOT possible_discount),0) eligible,
+      coalesce(sum(available) FILTER (WHERE reason IS NULL AND possible_discount),0) discount,
+      coalesce(sum(available) FILTER (WHERE reason=${waitingReason}),0) waiting,
+      coalesce(sum(available) FILTER (WHERE reason<>${waitingReason}),0) disputed,
+      coalesce(sum(pending_verification_amount),0) reserved
+    FROM (
+      SELECT *, greatest(commission_amount-amount_paid-pending_verification_amount,0) available
+      FROM (${payoutReview}) checked WHERE status<>'cancelled'
+    ) balances
+  `);
+  const row = result.rows[0];
+  return { earned:Number(row.earned), eligible:Number(row.eligible), discount:Number(row.discount), waiting:Number(row.waiting),
+    disputed:Number(row.disputed), reserved:Number(row.reserved) };
+}
+
 // The current catalogue price is a review signal only. It may have changed
 // since booking and must never be used to recompute an existing entitlement.
 const bookingReviewFields = {
@@ -1513,6 +1577,7 @@ function serializeCommissionRecord(
     "id" | "businessName" | "contactPerson" | "agentCode" | "email" | "phone"
   > | null,
   review?: { cancelled: boolean; possibleDiscount: boolean },
+  hold?: string | null,
 ) {
   const commissionAmount = Number(r.commissionAmount);
   const amountPaid = Number(r.amountPaid);
@@ -1522,13 +1587,15 @@ function serializeCommissionRecord(
   );
   const sourceChanged = r.bookingType === "online" && !r.sourceCommissionId;
   const bookingCancelled = r.bookingType === "online" && !!review?.cancelled;
-  const availableToPay = sourceChanged || bookingCancelled || r.status === "cancelled"
+  const payoutHold = r.bookingType === "online" && hold === undefined ? "Refresh to check eligibility" : hold ?? null;
+  const availableToPay = payoutHold || sourceChanged || bookingCancelled || r.status === "cancelled"
     ? 0
     : fromKobo(Math.max(0, toKobo(outstandingBalance) - toKobo(pendingVerificationAmount)));
   return {
     id: r.id,
     commissionReference: r.commissionReference,
     bookingCancelled,
+    payoutHold,
     possibleDiscount: r.bookingType === "online" && !!review?.possibleDiscount,
     sourceCommissionId: r.sourceCommissionId,
     bookingType: r.bookingType as "online" | "offline",
@@ -1678,6 +1745,7 @@ export async function getDashboardSummary() {
   const offlineRow = (typeStats.rows as any[]).find((x) => x.booking_type === "offline");
 
   return {
+    payoutTotals: await payoutTotals(),
     cancelledBookingCount: Number(bookingStats.rows[0]?.cancelled_count ?? 0),
     cancelledBookingCommission: Number(bookingStats.rows[0]?.cancelled_total ?? 0),
     unpaidBookingCount: Number(bookingStats.rows[0]?.unpaid_count ?? 0),
@@ -1725,6 +1793,7 @@ export async function getDashboardSummary() {
 }
 
 export interface ListCommissionRecordsFilters {
+  eligibility?: string;
   agentId?: string;
   bookingReference?: string;
   search?: string;
@@ -1759,6 +1828,16 @@ export async function listCommissionRecords(
   }
   if (filters.bookingType && filters.bookingType !== "all") {
     conditions.push(eq(commissionRecordsTable.bookingType, filters.bookingType));
+  }
+  if (["eligible","discount","waiting","disputed","reserved"].includes(filters.eligibility ?? "")) {
+    const match = filters.eligibility === "eligible" ? sql`reason IS NULL AND NOT possible_discount` :
+      filters.eligibility === "discount" ? sql`reason IS NULL AND possible_discount` :
+      filters.eligibility === "waiting" ? sql`reason=${waitingReason}` : sql`reason<>${waitingReason}`;
+    conditions.push(sql`${commissionRecordsTable.id} IN (
+      SELECT id FROM (${payoutReview}) reviewed WHERE status<>'cancelled' AND
+      ${filters.eligibility === "reserved" ? sql`pending_verification_amount>0` :
+        sql`commission_amount>amount_paid+pending_verification_amount AND ${match}`}
+    )`);
   }
   if (filters.bookingReference?.trim()) {
     const q = `%${filters.bookingReference.trim().toLowerCase()}%`;
@@ -1855,6 +1934,7 @@ export async function listCommissionRecords(
   ]);
 
   const recordIds = rows.map((r) => r.record.id);
+  const holds = await holdReasons(recordIds);
   const paymentRows = recordIds.length
     ? await db
         .select({
@@ -1898,7 +1978,7 @@ export async function listCommissionRecords(
 
   return {
     records: rows.map((row) => ({
-      ...serializeCommissionRecord(row.record, row.agent, row),
+      ...serializeCommissionRecord(row.record, row.agent, row, holds.get(row.record.id)),
       payments: paymentsByRecord.get(row.record.id) || [],
     })),
     total: Number(countRes[0]?.count || 0),
@@ -1960,7 +2040,7 @@ export async function getCommissionRecordDetail(recordId: string) {
     .orderBy(desc(commissionPaymentAuditLogsTable.createdAt));
 
   return {
-    record: serializeCommissionRecord(row[0].record, row[0].agent, row[0]),
+    record: serializeCommissionRecord(row[0].record, row[0].agent, row[0], (await holdReasons([recordId])).get(recordId)),
     payments: allocations.map((a) => ({
       ...a.payment,
       totalAmount: Number(a.payment.totalAmount),
@@ -2044,6 +2124,11 @@ export async function listCommissionPayments(
     db
       .select({
         payment: commissionPaymentsTable,
+        discountEvidence: sql<string | null>`(
+          SELECT log.details->>'discountEvidence' FROM commission_payment_audit_logs log
+          WHERE log.payment_id=${commissionPaymentsTable.id} AND log.action IN ('payment_initiated','payment_completed')
+          LIMIT 1
+        )`,
         agentName: agentsTable.businessName,
         agentCode: agentsTable.agentCode,
       })
@@ -2091,6 +2176,7 @@ export async function listCommissionPayments(
       totalAmount: Number(r.payment.totalAmount),
       agentName: r.agentName || "Unknown Agent",
       agentCode: r.agentCode || null,
+      discountEvidence: r.discountEvidence,
       allocations: allocMap.get(r.payment.id) || [],
     })),
     total: Number(countRes[0]?.count || 0),
@@ -2246,6 +2332,7 @@ export async function getAgentCommissionStatement(
     allocByPayment.set(a.paymentId, list);
   }
 
+  const holds = await holdReasons(recordRows.map(row => row.record.id));
   const activeRecords = records.filter((r) => r.status !== "cancelled");
   const totalEarnedKobo = activeRecords.reduce((s, r) => s + toKobo(r.commissionAmount), 0);
   const totalPaidKobo = activeRecords.reduce((s, r) => s + toKobo(r.amountPaid), 0);
@@ -2292,7 +2379,7 @@ export async function getAgentCommissionStatement(
       recordsCount: activeRecords.length,
       completedPaymentsCount: payments.filter((p) => p.status === "completed").length,
     },
-    records: recordRows.map((row) => serializeCommissionRecord(row.record, agent, row)),
+    records: recordRows.map((row) => serializeCommissionRecord(row.record, agent, row, holds.get(row.record.id))),
     payments: payments.map((p) => ({
       ...p,
       totalAmount: Number(p.totalAmount),

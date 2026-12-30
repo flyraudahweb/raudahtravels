@@ -49,6 +49,7 @@ export interface CommissionAccessInfo {
 }
 
 export interface CommissionDashboardSummary {
+  payoutTotals?: { earned: number; eligible: number; discount: number; waiting: number; disputed: number; reserved: number };
   cancelledBookingCount: number;
   cancelledBookingCommission: number;
   unpaidBookingCount: number;
@@ -96,6 +97,7 @@ export interface CommissionRecordPaymentRef {
 }
 
 export interface CommissionRecordItem {
+  payoutHold?: string | null;
   possibleDiscount?: boolean;
   bookingCancelled?: boolean;
   id: string;
@@ -140,6 +142,7 @@ export interface CommissionPaymentAllocationItem {
 }
 
 export interface CommissionPaymentItem {
+  discountEvidence?: string | null;
   id: string;
   paymentNumber: string;
   agentId: string;
@@ -430,12 +433,14 @@ export function exportCommissionRecords(
     "Customer / Passenger": r.customerName || "",
     "Package / Service": r.packageOrService || "",
     "Booking Amount (NGN)": r.bookingAmount,
-    "Commission Earned (NGN)": r.commissionAmount,
+    "Commission Recorded (NGN)": r.commissionAmount,
+    "Eligible (NGN)": r.possibleDiscount ? 0 : r.availableToPay,
+    "Payout hold": r.payoutHold || (r.possibleDiscount && r.availableToPay > 0 ? "Check discount" : ""),
     "Amount Paid (NGN)": r.amountPaid,
     "Pending Verification (NGN)": r.pendingVerificationAmount,
     "Outstanding Balance (NGN)": r.outstandingBalance,
     Status: statusLabel(r.status),
-    "Earning Date": fmtDate(r.earnedAt),
+    "Recorded Date": fmtDate(r.earnedAt),
     Notes: r.notes || "",
   }));
 
@@ -513,7 +518,7 @@ export function exportCommissionReportWorkbook(report: CommissionReportData) {
       Agent: a.businessName,
       "Agent Code": a.agentCode || "",
       "Unpaid Records": a.unpaidRecords,
-      "Total Earned (NGN)": a.totalEarned,
+      "Total Recorded (NGN)": a.totalEarned,
       "Total Paid (NGN)": a.totalPaid,
       "Pending Verification (NGN)": a.pendingVerification,
       "Outstanding Balance (NGN)": a.outstandingBalance,
@@ -553,7 +558,7 @@ export function exportCommissionReportWorkbook(report: CommissionReportData) {
       "Booking Type": o.bookingType === "online" ? "Online Platform" : "Offline / Manual",
       Records: o.recordsCount,
       "Booking Volume (NGN)": o.totalBookingAmount,
-      "Commission Earned (NGN)": o.totalEarned,
+      "Commission Recorded (NGN)": o.totalEarned,
       "Commission Paid (NGN)": o.totalPaid,
       "Outstanding (NGN)": o.totalOutstanding,
     })),
@@ -584,7 +589,7 @@ export function exportAgentStatementExcel(statement: AgentCommissionStatement) {
         Metric: "Statement Period",
         Value: `${statement.period.dateFrom ? fmtDate(statement.period.dateFrom) : "All Time"} to ${statement.period.dateTo ? fmtDate(statement.period.dateTo) : "Present"}`,
       },
-      { Metric: "Total Commission Earned (NGN)", Value: statement.summary.totalCommissionEarned },
+      { Metric: "Total Commission Recorded (NGN)", Value: statement.summary.totalCommissionEarned },
       { Metric: "Total Commission Paid (NGN)", Value: statement.summary.totalCommissionPaid },
       { Metric: "Pending Verification (NGN)", Value: statement.summary.pendingVerificationAmount },
       { Metric: "Outstanding Balance (NGN)", Value: statement.summary.outstandingBalance },
@@ -600,11 +605,13 @@ export function exportAgentStatementExcel(statement: AgentCommissionStatement) {
         Type: r.bookingType === "online" ? "Online" : "Offline",
         Customer: r.customerName || "",
         "Booking Amount (NGN)": r.bookingAmount,
-        "Commission Earned (NGN)": r.commissionAmount,
+        "Commission Recorded (NGN)": r.commissionAmount,
+        "Eligible (NGN)": r.possibleDiscount ? 0 : r.availableToPay,
+        "Payout hold": r.payoutHold || (r.possibleDiscount && r.availableToPay > 0 ? "Check discount" : ""),
         "Paid (NGN)": r.amountPaid,
         "Outstanding (NGN)": r.outstandingBalance,
         Status: statusLabel(r.status),
-        "Earned Date": fmtDate(r.earnedAt),
+        "Recorded Date": fmtDate(r.earnedAt),
       })),
     ),
     "Commissions",
@@ -721,7 +728,7 @@ export function downloadAgentCommissionStatementPdf(
     bodyStyles: { fontSize: 9.5, fontStyle: "bold", textColor: [15, 23, 42] },
     head: [
       [
-        "Total Earned",
+        "Total Recorded",
         "Total Paid",
         "Pending Verification",
         "Outstanding Balance",
@@ -742,7 +749,7 @@ export function downloadAgentCommissionStatementPdf(
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(28, 31, 102);
-  doc.text("1. Commission Earnings & Balances", 14, afterKpiY);
+  doc.text("1. Commission Records & Balances", 14, afterKpiY);
 
   autoTable(doc, {
     startY: afterKpiY + 3,
@@ -756,8 +763,8 @@ export function downloadAgentCommissionStatementPdf(
         "Booking Ref",
         "Type",
         "Customer",
-        "Earned Date",
-        "Earned",
+        "Recorded Date",
+        "Recorded",
         "Paid",
         "Balance",
         "Status",
@@ -774,7 +781,7 @@ export function downloadAgentCommissionStatementPdf(
             fmtPdfNgn(r.commissionAmount),
             fmtPdfNgn(r.amountPaid),
             fmtPdfNgn(r.outstandingBalance),
-            statusLabel(r.status),
+            r.payoutHold ? `${statusLabel(r.status)} - on hold` : r.possibleDiscount && r.availableToPay > 0 ? "Check discount" : statusLabel(r.status),
           ])
         : [["No commission records in this period", "", "", "", "", "", "", "", ""]],
   });
@@ -856,7 +863,7 @@ export function downloadCommissionFinancialReportPdf(
     theme: "striped",
     styles: { fontSize: 8.5, cellPadding: 2.5 },
     headStyles: { fillColor: [28, 31, 102] },
-    head: [["Channel", "Records", "Booking Value", "Commission Earned", "Paid", "Outstanding"]],
+    head: [["Channel", "Records", "Booking Value", "Commission Recorded", "Paid", "Outstanding"]],
     body:
       report.onlineVsOffline.length > 0
         ? report.onlineVsOffline.map((o) => [
@@ -909,7 +916,7 @@ export function downloadCommissionFinancialReportPdf(
     theme: "striped",
     styles: { fontSize: 8.5, cellPadding: 2.5 },
     headStyles: { fillColor: [180, 83, 9] },
-    head: [["Agent", "Unpaid Records", "Earned", "Paid", "Pending Verif.", "Outstanding"]],
+    head: [["Agent", "Unpaid Records", "Recorded", "Paid", "Pending Verif.", "Outstanding"]],
     body:
       report.outstandingByAgent.length > 0
         ? report.outstandingByAgent.map((a) => [

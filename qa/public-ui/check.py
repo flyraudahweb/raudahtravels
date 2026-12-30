@@ -93,7 +93,7 @@ def run_case(browser, build, out, size, case, baseline_only):
             return route.abort()
         if case in admin_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/") and req.method == "GET":
             calls.append(url.path)
-            reply = admin_cases.response(case, url.path, PACKAGES[0])
+            reply = admin_cases.response(case, url.path, PACKAGES[0], url.query)
             if reply is not None:
                 return route.fulfill(json=reply)
         if case in agent_cases.CASES and url.netloc == "localhost:4187" and url.path.startswith("/api/"):

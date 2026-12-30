@@ -28,7 +28,16 @@ CASES = {
 }
 
 
-def response(case, path, package):
+def response(case, path, package, query=""):
+    if case == "cashbook" and path == "/api/payments/review":
+        if "month=" in query:
+            return dict(checked=1, pages=2, mode="test", issues=[
+                dict(reference="TEST-PAY-2" if "page=2" in query else "TEST-PAY-1",
+                     reason="Success without local settlement", currency="NGN", amount=1000,
+                     status="success", requested=1000)])
+        return dict(total=1, canReviewProvider=True, rows=[
+            dict(reference="QA001", reasons=["Saved credit differs"], verified="0",
+                 amount_paid="2000", total_price="4000", awaiting="0")])
     if case == "followups" and path == "/api/package-followups/config":
         return dict(enabled=True)
     if case == "followups" and path == "/api/package-followups":
@@ -87,13 +96,16 @@ def response(case, path, package):
                       agentName="Sample agency", customerName="Aminah Sample", commissionReference="C-0001",
                       bookingReference="QA001", earnedAt=booking["createdAt"], packageOrService=package["name"],
                       commissionAmount=100000, amountPaid=0, outstandingBalance=100000,
-                      pendingVerificationAmount=0, availableToPay=100000)
+                      pendingVerificationAmount=0, availableToPay=0, payoutHold="Booking credit needs review")
         if path.startswith(base):
             return {
-                base + "/access": dict(access=dict(canView=True, canRecord=False, canApprove=False, roleLabel="Viewer")),
+                base + "/access": dict(access=dict(canView=True, canRecord=True, canApprove=False, roleLabel="Finance"),
+                                       settings=dict(approvalWorkflowEnabled=False, customPaymentMethods=[])),
                 base + "/dashboard": dict(totalCommissionEarned=100000, totalCommissionAwaitingPayment=100000,
+                                            payoutTotals=dict(earned=0, eligible=0, discount=100000, waiting=0, disputed=100000, reserved=0),
                                             byBookingType=dict(online=dict(earned=100000), offline=dict(earned=0))),
-                base + "/records": dict(records=[record], total=1, totalPages=1),
+                base + "/records": dict(records=[record, dict(record, id="check", commissionReference="C-0002",
+                    bookingReference="QA002", possibleDiscount=True, payoutHold=None, availableToPay=100000)], total=2, totalPages=1),
                 base + "/records/rec": dict(record=record, payments=[], auditLogs=[]),
                 base + "/staff-options": dict(staff=[]),
                 base + "/agents": dict(agents=[]),
@@ -209,11 +221,26 @@ def exercise(case, page, visit, snap, calls, mobile):
         visit("/admin/commission-payments", "button:has-text('Details')")
         page.get_by_role("button", name="Details", exact=True).first.click()
         panel("Commission Record Detail", "record")
+        expect(page.get_by_role("dialog")).to_contain_text("Booking credit needs review")
         expect(page.get_by_role("dialog")).to_contain_text("100,000")
-        expect(page.get_by_text("Record an existing payout")).to_have_count(0)
+        expect(page.get_by_role("dialog").get_by_text("Record an existing payout")).to_have_count(0)
+        dismiss()
+        page.get_by_role("button", name="Record an existing payout", exact=True).click()
+        submit = page.get_by_role("dialog").get_by_role("button", name="Record payout", exact=False)
+        expect(submit).to_be_disabled()
+        page.get_by_label("Agent discount review", exact=False).fill("FIN-2041")
+        expect(submit).to_be_enabled()
         dismiss()
     elif case == "cashbook":
         visit("/admin/payments", "button:has-text('Outstanding Balances')")
+        page.get_by_role("button", name="Review payments", exact=True).click()
+        expect(page.get_by_text("Saved credit differs")).to_be_visible()
+        page.get_by_role("button", name="Check Paystack", exact=True).click()
+        expect(page.get_by_text("TEST-PAY-1")).to_be_visible()
+        page.get_by_role("button", name="Next", exact=True).first.click()
+        expect(page.get_by_text("TEST-PAY-2")).to_be_visible()
+        page.get_by_role("button", name="Find payments", exact=True).click()
+        expect(page.locator('input[value="QA001"]').first).to_be_visible()
         page.get_by_role("button", name="Outstanding Balances").click()
         page.get_by_title("View History").first.click(timeout=5000)
         panel("Payment History", "history")

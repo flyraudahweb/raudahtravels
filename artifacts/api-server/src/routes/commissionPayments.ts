@@ -213,6 +213,7 @@ const offlineCommissionSchema = z.object({
 });
 
 const recordPaymentSchema = z.object({
+  discountEvidence: z.string().trim().min(4).max(100).regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._/-]*$/, "Use an internal document reference").optional(),
   agentId: z.string().min(1, "Agent is required"),
   allocations: z
     .array(
@@ -327,6 +328,7 @@ router.get(
     try {
       const q = req.query as Record<string, string | undefined>;
       const result = await listCommissionRecords({
+        eligibility: q.eligibility,
         agentId: q.agentId,
         bookingReference: q.bookingReference,
         search: q.search,
@@ -653,6 +655,10 @@ router.get("/agent/commission-statement", async (req, res) => {
     // Omit internal reconciliation notes from agent self-service view
     return res.json({
       ...statement,
+      records: statement.records.map(r => ({
+        ...r, availableToPay: r.possibleDiscount ? 0 : r.availableToPay,
+        payoutHold: r.payoutHold || (r.possibleDiscount && r.availableToPay > 0) ? "Awaiting finance review" : null,
+      })),
       payments: statement.payments.map((p) => ({
         id: p.id,
         paymentNumber: p.paymentNumber,

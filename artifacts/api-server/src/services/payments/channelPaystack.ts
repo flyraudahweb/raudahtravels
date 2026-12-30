@@ -1,3 +1,4 @@
+import { creditMatches, balanceReviewMessage } from "./financeReview";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { bookingsTable, db, paymentsTable } from "@workspace/db";
@@ -112,6 +113,7 @@ export async function createChannelPaystackPaymentLink(
     if (!canPayPackage(freshBooking) || freshBooking.userId !== booking.userId) {
       throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
     }
+    if (!await creditMatches(tx, freshBooking)) throw new ChannelPaystackError(balanceReviewMessage, 409);
     const fullBalanceKobo = packageBalanceKobo(freshBooking);
     if (fullBalanceKobo <= 0) {
       throw new ChannelPaystackError("This booking is already paid in full.", 409);

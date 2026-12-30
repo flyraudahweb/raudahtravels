@@ -81,6 +81,8 @@ export function RecordCommissionPaymentDialog({
   const [cashRecipientName, setCashRecipientName] = useState("");
   const [cashVoucherNumber, setCashVoucherNumber] = useState("");
   const [authorizedBy, setAuthorizedBy] = useState("self");
+  const [discountEvidence, setDiscountEvidence] = useState("");
+  const needsReview = records.some(record => record.possibleDiscount);
   const [description, setDescription] = useState("");
   const [evidenceUrl, setEvidenceUrl] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -104,6 +106,7 @@ export function RecordCommissionPaymentDialog({
       setCashRecipientName(records[0]?.agentContact || records[0]?.agentName || "");
       setCashVoucherNumber("");
       setAuthorizedBy("self");
+      setDiscountEvidence("");
       setDescription("");
       setEvidenceUrl("");
       setIdempotencyKey(
@@ -229,6 +232,7 @@ export function RecordCommissionPaymentDialog({
             paymentMethod === "other" ? customMethodLabel.trim() : undefined,
           paymentDate: parsedDate.toISOString(),
           transactionReference: transactionReference.trim() || undefined,
+          discountEvidence: needsReview ? discountEvidence.trim() : undefined,
           description: description.trim() || undefined,
           evidenceUrl: evidenceUrl || undefined,
           bankName:
@@ -601,6 +605,15 @@ export function RecordCommissionPaymentDialog({
             )}
           </div>
 
+          {needsReview && <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+            <Label htmlFor="discount-evidence" className="font-bold">Agent discount review *</Label>
+            <p>Check the original agreement for each flagged booking. Continue only if the agent did not already receive this commission as a discount.</p>
+            <Input id="discount-evidence" className="bg-white" value={discountEvidence} required minLength={4} maxLength={100}
+              onChange={e => setDiscountEvidence(e.target.value)}
+              placeholder="Internal evidence reference, e.g. FIN-2041" />
+            <p className="text-xs">Use a document or review reference only. Your name and the reference will be recorded in the audit trail.</p>
+          </div>}
+
           {/* Notes */}
           <div className="space-y-1.5">
             <Label className="text-xs font-bold text-[#334155]">
@@ -625,7 +638,7 @@ export function RecordCommissionPaymentDialog({
             </Button>
             <Button
               type="submit"
-              disabled={submitting || uploading || totalBeingPaid <= 0}
+              disabled={submitting || uploading || totalBeingPaid <= 0 || (needsReview && discountEvidence.trim().length < 4)}
               className="bg-[#2D3199] hover:bg-[#1C1F66] text-white"
             >
               {submitting ? (

@@ -1,3 +1,4 @@
+import { creditMatches, balanceReviewMessage, duplicateTransfer, duplicateMessage, paymentReview, reviewPaystackMonth } from "../services/payments/financeReview";
 import { authorizedReceipt, authorizedSlipCheck } from "../services/payments/receiptPdf";
 import { bookingSlipPdf, checkSlip } from "../services/payments/bookingSlipData";
 import { receiptMoney, receiptTime } from "../services/payments/bookingSlip";
@@ -47,7 +48,7 @@ import { sendEmail, escapeEmailText } from "../utils/email";
 import { resolveNotificationEmail } from "../services/payments/packageHolds";
 import { logger } from "../lib/logger";
 import {
-  expiredUnpaidPaystackSession,
+  matchesExpiredPackageAttempt,
   isPaystackReference,
   lookupPaystackTransaction,
   matchesPaystackBinding,
@@ -184,6 +185,29 @@ function toPaymentResponse(p: typeof paymentsTable.$inferSelect) {
 
 
 // ── Payment stats (true aggregates, independent of pagination) ────────────────
+router.get("/payments/review", async (req, res) => {
+  const { userId } = getAuth(req);
+  if (!userId) return res.sendStatus(401);
+  const profile = await getProfileByClerkId(userId);
+  if (!profile || !await hasStaffGrant(profile, "payments")) return res.sendStatus(403);
+  res.set("Cache-Control", "private, no-store");
+  const page = Number(req.query.page ?? 1);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 100000) return res.sendStatus(400);
+  if (req.query.month !== undefined) {
+    const month = req.query.month;
+    if (typeof month !== "string" || !/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return res.sendStatus(400);
+    if (!["admin", "super_admin"].includes(profile.role)) return res.sendStatus(403);
+    const { secretKey } = await getPaystackKeys();
+    if (!packagePaystackMode(secretKey)) return res.sendStatus(503);
+    try {
+      return res.json(await reviewPaystackMonth(secretKey, month, page));
+    } catch {
+      return res.status(502).json({error:"Could not reconcile this Paystack page. Retry later."});
+    }
+  }
+  return res.json({ ...await paymentReview((page-1)*50), canReviewProvider: ["admin","super_admin"].includes(profile.role) });
+});
+
 router.get("/payments/stats", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
@@ -469,6 +493,7 @@ router.post("/payments", async (req, res) => {
     }
 
     const amountKobo = Math.round(parsedAmount * 100);
+    if (!await creditMatches(tx, booking)) return { errorStatus: 409 as const, error: balanceReviewMessage };
     const balanceKobo = packageBalanceKobo(booking);
     if (amountKobo > balanceKobo) {
       const outstandingBalance = Math.max(0, balanceKobo) / 100;
@@ -660,6 +685,8 @@ router.put("/payments/:id/verify", async (req, res) => {
       if (!currentBooking || !canPayPackage(currentBooking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(currentBooking))
         return "This payment exceeds the available balance or the booking can no longer accept payment.";
+      if (!await creditMatches(tx, currentBooking)) return balanceReviewMessage;
+      if (await duplicateTransfer(tx, current.method, current.reference, current.id)) return duplicateMessage;
       if (!await retireExpiredPackageCheckouts(tx, [candidate.bookingId], undefined, preProbed))
         return "Resolve the open Paystack payment before verifying another payment.";
     }
@@ -936,6 +963,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
       }
       if (!canPayPackage(booking))
         throw new OnlinePaymentError("This booking cannot accept payment");
+      if (!await creditMatches(tx, booking)) throw new OnlinePaymentError(balanceReviewMessage, 409);
       const balance = packageBalanceKobo(booking);
       if (!Number.isSafeInteger(balance) || balance <= 0)
         throw new OnlinePaymentError("No outstanding balance on this booking");
@@ -1049,14 +1077,16 @@ router.post("/payments/paystack/initialize", async (req, res) => {
         notifyOnlinePayment(result, payment.reference!);
         return res.json(packageSettlementResponse(result));
       }
-      if (gateway && !matchesPaystackBinding(gateway, packageBinding(payment, verificationMode)))
-        throw new OnlinePaymentError("The previous payment does not match this package booking.");
       const previousTimeout = await getCachedPaystackSessionTimeout(verificationKey);
       const wasPublished = attempt.action === "check_published";
       const legacyAttempt = attempt.action === "check_legacy";
-      const canReplace = expiredUnpaidPaystackSession(
-        gateway, verificationMode, previousTimeout, payment.checkoutExpiresAt, payment.createdAt,
+      const binding = packageBinding(payment, verificationMode);
+      const canReplace = matchesExpiredPackageAttempt(
+        gateway, binding, previousTimeout, payment.checkoutExpiresAt, payment.createdAt,
       );
+      if (gateway && !canReplace && (!matchesPaystackBinding(gateway, binding) ||
+          gateway.paid_at != null || gateway.paidAt != null))
+        throw new OnlinePaymentError("This payment needs review. Please contact support before paying again.");
       if (wasPublished && !canReplace) {
         const startedAt = Date.parse(gateway?.created_at ?? gateway?.createdAt);
         const sessionActive = payment.checkoutExpiresAt
@@ -1070,7 +1100,8 @@ router.post("/payments/paystack/initialize", async (req, res) => {
             const [latest] = await tx.select().from(bookingsTable)
               .where(eq(bookingsTable.id, bookingId)).for("update");
             if (!latest || !canPayPackage(latest) || packageBalanceKobo(latest) !== attempt.balance ||
-                latest.userId !== attempt.ownerId || latest.agentId !== attempt.agentId) return;
+                latest.userId !== attempt.ownerId || latest.agentId !== attempt.agentId ||
+                !await creditMatches(tx, latest)) return;
             return tx.query.paymentsTable.findFirst({
               where: and(eq(paymentsTable.id, payment.id), eq(paymentsTable.status, payment.status),
                 eq(paymentsTable.bookingId, bookingId), eq(paymentsTable.userId, profile.id),
@@ -1109,6 +1140,8 @@ router.post("/payments/paystack/initialize", async (req, res) => {
           if (
             !booking ||
             !canPayPackage(booking) ||
+            booking.userId !== attempt.ownerId || booking.agentId !== attempt.agentId ||
+            !await creditMatches(tx, booking) ||
             packageBalanceKobo(booking) !== attempt.balance
           )
             throw new OnlinePaymentError(
@@ -2170,6 +2203,9 @@ router.post("/payments/admin-record", async (req, res) => {
             "You can only record payments for your own client bookings",
             403,
           );
+        if (!await creditMatches(tx, lockedBooking)) throw new OnlinePaymentError(balanceReviewMessage, 409);
+        if (shouldVerify && await duplicateTransfer(tx, method, reference))
+          throw new OnlinePaymentError(duplicateMessage, 409);
         if (shouldVerify && !(await retireExpiredPackageCheckouts(tx, [bookingId], undefined, preProbed)))
           throw new OnlinePaymentError(
             "Resolve the open Paystack payment before recording another credit.",
@@ -2663,6 +2699,8 @@ router.put("/payments/:id/restore", async (req, res) => {
       const booking = await tx.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, current.bookingId) });
       if (!booking || !canPayPackage(booking, { allowExpiredPendingHold: true }) ||
           Math.round(Number(current.amount) * 100) > packageBalanceKobo(booking) ||
+          !await creditMatches(tx, booking) ||
+          await duplicateTransfer(tx, current.method, current.reference, current.id) ||
           !await retireExpiredPackageCheckouts(tx, [current.bookingId], undefined, preProbedRestore)) {
         paymentBlocked = true;
         return;

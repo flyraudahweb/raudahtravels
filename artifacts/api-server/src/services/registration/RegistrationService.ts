@@ -1,3 +1,4 @@
+import { duplicateTransfer, duplicateMessage } from "../payments/financeReview";
 import { accountPhone, rolloutStart } from "../../lib/accountPhone";
 import { agentCommission } from "../commissions/rates";
 import { departureAvailable, unavailableDeparture } from "./departure";
@@ -415,6 +416,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
 
     const initialAmountPaid = paymentMethod === "paystack" ? 0 : amountPaidInput;
     if (initialAmountPaid > 0) {
+      if (markVerified && await duplicateTransfer(tx, paymentMethod, input.paymentReference))
+        throw new RegistrationError(duplicateMessage, 409);
       await tx.insert(paymentsTable).values({
         id: randomUUID(),
         bookingId: booking.id,

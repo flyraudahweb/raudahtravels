@@ -1,3 +1,4 @@
+import { creditMatches, balanceReviewMessage } from "./financeReview";
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, isNull, like, sql } from "drizzle-orm";
 import {
@@ -777,6 +778,7 @@ export async function chargeApprovedWalletBooking(params: {
         403,
       );
     }
+    if (!await creditMatches(tx, lockedBooking)) throw new WalletApprovalError(balanceReviewMessage, 409);
     if (!(await retireExpiredPackageCheckouts(tx, [params.bookingId], undefined, preProbed))) {
       throw new WalletApprovalError(
         "Resolve the open Paystack payment before recording another credit.",
@@ -1249,6 +1251,7 @@ export async function payBookingFromOwnAgentWallet(
 
     const parsedAmount = Number((balanceKobo / 100).toFixed(2));
 
+    if (!await creditMatches(tx, lockedBooking)) throw new WalletApprovalError(balanceReviewMessage, 409);
     // 4. Reject if an active unexpired Paystack checkout is already open
     const canProceedWithoutPaystackConflict = await retireExpiredPackageCheckouts(
       tx,

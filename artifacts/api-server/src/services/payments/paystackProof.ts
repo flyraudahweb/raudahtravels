@@ -142,3 +142,18 @@ export function matchesPaystackSignature(body: Buffer, signature: string, secret
   return !!secret && /^[a-f0-9]{128}$/i.test(signature) &&
     timingSafeEqual(createHmac("sha512", secret).update(body).digest(), Buffer.from(signature, "hex"));
 }
+
+// Only for retiring an expired package checkout. Never use this for settlement.
+// Paystack can include a surcharge in amount while retaining the original requested_amount.
+export function matchesExpiredPackageAttempt(
+  proof: any, expected: Binding, timeout: number, expires?: Date | null, initialized?: Date | null,
+): boolean {
+  if (expected.purpose !== "package" || proof?.paid_at != null || proof?.paidAt != null ||
+      !expiredUnpaidPaystackSession(proof, expected.mode, timeout, expires, initialized)) return false;
+  if (matchesPaystackBinding(proof, expected)) return true;
+  return proof.status === "abandoned" && !!expected.packagePaymentId &&
+    !!expires && expires.getTime() <= Date.now() && timeout > 0 &&
+    Number.isSafeInteger(proof.amount) && proof.amount > expected.amountKobo &&
+    proof.requested_amount === expected.amountKobo &&
+    matchesPaystackBinding({ ...proof, amount: proof.requested_amount }, expected);
+}
