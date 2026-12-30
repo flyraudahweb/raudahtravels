@@ -3,9 +3,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -18,6 +24,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @workspace/api-spec run codegen
       - run: pnpm run typecheck
+      - name: Exercise isolated schema, restore and rollback
+        run: node ops/rehearse.mjs
+      - name: Validate monitor alerts and media checksums
+        run: |
+          python3 -B -m unittest discover -s ops/hostinger
+          cd artifacts/raudah-travels/public
+          sha256sum --check --strict ../../../ops/hostinger/media.sha256
       - run: pnpm --filter @workspace/api-server test
       - run: pnpm run build:api
       - run: pnpm run build:frontend

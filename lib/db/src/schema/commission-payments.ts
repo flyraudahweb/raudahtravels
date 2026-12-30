@@ -94,7 +94,7 @@ export const commissionRecordsTable = pgTable(
   (table) => [
     index("commission_records_agent_earned_idx").on(
       table.agentId,
-      table.earnedAt,
+      table.earnedAt.desc().nullsFirst(),
     ),
     index("commission_records_status_idx").on(table.status),
     index("commission_records_booking_type_idx").on(table.bookingType),
@@ -183,11 +183,11 @@ export const commissionPaymentsTable = pgTable(
   (table) => [
     index("commission_payments_agent_date_idx").on(
       table.agentId,
-      table.paymentDate,
+      table.paymentDate.desc().nullsFirst(),
     ),
     index("commission_payments_status_date_idx").on(
       table.status,
-      table.paymentDate,
+      table.paymentDate.desc().nullsFirst(),
     ),
     index("commission_payments_processed_by_idx").on(table.processedBy),
     index("commission_payments_method_idx").on(table.paymentMethod),
@@ -272,7 +272,7 @@ export const commissionPaymentAuditLogsTable = pgTable(
       .notNull(),
   },
   (table) => [
-    index("commission_audit_created_idx").on(table.createdAt),
+    index("commission_audit_created_idx").on(table.createdAt.desc().nullsFirst()),
     index("commission_audit_payment_idx").on(table.paymentId),
     index("commission_audit_record_idx").on(table.commissionRecordId),
     index("commission_audit_agent_idx").on(table.agentId),

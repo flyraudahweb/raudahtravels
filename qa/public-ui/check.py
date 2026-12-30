@@ -323,6 +323,8 @@ def run_case(browser, build, out, size, case, baseline_only):
                 form.locator('input[type="email"]').fill("qa@example.com")
                 form.get_by_text("Send enquiry").click()
                 expect(page.get_by_role("link", name="Open WhatsApp")).to_have_attribute("href", "https://wa.me/2348035378973")
+            if case == "privacy" and not baseline_only:
+                expect(page.locator('main a[href="mailto:contact@flyraudah.com.ng"]')).to_be_visible()
             if case == "terms" and not baseline_only:
                 expect(page.get_by_text("full outstanding balance", exact=False)).to_be_visible()
     except Exception as exc:

@@ -7,6 +7,7 @@ CHANNEL_CASES = {
     "preferences": "Settings shortcuts and draft preservation",
 }
 CASES = {
+    "backup": "Super admin table backup preview",
     "followups": "Support · consented booking callbacks",
     **CHANNEL_CASES,
     "analytics": "Analytics chart and export controls",
@@ -29,6 +30,10 @@ CASES = {
 
 
 def response(case, path, package, query=""):
+    if case == "backup" and path == "/api/admin/backup/tables":
+        return dict(tables=[dict(key="packages",label="Packages",group="Core")])
+    if case == "backup" and path == "/api/admin/backup/history":
+        return dict(history=[])
     if case == "cashbook" and path == "/api/payments/review":
         if "month=" in query:
             return dict(checked=1, pages=2, mode="test", issues=[
@@ -125,7 +130,7 @@ def response(case, path, package, query=""):
                                  email="fixture@example.invalid", walletBalance=0, status="active",
                                  commissionRate=0, createdAt=booking["createdAt"])], total=1)
     return {
-        "/api/auth/profile": dict(id="fixture", role="staff" if staff else "admin",
+        "/api/auth/profile": dict(id="fixture", role="super_admin" if case=="backup" else "staff" if staff else "admin",
                                   fullName="Test Operator", clerkUserId="fixture-user", accountStatus="active"),
         "/api/admin/staff/my-permissions": dict(permissions=["ground_staff" if case == "field" else "register_pilgrim"], specialties=[]),
         "/api/admin/ground-staff": [],
@@ -251,6 +256,13 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.get_by_title("View History").first.click(timeout=5000)
         panel("Payment History", "history")
         dismiss()
+    elif case == "backup":
+        visit("/admin/backup", "text=Drop your backup file here")
+        page.locator('input[type="file"]').set_input_files(dict(name="sample.json",mimeType="application/json",buffer=b"{}"))
+        expect(page.locator('input[name="mode"][value="skip"]')).to_be_checked()
+        expect(page.get_by_role("button",name="Restore Now")).to_be_disabled()
+        page.get_by_role("button",name="Test Run").scroll_into_view_if_needed()
+        snap("backup")
     elif case == "profiles":
         visit("/admin/pilgrims", '[data-testid="row-pilgrim-qa"]')
         page.get_by_test_id("row-pilgrim-qa").click()

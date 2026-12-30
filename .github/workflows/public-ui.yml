@@ -1,20 +1,8 @@
 name: Public UI regression checks
 on:
   pull_request:
-    paths:
-      - "artifacts/raudah-travels/**"
-      - "qa/public-ui/**"
-      - ".github/workflows/public-ui.yml"
-      - "lib/api-client-react/**"
-      - "pnpm-lock.yaml"
   push:
     branches: [main]
-    paths:
-      - "artifacts/raudah-travels/**"
-      - "qa/public-ui/**"
-      - ".github/workflows/public-ui.yml"
-      - "lib/api-client-react/**"
-      - "pnpm-lock.yaml"
   workflow_dispatch:
 
 permissions:
@@ -40,6 +28,10 @@ jobs:
       - run: python -m pip install -r qa/public-ui/requirements.txt
       - run: python -m playwright install --with-deps chromium
       - run: python qa/public-ui/check.py
+      - name: Check film recovery at startup and after seeking
+        env:
+          QA_BROWSER_CHANNEL: chrome
+        run: python qa/public-ui/media_recovery.py
       - name: Save per-commit report and screenshots
         if: always()
         uses: actions/upload-artifact@v4

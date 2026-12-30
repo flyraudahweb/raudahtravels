@@ -1,0 +1,31 @@
+name: Public uptime
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  public-uptime:
+    if: github.event_name == 'workflow_dispatch' || vars.FLYRAUDAH_UPTIME == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check public liveness from outside the VPS
+        working-directory: ops/hostinger
+        run: |
+          python3 -B - <<'PY'
+          import public_check
+          import time
+          for attempt in range(3):
+              if public_check.site_ok():
+                  raise SystemExit(0)
+              if attempt < 2:
+                  time.sleep(10)
+          raise SystemExit("FlyRaudah liveness check failed after three attempts")
+          PY

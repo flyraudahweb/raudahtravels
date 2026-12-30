@@ -288,7 +288,7 @@ function ImportSection() {
   const [file, setFile] = useState<File | null>(null);
   const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
-  const [mode, setMode] = useState<"upsert" | "skip">("upsert");
+  const [mode, setMode] = useState<"upsert" | "skip">("skip");
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState<"dryrun" | "import" | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -310,6 +310,7 @@ function ImportSection() {
 
   const runDryRun = async () => {
     if (!file) return;
+    setDryRunResult(null);
     setLoading("dryrun"); setErrorMsg(null);
     try {
       const form = new FormData();
@@ -328,7 +329,7 @@ function ImportSection() {
   };
 
   const runImport = async () => {
-    if (!file) return;
+    if (!file || !dryRunResult || loading) return;
     setConfirmOpen(false);
     setLoading("import"); setErrorMsg(null);
     try {
@@ -389,7 +390,7 @@ function ImportSection() {
                 <p className="text-sm font-semibold text-[#0F172A] truncate">{file.name}</p>
                 <p className="text-xs text-[#94A3B8]">{formatBytes(file.size)}</p>
               </div>
-              <button onClick={reset} className="p-1.5 rounded-lg hover:bg-[#E2E8F0] text-[#94A3B8] hover:text-[#334155] transition-colors">
+              <button disabled={!!loading} onClick={reset} className="p-1.5 rounded-lg hover:bg-[#E2E8F0] text-[#94A3B8] hover:text-[#334155] transition-colors">
                 <XCircle className="w-4 h-4" />
               </button>
             </div>
@@ -473,7 +474,7 @@ function ImportSection() {
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {([
-                  { value: "upsert", label: "Merge (recommended)", desc: "Overwrite existing records with backup data" },
+                  { value: "upsert", label: "Merge", desc: "Overwrite existing records with backup data" },
                   { value: "skip",   label: "Skip duplicates",      desc: "Keep existing records, only add missing ones" },
                 ] as const).map(opt => (
                   <label key={opt.value}
@@ -486,7 +487,7 @@ function ImportSection() {
                         {mode === opt.value && <div className="w-1.5 h-1.5 rounded-full bg-[#2D3199]" />}
                       </div>
                       <input type="radio" name="mode" value={opt.value} checked={mode === opt.value}
-                        onChange={() => setMode(opt.value)} className="sr-only" />
+                        disabled={!!loading} onChange={() => { setMode(opt.value); setDryRunResult(null); }} className="sr-only" />
                       <span className="text-xs font-bold text-[#334155]">{opt.label}</span>
                     </div>
                     <p className="text-[11px] text-[#94A3B8] ml-5">{opt.desc}</p>
@@ -501,8 +502,7 @@ function ImportSection() {
             <div className="flex items-start gap-2 p-3 bg-amber-50 rounded-xl border border-amber-200">
               <Shield className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs text-amber-700">
-                Restoring will modify live data. Always run a <strong>Test Run</strong> first to preview changes
-                before committing the restore.
+                Restoring changes live records. <strong>Test Run</strong> checks the file structure and checksum. It cannot confirm that every record will import. Use a trusted source and review the selected mode.
               </p>
             </div>
           )}
@@ -520,7 +520,7 @@ function ImportSection() {
                 )}
               </Button>
               <Button onClick={() => setConfirmOpen(true)}
-                disabled={!!loading}
+                disabled={!!loading || !dryRunResult}
                 className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl h-11">
                 {loading === "import" ? (
                   <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Restoring…</>
@@ -780,7 +780,7 @@ export default function AdminBackup() {
         <div>
           <h1 className="text-2xl font-black text-[#0F172A]">Backup & Restore</h1>
           <p className="text-sm text-[#64748B] mt-1">
-            {canRestore ? "Export backups for safekeeping or restore data from an existing backup." : "Export backups for safekeeping."}
+            {canRestore ? "Export selected tables or restore a trusted file. This JSON omits file contents, credentials and some tables. Keep it private." : "Export backups for safekeeping."}
           </p>
         </div>
         <div className="hidden md:flex items-center gap-2 px-3 py-2 bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl">

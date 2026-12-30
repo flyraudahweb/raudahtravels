@@ -138,7 +138,7 @@ export const aiRegistrationSessionsTable = pgTable(
     index("ai_sessions_assistance_idx").on(
       table.needsAssistance,
       table.humanTakeover,
-      table.lastMessageAt,
+      table.lastMessageAt.desc().nullsFirst(),
     ),
   ],
 );

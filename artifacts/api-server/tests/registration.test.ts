@@ -647,6 +647,42 @@ it("serializes competing group reservations on a shared departure and reports ac
   expect(await dbModule.db.transaction(tx=>departureAvailable(tx,packageId,"umrah",id))).toBe(false);
 });
 
+it("restores a checked selection atomically without sending notifications or disabling foreign keys", async () => {
+  const {pool}=dbModule;
+  const url="/admin/backup";
+  expect((await api(url+"/export","POST",{})).status).toBe(403);
+  await pool.query("UPDATE profiles SET role='super_admin' WHERE id=$1",[staffId]);
+  await pool.query(await readFile(path.resolve("../../lib/db/drizzle/0035_package_notices.sql"),"utf8"));
+  await pool.query("INSERT INTO bookings(id,package_id,reference,total_price) VALUES('b',$1,'SAMPLE',25000)",[packageId]);
+  await pool.query("INSERT INTO payments(id,booking_id,method,status,amount) VALUES('t','b','wallet','verified',25000)");
+  await pool.query(`INSERT INTO site_settings(id,key,value) VALUES ('s','smtp_pass','"example"')`);
+  const response=await api(url+"/export","POST",{tables:["packages","bookings","payments","site_settings"]});
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  const snapshot=await response.json();
+  expect(snapshot.data.site_settings).toEqual([]);
+  const restore=async (file:unknown, preview?:boolean)=>{
+    const body=new FormData();
+    body.set("mode","upsert");
+    if(preview!==undefined) body.set("dryRun",String(preview));
+    body.set("file",new Blob([JSON.stringify(file)],{type:"application/json"}),"snapshot.json");
+    return fetch(baseUrl+url+"/import",{headers:{"x-test-user":"test-admin"},method:"POST",body});
+  };
+  await pool.query("DELETE FROM payments; DELETE FROM bookings; UPDATE packages SET name='New name'");
+  expect((await (await restore(snapshot)).json()).dryRun).toBe(true);
+  expect((await restore({...snapshot,data:{payments:[]}},false)).status).toBe(400);
+  await pool.query("ALTER TABLE payments ADD CONSTRAINT test_limit CHECK (amount<100)");
+  expect((await restore(snapshot,false)).status).toBe(409);
+  expect((await pool.query("SELECT name FROM packages")).rows[0].name).toBe("New name");
+  expect((await pool.query("SELECT * FROM bookings")).rowCount).toBe(0);
+  await pool.query("ALTER TABLE payments DROP CONSTRAINT test_limit");
+  expect((await restore(snapshot,false)).status).toBe(200);
+  expect((await pool.query("SELECT amount FROM payments")).rows[0].amount).toBe("25000.00");
+  expect((await pool.query("SELECT * FROM package_notices")).rowCount).toBe(0);
+  expect((await pool.query("SELECT * FROM pg_trigger WHERE tgname LIKE 'package_notice_%' AND tgenabled='O'")).rowCount).toBe(3);
+  expect((await pool.query("SELECT * FROM backup_history WHERE type='import' AND status='completed'")).rowCount).toBe(1);
+});
+
 it("queues current package updates only, deduplicates workers and retries failed wallet receipts",async()=>{
   const pool=dbModule.pool;
   const migration=await readFile(path.resolve("../../lib/db/drizzle/0035_package_notices.sql"),"utf8");

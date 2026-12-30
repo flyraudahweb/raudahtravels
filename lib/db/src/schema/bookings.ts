@@ -7,6 +7,7 @@ import {
   boolean,
   pgEnum,
   json,
+  jsonb,
   date,
   index,
 } from "drizzle-orm/pg-core";
@@ -123,7 +124,7 @@ export const bookingsTable = pgTable("bookings", {
   // Travel preferences
   departureCity: text("departure_city"),
   specialRequests: text("special_requests"),
-  specialRequestAddons: json("special_request_addons").$type<SpecialRequestAddonSnapshot[]>().default([]),
+  specialRequestAddons: jsonb("special_request_addons").$type<SpecialRequestAddonSnapshot[]>().default([]),
   specialRequestTotal: numeric("special_request_total", { precision: 12, scale: 2 }).notNull().default("0"),
 
   // Admin fields

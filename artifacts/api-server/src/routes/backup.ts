@@ -60,7 +60,10 @@ async function requireAdminOnly(req: Request, res: Response, next: NextFunction)
   return next();
 }
 
-router.use("/admin/backup", requireAdminOnly as any);
+router.use("/admin/backup", requireAdminOnly as any, (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 
 function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
   if ((req as any)._backupUser?.role !== "super_admin") {
@@ -99,26 +102,6 @@ function verifyChecksum(data: Record<string, unknown[]>, checksum: string): bool
   return computeChecksum(data) === checksum;
 }
 
-async function exportTable(tableName: string): Promise<unknown[]> {
-  const client = await pool.connect();
-  try {
-    let rows: unknown[];
-    try {
-      const result = await client.query(`SELECT * FROM "${tableName}" ORDER BY created_at ASC NULLS LAST`);
-      rows = result.rows;
-    } catch {
-      const result = await client.query(`SELECT * FROM "${tableName}"`);
-      rows = result.rows;
-    }
-    if (tableName === "site_settings") {
-      return rows.filter(row => !isSensitiveSiteSettingKey((row as Record<string, unknown>)?.key));
-    }
-    return rows;
-  } finally {
-    client.release();
-  }
-}
-
 /* ── GET /api/admin/backup/tables ─────────────────────────────────────────── */
 
 router.get("/admin/backup/tables", (_req, res) => {
@@ -139,32 +122,38 @@ router.get("/admin/backup/history", async (_req, res) => {
 
 router.post("/admin/backup/export", requireSuperAdmin as any, async (req, res) => {
   const user = (req as any)._backupUser;
-  const { tables: requestedTables, label } = req.body as {
+  const { tables: requestedTables, label } = (req.body ?? {}) as {
     tables?: string[];
     label?: string;
   };
 
-  const tablesToExport = requestedTables?.length
-    ? EXPORTABLE_TABLES.filter(t => requestedTables.includes(t.key))
-    : EXPORTABLE_TABLES;
-
+  if ((requestedTables !== undefined && (!Array.isArray(requestedTables) || !requestedTables.length ||
+      requestedTables.some(key => !EXPORTABLE_TABLES.some(t => t.key === key)))) ||
+      (label !== undefined && typeof label !== "string")) {
+    return res.status(400).json({ error: "Select valid backup tables and a text label." });
+  }
+  const tablesToExport = EXPORTABLE_TABLES.filter(t => !requestedTables || requestedTables.includes(t.key));
   const exportedAt = new Date().toISOString();
   const data: Record<string, unknown[]> = {};
   const tableStats: Record<string, number> = {};
   let totalRecords = 0;
-  const errors: string[] = [];
-
-  for (const table of tablesToExport) {
-    try {
-      const rows = await exportTable(table.key);
-      data[table.key] = rows;
-      tableStats[table.key] = rows.length;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    for (const {key} of tablesToExport) {
+      const result = await client.query(`SELECT * FROM public."${key}"`);
+      const rows = key === "site_settings"
+        ? result.rows.filter(row => !isSensitiveSiteSettingKey(row.key)) : result.rows;
+      data[key] = rows;
+      tableStats[key] = rows.length;
       totalRecords += rows.length;
-    } catch (err: any) {
-      errors.push(`${table.key}: ${err.message}`);
-      data[table.key] = [];
-      tableStats[table.key] = 0;
     }
+    await client.query("COMMIT");
+  } catch {
+    await client.query("ROLLBACK").catch(() => {});
+    return res.status(503).json({ error: "Could not read every selected table. No partial export was created." });
+  } finally {
+    client.release();
   }
 
   const checksum = computeChecksum(data);
@@ -182,7 +171,7 @@ router.post("/admin/backup/export", requireSuperAdmin as any, async (req, res) =
       totalRecords,
       tableStats,
       checksum,
-      errors: errors.length ? errors : undefined,
+      scope: "selected_tables",
     },
     data,
   };
@@ -197,15 +186,15 @@ router.post("/admin/backup/export", requireSuperAdmin as any, async (req, res) =
   await db.insert(backupHistoryTable).values({
     id: randomUUID(),
     filename,
-    label: label || "Full Backup",
+    label: label || "Table export",
     type: "export",
-    status: errors.length ? "partial" : "completed",
+    status: "completed",
     sizeBytes,
     tablesIncluded: tablesToExport.map(t => t.key),
     totalRecords,
     tableStats,
     checksum,
-    notes: errors.length ? `Errors on: ${errors.join("; ")}` : null,
+    notes: "Selected database tables only. File contents are stored separately.",
     createdBy: user.id,
     createdByName: user.fullName || user.email,
   });
@@ -224,7 +213,9 @@ router.post(
   upload.single("file"),
   async (req, res) => {
     const user = (req as any)._backupUser;
-    const dryRun = req.body.dryRun === "true" || req.body.dryRun === true;
+    const dryRun = req.body.dryRun !== "false";
+    if (!dryRun && !["upsert", "skip"].includes(req.body.mode))
+      return res.status(400).json({error: "Choose a restore mode."});
     const mode: "upsert" | "skip" = req.body.mode === "skip" ? "skip" : "upsert";
 
     if (!req.file) {
@@ -240,14 +231,16 @@ router.post(
     }
 
     /* ── Validate structure ── */
-    if (!backup.meta || !backup.data) {
-      return res.status(400).json({ error: "Invalid backup file: missing meta or data sections" });
+    if (!backup?.meta || !backup.data || backup.meta.version !== BACKUP_FORMAT_VERSION || backup.meta.errors?.length) {
+      return res.status(400).json({ error: "Incomplete or unsupported backup file" });
     }
     if (backup.meta.app !== APP_ID) {
       return res.status(400).json({
         error: `Invalid backup: this file is for app '${backup.meta.app}', expected '${APP_ID}'`,
       });
     }
+    if (!Object.keys(backup.data).length)
+      return res.status(400).json({error: "No tables selected."});
     const allowedTables = new Set(EXPORTABLE_TABLES.map(table => table.key));
     if (typeof backup.data !== "object" || Array.isArray(backup.data) || Object.entries(backup.data).some(([table, rows]) =>
       !allowedTables.has(table) || !Array.isArray(rows) || rows.some(row =>
@@ -272,6 +265,24 @@ router.post(
     }));
     const totalRecords = tableSummary.reduce((s, t) => s + t.records, 0);
 
+    const columns = await pool.query<{table_name: string; column_name: string; data_type: string}>(
+      "SELECT table_name,column_name,data_type FROM information_schema.columns WHERE table_schema='public' AND table_name=ANY($1::text[])",
+      [Object.keys(backup.data)],
+    );
+    const types = new Map(columns.rows.map(col => [col.table_name + "." + col.column_name, col.data_type]));
+    for (const {table} of tableSummary) {
+      const rows: Record<string, unknown>[] = backup.data[table];
+      const fields = Object.keys(rows[0] ?? {});
+      const ids = new Set();
+      if (!types.has(table+".id") || fields.some(key => !types.has(table+"."+key)) ||
+          rows.some(row => {
+            if (typeof row.id !== "string" || !row.id || ids.has(row.id) ||
+                Object.keys(row).length !== fields.length || fields.some(key => !Object.hasOwn(row,key)) ||
+                (table === "site_settings" && (typeof row.key !== "string" || isSensitiveSiteSettingKey(row.key)))) return true;
+            ids.add(row.id);
+            return false;
+          })) return res.status(400).json({error: `Invalid or inconsistent records in ${table}.`});
+    }
     if (dryRun) {
       return res.json({
         dryRun: true,
@@ -287,33 +298,33 @@ router.post(
     /* ── Full restore ── */
     const importedTables: string[] = [];
     const tableStats: Record<string, number> = {};
-    const warnings: string[] = [];
+
     const client = await pool.connect();
 
     try {
       await client.query("BEGIN");
-      await client.query("SET session_replication_role = replica");
-
-      const BATCH_SIZE = 500;
-
-      for (const { table } of tableSummary) {
-        const rows = (backup.data[table] as Record<string, unknown>[]) || [];
-        if (rows.length === 0) continue;
-
-        await client.query("SAVEPOINT sp_table");
-        try {
-          const cols = Object.keys(rows[0]);
-          if (cols.length === 0) {
-            await client.query("RELEASE SAVEPOINT sp_table");
-            continue;
+      await client.query("SET LOCAL lock_timeout = '3s'");
+      // Keep all foreign keys and unique constraints active. Pause only the three
+      // outbound notification triggers inside this transaction, never on a pooled session.
+      const disabled: string[] = [];
+      for (const [table, name] of [["bookings","package_notice_booking"], ["payments","package_notice_payment"], ["visa_applications","package_notice_visa"]]) {
+        if (!backup.data[table]?.length) continue;
+        const trigger = await client.query("SELECT tgenabled FROM pg_trigger WHERE tgrelid=$1::regclass AND tgname=$2", ["public."+table,name]);
+        if (!trigger.rows.length || trigger.rows[0].tgenabled === "D") continue;
+        if (trigger.rows[0].tgenabled !== "O") throw new Error("Unexpected trigger state");
+        await client.query(`ALTER TABLE public."${table}" DISABLE TRIGGER "${name}"`);
+        disabled.push(`ALTER TABLE public."${table}" ENABLE TRIGGER "${name}"`);
+      }
+      for (const {key: table} of EXPORTABLE_TABLES) {
+          const rows = (backup.data[table] as Record<string, unknown>[]) || [];
+          if (!rows.length) continue;
+          if (table === "site_settings") {
+            const existing = await client.query("SELECT id,key FROM site_settings WHERE id=ANY($1::text[]) FOR UPDATE", [rows.map(row=>row.id)]);
+            const names = new Map(rows.map(row => [row.id, row.key]));
+            if (existing.rows.some(row => row.key !== names.get(row.id))) throw new Error("Setting identity changed");
           }
-
-          const colTypesRes = await client.query<{ column_name: string; data_type: string }>(
-            `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
-            [table],
-          );
-          const colTypeMap = new Map(colTypesRes.rows.map(r => [r.column_name, r.data_type]));
-
+          const cols = Object.keys(rows[0]);
+          const BATCH_SIZE = Math.min(500, Math.floor(60000 / cols.length));
           const colsSql = cols.map(c => `"${c}"`).join(", ");
           const conflictCols = cols.filter(c => c !== "id");
 
@@ -326,7 +337,7 @@ router.post(
             const flatValues = batch.flatMap(row => cols.map(col => {
               const v = row[col];
               if (v === null || v === undefined) return null;
-              const dataType = colTypeMap.get(col);
+              const dataType = types.get(table+"."+col);
               if (dataType === "json" || dataType === "jsonb") {
                 return JSON.stringify(v);
               }
@@ -342,76 +353,43 @@ router.post(
             let sql: string;
             if (mode === "upsert" && conflictCols.length > 0) {
               const updateSql = conflictCols.map(c => `"${c}" = EXCLUDED."${c}"`).join(", ");
-              sql = `INSERT INTO "${table}" (${colsSql}) VALUES ${valuesPlaceholders} ON CONFLICT (id) DO UPDATE SET ${updateSql}`;
+              sql = `INSERT INTO public."${table}" (${colsSql}) VALUES ${valuesPlaceholders} ON CONFLICT (id) DO UPDATE SET ${updateSql}`;
             } else {
-              sql = `INSERT INTO "${table}" (${colsSql}) VALUES ${valuesPlaceholders} ON CONFLICT (id) DO NOTHING`;
+              sql = `INSERT INTO public."${table}" (${colsSql}) VALUES ${valuesPlaceholders} ON CONFLICT (id) DO NOTHING`;
             }
 
             const result = await client.query(sql, flatValues);
             totalInserted += result.rowCount ?? 0;
           }
 
-          await client.query("RELEASE SAVEPOINT sp_table");
           importedTables.push(table);
           tableStats[table] = totalInserted;
-        } catch (err: any) {
-          await client.query("ROLLBACK TO SAVEPOINT sp_table");
-          await client.query("RELEASE SAVEPOINT sp_table");
-          warnings.push(`Skipped table '${table}': ${err.message}`);
-        }
       }
-
-      await client.query("SET session_replication_role = DEFAULT");
+      for (const enable of disabled) await client.query(enable);
+      const count = Object.values(tableStats).reduce((s, n) => s + n, 0);
+      await client.query(`INSERT INTO backup_history
+        (id,filename,label,type,status,size_bytes,tables_included,total_records,table_stats,checksum,created_by,created_by_name)
+        VALUES ($1,$2,$3,'import','completed',$4,$5,$6,$7,$8,$9,$10)`,
+        [randomUUID(), req.file.originalname, backup.meta.label || "Restore", req.file.size,
+          JSON.stringify(importedTables), count, JSON.stringify(tableStats), backup.meta.checksum, user.id, user.fullName || user.email]);
       await client.query("COMMIT");
-    } catch (err: any) {
+    } catch {
       await client.query("ROLLBACK").catch(() => {});
-      await client.query("SET session_replication_role = DEFAULT").catch(() => {});
+      await client.query(`INSERT INTO backup_history (id,filename,type,status,created_by,notes)
+        VALUES ($1,$2,'import','failed',$3,'Restore did not return success. Check the latest import before retrying.')`,
+        [randomUUID(),req.file.originalname,user.id]).catch(() => {});
+      return res.status(409).json({error:"Restore could not be confirmed. Check backup history and record dependencies before retrying."});
+    } finally {
       client.release();
-
-      await db.insert(backupHistoryTable).values({
-        id: randomUUID(),
-        filename: req.file.originalname,
-        label: backup.meta?.label || "Restore",
-        type: "import",
-        status: "failed",
-        sizeBytes: req.file.size,
-        tablesIncluded: Object.keys(backup.data),
-        totalRecords,
-        notes: `Error: ${err.message}`,
-        createdBy: user.id,
-        createdByName: user.fullName || user.email,
-      });
-
-      return res.status(500).json({ error: `Restore failed: ${err.message}` });
     }
-
-    client.release();
-
     const totalRestored = Object.values(tableStats).reduce((s, c) => s + c, 0);
-
-    await db.insert(backupHistoryTable).values({
-      id: randomUUID(),
-      filename: req.file.originalname,
-      label: backup.meta?.label || "Restore",
-      type: "import",
-      status: warnings.length > 0 ? "partial" : "completed",
-      sizeBytes: req.file.size,
-      tablesIncluded: importedTables,
-      totalRecords: totalRestored,
-      tableStats,
-      checksum: backup.meta?.checksum,
-      notes: warnings.length ? warnings.slice(0, 5).join("; ") : null,
-      createdBy: user.id,
-      createdByName: user.fullName || user.email,
-    });
-
     return res.json({
       success: true,
       mode,
       tablesRestored: importedTables.length,
       totalRecords: totalRestored,
       tableStats,
-      warnings,
+      warnings: [],
       meta: backup.meta,
     });
   },

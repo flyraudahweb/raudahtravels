@@ -174,7 +174,7 @@ export const documentLibraryActivityTable = pgTable(
   (t) => [
     index("document_library_activity_department").on(
       t.departmentId,
-      t.id.desc(),
+      t.id.desc().nullsFirst(),
     ),
   ],
 );
