@@ -275,6 +275,8 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
     if case == "registration":
         visit("/dashboard/book/umrah-a", "main h1")
         expect(page.get_by_text("Package Summary", exact=True)).to_be_visible()
+        if not baseline:
+            expect(page.get_by_text("10 Jan 2031 – 20 Jan 2031", exact=True)).to_be_visible()
         snap("package")
         if mobile and not baseline:
             total = page.get_by_role("link", name="View total")

@@ -2531,6 +2531,35 @@ describe("package checkout consistency", () => {
     expect(await chat()).toBe(true);
   });
 
+  it("keeps both tiers bookable on their own dates when only a different shared flight exists", async () => {
+    const wrong = randomUUID();
+    await module.db.insert(module.packageDatesTable).values({
+      id: wrong, outbound: "2090-01-05", returnDate: "2090-01-19", airline: "Fixture",
+    });
+    const windows = [
+      ["19th January", "2090-01-19", "2090-02-02"],
+      ["2nd February", "2090-02-02", "2090-02-16"],
+    ];
+    const get = async (suffix: string) => (await legacyRequest("/packages" + suffix, undefined, undefined, "GET")).json();
+    for (const [label, departureDate, returnDate] of windows) {
+      for (const tier of ["Economy", "Luxury"]) {
+        const packageId = await packageWithCapacity(1);
+        await module.db.update(module.packagesTable).set({
+          name: label + " " + tier, departureDate, returnDate,
+        }).where(eq(module.packagesTable.id, packageId));
+        const expected = { id: packageId, departureDate, returnDate, packageDates: [] };
+        expect((await get("?available=true")).packages).toContainEqual(expect.objectContaining(expected));
+        expect(await get("/" + packageId)).toMatchObject(expected);
+        const draft = { packageId, fullName: "Example Traveller", checkoutId: randomUUID() };
+        expect((await legacyRequest("/bookings", "user", { ...draft, packageDateId: wrong })).status).toBe(409);
+        expect((await legacyRequest("/bookings", "user", draft)).status).toBe(201);
+      }
+    }
+    const saved = await module.db.query.bookingsTable.findMany();
+    expect(saved).toHaveLength(4);
+    expect(saved.every(row => row.packageDateId === null)).toBe(true);
+  });
+
   it("keeps unrelated shared dates off dated Umrah offers, including stale selections", async () => {
     const packageId = await packageWithCapacity(6);
     await module.db.update(module.packagesTable).set({

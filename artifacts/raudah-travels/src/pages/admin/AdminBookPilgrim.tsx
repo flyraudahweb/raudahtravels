@@ -1,7 +1,7 @@
 import { useFollowups } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
-import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
+import FlightSchedulePicker, { FlightSummary, PackageTravelDates } from "@/components/FlightSchedulePicker";
 import AgentPicker, { type BookingAgent } from "@/components/booking/AgentPicker";
 import { checkPayment, fullyPaid, loadPaystack, payBooking } from "@/lib/pilgrim-checkout";
 import WalletApprovals from "@/components/booking/WalletApprovals";
@@ -2252,7 +2252,9 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                     ))}
                   </div>
                 )}
-                <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />
+                {schedule.required
+                  ? <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />
+                  : <PackageTravelDates trip={selectedPkg} />}
               </div>
             )}
             <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm">

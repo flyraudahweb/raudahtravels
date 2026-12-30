@@ -5090,6 +5090,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     await waTurn(edgeWa, "0."); // dotted Done -> back to Final Check
     const edgeFinal = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(edgeFinal).toContain("Final Check");
+    expect(edgeFinal).toMatch(/Package dates: \d+ \w+ \d{4} – \d+ \w+ \d{4}/);
+    expect(edgeFinal).not.toContain("Flight Schedule:");
     expect(edgeFinal).toContain("Wheelchair Assistance (Included)");
     expect(edgeFinal).not.toContain("Price on request");
 

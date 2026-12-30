@@ -28,6 +28,21 @@ function calendarDate(value?: string | null) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? date : undefined;
 }
 
+export function PackageTravelDates({ trip }: {
+  trip?: { departureDate?: string | null; returnDate?: string | null } | null;
+}) {
+  const start = calendarDate(trip?.departureDate);
+  const end = calendarDate(trip?.returnDate);
+  if (!start) return null;
+  const range = end && end > start;
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+      <span className="text-muted-foreground">{range ? "Package dates" : "Departure"}</span>
+      <span className="font-medium">{dateLabel.format(start)}{range && ` – ${dateLabel.format(end)}`}</span>
+    </div>
+  );
+}
+
 function routeLabel(route?: string | null) {
   return route?.split(/\s*-\s*/).filter(Boolean).map(part =>
     part.trim().replace(/[A-Z]{4,}/g, word => word[0] + word.slice(1).toLowerCase())

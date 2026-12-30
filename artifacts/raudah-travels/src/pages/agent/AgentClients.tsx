@@ -2,7 +2,7 @@ import { useFollowups } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
 import { portraitCrop, portraitAspect } from "@/lib/portrait";
-import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
+import FlightSchedulePicker, { FlightSummary, PackageTravelDates } from "@/components/FlightSchedulePicker";
 import { fetchAgentWallet } from "@/lib/agent-wallet";
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import ReactCrop, { type Crop } from "react-image-crop";
@@ -137,7 +137,7 @@ interface AgentClient {
   ticketDocumentUrl?: string;
   createdAt: string;
 }
-interface Package { isRegistrationClosed?: boolean; id: string; name: string; type: string; price: number; maxCapacity: number; currentBookings: number; packageDates?: any[]; pricingOverrides?: { childPrice?: number; infantPrice?: number }; }
+interface Package { departureDate?: string; returnDate?: string; isRegistrationClosed?: boolean; id: string; name: string; type: string; price: number; maxCapacity: number; currentBookings: number; packageDates?: any[]; pricingOverrides?: { childPrice?: number; infantPrice?: number }; }
 
 type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
 
@@ -1743,6 +1743,7 @@ export default function AgentClients() {
                           {singleSpecialRequestsTotal > 0 && <p className="text-[10px] text-[#F46421] font-bold">+₦{singleSpecialRequestsTotal.toLocaleString()} special requests</p>}
                         </div>
                       </div>
+                      {!schedule.required && <PackageTravelDates trip={selectedPkg} />}
                       {form.packageDateId && <div className="mt-3"><FlightSummary flight={schedule.available.find(d => d.id === form.packageDateId)} /></div>}
                       {(selectedDiscount || (commissionRate > 0 && !hasPackageDiscount) || singleSelectedAddonObjects.length > 0) && (
                         <div className="mt-2 pt-2 border-t border-[#C7CCF5]/30 space-y-1">

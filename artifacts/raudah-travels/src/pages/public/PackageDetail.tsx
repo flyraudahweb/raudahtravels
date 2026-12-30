@@ -126,7 +126,7 @@ export default function PackageDetail() {
           <dl className="mt-6 grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-4">
             {([
               [Clock3, "Duration", `${pkg.durationDays} Days`],
-              [CalendarDays, "Departure", new Date(pkg.departureDate).toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"})],
+              [CalendarDays, "Departure", new Date(pkg.departureDate).toLocaleDateString("en-GB", {timeZone:"UTC", day:"numeric", month:"short", year:"numeric"})],
               [Star, "Star rating", hotelRatingConflict(pkg) ? "See inclusions" : pkg.starRating ? `${pkg.starRating} Star` : "Not listed"],
               [Users, "Availability", closed ? (pkg.isRegistrationClosed ? "Registration Closed" : "Sold Out") : Number.isFinite(spacesAvailable) ? `${spacesAvailable} spaces` : "Open"],
             ] as const).map(([Icon, label, value]) => (
@@ -197,6 +197,7 @@ export default function PackageDetail() {
                         {new Date(pkg.departureDate).toLocaleDateString(
                           undefined,
                           {
+                            timeZone: "UTC",
                             weekday: "short",
                             year: "numeric",
                             month: "long",
@@ -218,6 +219,7 @@ export default function PackageDetail() {
                         {new Date(pkg.returnDate).toLocaleDateString(
                           undefined,
                           {
+                            timeZone: "UTC",
                             weekday: "short",
                             year: "numeric",
                             month: "long",

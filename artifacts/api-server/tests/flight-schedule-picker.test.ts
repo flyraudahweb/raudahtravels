@@ -2,8 +2,17 @@
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import FlightSchedulePicker from "../../raudah-travels/src/components/FlightSchedulePicker";
+import FlightSchedulePicker, { PackageTravelDates } from "../../raudah-travels/src/components/FlightSchedulePicker";
 import { bookingSchedule, useBookingSchedule } from "../../raudah-travels/src/lib/package-registration";
+
+it("shows the package window without inventing a flight or a missing return", () => {
+  const trip = { departureDate: "2027-01-19", returnDate: "2027-02-02" };
+  act(() => root.render(h(PackageTravelDates, { trip })));
+  expect(document.body.textContent).toContain("19 Jan 2027 – 2 Feb 2027");
+  act(() => root.render(h(PackageTravelDates, { trip: { ...trip, returnDate: null } })));
+  expect(document.body.textContent).toContain("Departure");
+  expect(document.body.textContent).not.toContain("2 Feb");
+});
 
 const dates = [
   { id: "later", outbound: "2031-01-03", outboundRoute: "KANO-JEDDAH", airline: "January" },

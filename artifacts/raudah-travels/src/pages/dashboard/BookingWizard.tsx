@@ -2,7 +2,7 @@ import { hotelRatingConflict } from "@/lib/publicPackage";
 import { BookingHelp } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
-import FlightSchedulePicker, { FlightSummary } from "@/components/FlightSchedulePicker";
+import FlightSchedulePicker, { FlightSummary, PackageTravelDates } from "@/components/FlightSchedulePicker";
 import { useBookingSchedule, childCategory, childPricing, registrationDepartureCity, resolveChildFare } from "@/lib/package-registration";
 import { BookingSlipDownload } from "./BookingSlipDownload";
 import LoadError from "./LoadError";
@@ -624,6 +624,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                 </div>
                 <div className="grid grid-cols-1 gap-3 mt-4 text-sm">
                   <div className="flex items-center gap-2 text-muted-foreground"><CalendarDays className="w-4 h-4" /> {pkg.durationDays} Days</div>
+                  {!hasFlightSchedule && <PackageTravelDates trip={pkg} />}
                 </div>
                 <div className="mt-4">
                   <PackageAvailability
@@ -1144,7 +1145,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                 {hasFlightSchedule ? (
                   <FlightSummary flight={schedule.available.find(d => d.id === packageDateId)} />
                 ) : (
-                  <div className="flex justify-between"><span className="text-muted-foreground">Departure</span><span>{new Date(pkg.departureDate).toLocaleDateString()}</span></div>
+                  <PackageTravelDates trip={pkg} />
                 )}
                 <div className="flex justify-between"><span className="text-muted-foreground">Price per person</span>
                   {isFetching ? <Skeleton className="h-5 w-28" /> : <span>₦{pkg.price.toLocaleString()}</span>}

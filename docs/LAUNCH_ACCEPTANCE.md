@@ -2,7 +2,17 @@
 
 **Decision — hold broader promotion.** Keep current package operations under staff oversight. The candidate based on `5ffe6d4` was exercised locally. Public probes reached the existing site. No release, live payment, booking, outbound message or production data change was part of this phase.
 
-## Evidence
+## Follow-up before deployment · 30 December 2026
+
+The deployed Railway revision was `449f65b` during this check. Main and the deployed revision matched. The local acceptance changes are still pending release. No external data or permission changes were made.
+
+- **Package dates.** All four active offers are genuine. Production returned the 5–19 January flight for both later windows on both the list and individual details. No bookings existed on those four offers at review. The release candidate rejects this stale flight and allows booking against the advertised package dates when no flight matches. Both dates appear in the web and messaging review. Check all four public details after release. Operations still needs to supply and verify the actual flights before promising a carrier or route.
+- **Finance.** The operator identified the three small successful live-mode payments as test purchases. Two link to archived packages. The third predates surviving booking records. Keep all financial evidence and review settlement separately. Updated private working papers remain outside Git. No historical credits or payouts were changed.
+- **Staffing.** The operator deferred Ground Staff assignments and backup monitoring contacts. Access remains unchanged. Avoid relying on an unstaffed handoff. Real phone sign-off is still pending.
+- **Staging.** The connected Railway project contained production only. No sandbox was listed. Travelport returned 11 air offers and nine open hotels in pre-production. Duffel returned ten test flight offers and HTTP 403 for Stays. No Nuitee, Bilalsadasub or Paystack sandbox credentials were available. Keep OTA sales paused. An isolated test service needs separate secrets, database, callback URLs and disabled customer delivery.
+- **WhatsApp.** The configured number matched the only sender, a sandbox number marked offline. All nine individual WhatsApp approval requests showed `received`. Confirm an online production sender, approved templates and delivery to an approved recipient before announcing production messaging.
+
+## Original Phase 9 evidence
 
 | Check | Result | Scope |
 | --- | --- | --- |
@@ -39,7 +49,7 @@ try {
 
 See [browser checks](../qa/public-ui/README.md#launch-acceptance) for reproduction. Store private evidence outside Git.
 
-## Release gates
+## Release gates and their original evidence requirements
 
 | Owner | Evidence needed before expanding the affected service |
 | --- | --- |

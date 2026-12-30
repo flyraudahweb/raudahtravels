@@ -4869,7 +4869,7 @@ function formatFlightButtonLabel(d: OpenFlightDateRow): string {
 }
 
 async function getAvailableFlightDates(packageId: string | null | undefined, minPlaces = 1): Promise<{
-  pkg: { id: string; name: string; type: string; price: string } | null;
+  pkg: { id: string; name: string; type: string; price: string; departureDate: string; returnDate: string } | null;
   dates: OpenFlightDateRow[];
   groupFull?: boolean;
 }> {
@@ -7619,13 +7619,16 @@ async function buildReplyContent(
         typeof data.packageDateId === "string"
           ? flightInfo.dates.find((d) => d.id === data.packageDateId) ?? null
           : null;
+      const packageWindow = flightInfo.pkg && !flightInfo.dates.length
+        ? formatTravelWindow(flightInfo.pkg.departureDate, flightInfo.pkg.returnDate)
+        : null;
       const flightScheduleLine = selectedFlight
         ? `• Flight Schedule: ${formatFlightScheduleLine(selectedFlight)}`
         : typeof data.packageDateId === "string" && data.packageDateId.trim()
           ? "• Flight Schedule: ⚠️ Selected departure is no longer available — send 'edit flight' to pick another"
           : flightInfo.dates.length > 0
             ? "• Flight Schedule: To be assigned by staff"
-            : null;
+            : packageWindow ? `• Package dates: ${packageWindow}` : null;
       const editFlightHint = flightInfo.dates.length > 0 ? ", 'edit flight'" : "";
 
       const validity = await checkChatPassport(data);
