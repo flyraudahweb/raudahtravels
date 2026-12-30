@@ -137,7 +137,7 @@ interface AgentClient {
   ticketDocumentUrl?: string;
   createdAt: string;
 }
-interface Package { id: string; name: string; type: string; price: number; maxCapacity: number; currentBookings: number; packageDates?: any[]; pricingOverrides?: { childPrice?: number; infantPrice?: number }; }
+interface Package { isRegistrationClosed?: boolean; id: string; name: string; type: string; price: number; maxCapacity: number; currentBookings: number; packageDates?: any[]; pricingOverrides?: { childPrice?: number; infantPrice?: number }; }
 
 type BatchPilgrimWithAddons = BatchPilgrim & { specialRequestAddonIds?: string[] };
 
@@ -284,7 +284,7 @@ export default function AgentClients() {
   });
   const discountReady = !discountLoading && !discountError && discountData !== undefined;
 
-  const packages = pkgData?.packages || [];
+  const packages = (pkgData?.packages ?? []).filter(p => !p.isRegistrationClosed && !(p.maxCapacity > 0 && p.currentBookings >= p.maxCapacity));
   const discounts = discountData?.discounts || [];
   const discountMap = Object.fromEntries(discounts.map(d => [d.packageId, d]));
 
@@ -959,7 +959,7 @@ export default function AgentClients() {
                       <div>
                         <p className="text-sm font-black text-[#0F172A]">{selectedPkg.name}</p>
                         <p className="text-xs text-[#64748B] mt-0.5">
-                          {selectedPkg.maxCapacity - selectedPkg.currentBookings} spaces remaining
+                          {selectedPkg.maxCapacity > 0 ? `${selectedPkg.maxCapacity - selectedPkg.currentBookings} spaces remaining` : "Registration open"}
                         </p>
                       </div>
                       <div className="text-right">

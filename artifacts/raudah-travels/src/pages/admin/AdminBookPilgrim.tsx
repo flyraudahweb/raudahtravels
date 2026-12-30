@@ -50,7 +50,7 @@ declare global {
 
 interface PackageOption {
   id: string; name: string; type: string; price: number;
-  departureDate: string; capacity: number; currentBookings: number;
+  departureDate: string; capacity: number; currentBookings: number; isRegistrationClosed?: boolean;
   packageDates?: any[];
   pricingOverrides?: { childPrice?: number; infantPrice?: number };
 }
@@ -639,7 +639,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
     if (canTakePayment) void loadPaystack();
     return () => { deskActive.current = false; };
   }, [canTakePayment]);
-  const packages    = pkgData?.packages || [];
+  const packages = useMemo(() => (pkgData?.packages ?? []).filter(p => !p.isRegistrationClosed && !(p.capacity > 0 && p.currentBookings >= p.capacity)), [pkgData]);
   const selectedPkg = packages.find(p => p.id === packageId);
   const schedule = useBookingSchedule(selectedPkg);
   const specialRequestAddons = useMemo(
@@ -1149,7 +1149,7 @@ function RegistrationDesk({ canTakePayment, staffId, canApproveCommission }: Des
                             </div>
                             <p className="text-xs text-[#64748B]">
                               {pkg.packageDates?.length ? "Choose a flight below" : "Departs " + pkg.departureDate}
-                              {Number.isFinite(pkg.capacity) && Number.isFinite(pkg.currentBookings) && <> · {pkg.capacity - pkg.currentBookings} slots left</>}
+                              {pkg.capacity > 0 && Number.isFinite(pkg.currentBookings) && <> · {pkg.capacity - pkg.currentBookings} slots left</>}
                             </p>
                           </div>
                           <div className="flex items-center justify-between sm:block sm:text-right shrink-0">

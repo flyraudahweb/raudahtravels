@@ -185,14 +185,14 @@ export default function BecomeAgent() {
           </div>
           <h1 className="text-3xl md:text-4xl font-black text-white mb-4">Become a Raudah Travels Agent</h1>
           <p className="text-white/65 text-base leading-relaxed max-w-xl mx-auto">
-            Partner with Nigeria's most trusted Hajj & Umrah travel company. Earn commissions on every booking, access exclusive packages, and grow your travel business.
+            Register your clients, follow their bookings and track your agreed commissions in one dashboard.
           </p>
 
           <div className="grid grid-cols-3 gap-6 mt-10 max-w-md mx-auto">
             {[
-              { icon: TrendingUp, label: "Up to 15%", sub: "Commission Rate" },
-              { icon: Globe, label: "100%", sub: "Visa Success" },
-              { icon: Users, label: "30,000+", sub: "Happy Pilgrims" },
+              { icon: TrendingUp, label: "Earnings", sub: "Track commissions" },
+              { icon: Globe, label: "Travel", sub: "Review packages" },
+              { icon: Users, label: "Clients", sub: "Manage bookings" },
             ].map(({ icon: Icon, label, sub }) => (
               <div key={sub} className="text-center">
                 <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center mx-auto mb-2">

@@ -2,25 +2,13 @@ import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
-import { CheckCircle2, ArrowRight, Star, Users } from "lucide-react";
+import { CheckCircle2, ArrowRight, Users } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 const HERO_IMG = "https://images.pexels.com/photos/28209449/pexels-photo-28209449.jpeg";
 const STORY_IMG = "https://images.pexels.com/photos/26436662/pexels-photo-26436662.jpeg";
 
-const DEFAULT_STATS = [
-  { val: "15+",    label: "Years of Service" },
-  { val: "30,000+", label: "Pilgrims Served" },
-  { val: "100%",   label: "Visa Success Rate" },
-  { val: "4.9/5",  label: "Pilgrim Rating" },
-];
-
-const DEFAULT_TEAM = [
-  { name: "Alhaji Kabiru Raudah",  role: "Founder & CEO",            photoUrl: "", initials: "KR" },
-  { name: "Hajia Fatima Suleiman", role: "Head of Pilgrim Services",  photoUrl: "", initials: "FS" },
-  { name: "Malam Ibrahim Yusuf",   role: "Hajj & Umrah Coordinator",  photoUrl: "", initials: "IY" },
-  { name: "Amina Musa Bello",      role: "Operations Manager",        photoUrl: "", initials: "AB" },
-];
+type Member = { name: string; role: string; photoUrl?: string; initials?: string };
 
 const AVATAR_COLORS = [
   "from-[#2D3199] to-[#4C56B8]", "from-[#FF3B00] to-[#FF6B35]",
@@ -32,9 +20,9 @@ const VALUES = [
   { icon: "🕌", title: "Faith First",          desc: "Every decision is grounded in Islamic values — honesty, trust, and sincerity in serving Allah's guests." },
   { icon: "⭐", title: "Excellence in Service", desc: "From booking to return, we deliver the highest standards of hospitality and logistical precision." },
   { icon: "🤝", title: "Community Trust",       desc: "Built on word-of-mouth referrals and repeat pilgrims. Our reputation is our most prized possession." },
-  { icon: "📋", title: "Full Compliance",        desc: "NAHCON licensed and registered, we operate within all regulatory frameworks for Nigerian pilgrims." },
+  { icon: "📋", title: "Document Guidance",        desc: "We help you prepare your passport and visa documents and track their progress." },
   { icon: "🌐", title: "End-to-End Support",     desc: "Visa processing, airline ticketing, hotels, ground transport, guided ziyarah — we handle it all." },
-  { icon: "💰", title: "Fair & Transparent",     desc: "Clear pricing, no hidden charges, and flexible payment plans to make the sacred journey accessible." },
+  { icon: "💰", title: "Fair & Transparent",     desc: "Review your package price and the cost of any extras before you pay." },
 ];
 
 export default function About() {
@@ -44,8 +32,10 @@ export default function About() {
     staleTime: 60_000,
   });
 
-  const stats = (pub?.about_stats as typeof DEFAULT_STATS | undefined) ?? DEFAULT_STATS;
-  const team  = (pub?.leadership_team as typeof DEFAULT_TEAM | undefined) ?? DEFAULT_TEAM;
+  const team: Member[] = Array.isArray(pub?.leadership_team)
+    ? pub.leadership_team.filter((m: Member) => typeof m?.name === "string" && m.name.trim() &&
+        typeof m.role === "string" && m.role.trim())
+    : [];
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-white">
@@ -63,29 +53,14 @@ export default function About() {
           <div className="container mx-auto px-4 pb-20 pt-28 text-center max-w-3xl md:px-8 md:pt-32">
             <span className="inline-flex items-center gap-2 py-1.5 px-4 rounded-full bg-white/10 backdrop-blur border border-white/20 text-white/90 text-xs font-semibold mb-6">
               <span className="w-2 h-2 rounded-full bg-[#FF3B00] inline-block" />
-              NAHCON Licensed · Est. 2009
+              Hajj &amp; Umrah · Nigeria
             </span>
             <h1 className="text-4xl md:text-5xl font-black text-white leading-tight mb-6">
               About Raudah <span className="text-[#FF966B]">Travels &amp; Tours</span>
             </h1>
             <p className="text-white/70 text-lg leading-relaxed max-w-2xl mx-auto">
-              For over 15 years, we have guided Nigerian Muslims on their most sacred journey —
-              with care, deep expertise, and unwavering faith.
+              Plan your pilgrimage with help choosing a package, preparing documents and arranging travel.
             </p>
-          </div>
-        </div>
-      </section>
-
-      {/* ── STATS ── */}
-      <section className="py-16 bg-white border-b border-[#F1F5F9]">
-        <div className="mx-auto max-w-7xl px-4 md:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 max-w-3xl mx-auto text-center">
-            {stats.map((s) => (
-              <div key={s.label}>
-                <p className="text-3xl md:text-4xl font-black text-[#2D3199] leading-none mb-2">{s.val}</p>
-                <p className="text-[#64748B] text-sm font-medium">{s.label}</p>
-              </div>
-            ))}
           </div>
         </div>
       </section>
@@ -112,17 +87,13 @@ export default function About() {
                   your hotel room in Makkah — so you can focus entirely on worship and connection
                   with Allah.
                 </p>
-                <p>
-                  NAHCON licensed and serving pilgrims from across Nigeria, we combine deep
-                  Islamic knowledge with world-class travel management.
-                </p>
               </div>
               <div className="mt-8 space-y-3">
                 {[
-                  "NAHCON Licensed & Fully Compliant",
-                  "100% Visa Success Rate",
-                  "Serving pilgrims since 2009",
-                  "Offices in Lagos, Abuja & Kano",
+                  "Compare departure dates and airlines",
+                  "Review hotel and room arrangements",
+                  "Follow visa and ticket updates",
+                  "Download your booking slip",
                 ].map((item) => (
                   <div key={item} className="flex items-center gap-3">
                     <CheckCircle2 className="w-5 h-5 text-[#2D3199] shrink-0" />
@@ -135,10 +106,6 @@ export default function About() {
             <div className="relative">
               <div className="aspect-[4/5] rounded-3xl overflow-hidden border-4 border-[#EEF0FF] shadow-[0_12px_60px_rgba(45,49,153,0.18)]">
                 <img src={STORY_IMG} alt="Makkah Al-Mukarrama" className="w-full h-full object-cover" />
-              </div>
-              <div className="absolute -bottom-6 -right-6 bg-[#2D3199] rounded-2xl p-5 shadow-2xl text-white text-center w-36">
-                <p className="text-3xl font-black leading-none">15+</p>
-                <p className="text-white/70 text-xs mt-1 font-medium">Years of Trust</p>
               </div>
               <div className="absolute -top-6 -left-6 w-36 h-36 bg-[#FF3B00]/10 rounded-full blur-2xl" />
             </div>
@@ -213,7 +180,7 @@ export default function About() {
         </section>
       )}
 
-      {/* ── TESTIMONIALS TEASER ── */}
+      {/* ── PACKAGE LINKS ── */}
       <section className="relative py-20 overflow-hidden"
         style={{ background: "linear-gradient(160deg, #0D0F4E 0%, #1C1F66 45%, #12145C 100%)" }}>
         <div className="absolute inset-0 pointer-events-none">
@@ -223,15 +190,11 @@ export default function About() {
             style={{ backgroundImage: "radial-gradient(circle, white 1px, transparent 1px)", backgroundSize: "28px 28px" }} />
         </div>
         <div className="relative mx-auto max-w-7xl px-4 md:px-8 text-center max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 mb-5">
-            {[1,2,3,4,5].map(i => <Star key={i} className="w-5 h-5 fill-[#FF3B00] text-[#FF3B00]" />)}
-          </div>
           <h2 className="text-3xl md:text-4xl font-black text-white mb-4">
-            Trusted by 30,000+ Nigerian Pilgrims
+            Which journey is right for you?
           </h2>
-          <p className="text-white/60 text-lg leading-relaxed mb-10">
-            "Raudah Travels made our Hajj journey completely stress-free. Every detail was handled
-            perfectly. We will use them again, insha'Allah." — Alhaji Musa, Kano
+          <p className="text-white/85 text-lg leading-relaxed mb-10">
+            Explore upcoming departures or ask our team about accommodation and travel dates.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <Button size="lg" asChild

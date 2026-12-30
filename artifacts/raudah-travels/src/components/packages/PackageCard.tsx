@@ -1,4 +1,4 @@
-import { publicCategory } from "@/lib/publicPackage";
+import { publicCategory, hotelRatingConflict } from "@/lib/publicPackage";
 import { Link } from "wouter";
 import { useUser } from "@clerk/react";
 import type { TravelPackage } from "@workspace/api-client-react";
@@ -19,7 +19,7 @@ export default function PackageCard({
   detailed?: boolean;
 }) {
   const { isSignedIn } = useUser();
-  const spaces = Math.max(0, pkg.maxCapacity - pkg.currentBookings);
+  const spaces = pkg.maxCapacity > 0 ? Math.max(0, pkg.maxCapacity - pkg.currentBookings) : null;
   const closed = pkg.isRegistrationClosed || spaces === 0;
   return (
     <article className="flex h-full min-w-0 flex-col rounded-3xl border border-[#DCE3F0] bg-white p-3 shadow-[0_4px_18px_rgba(28,31,102,.05)] transition-colors hover:border-[#2D3199]/40">
@@ -40,10 +40,12 @@ export default function PackageCard({
       </Link>
       <div className="flex flex-1 flex-col px-1 pt-4 pb-1 wrap-anywhere">
         <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
-          <span className="flex items-center gap-1.5">
-            <Star size={16} className="text-[#2D3199]" aria-hidden="true" />
-            {pkg.starRating} Star
-          </span>
+          {!hotelRatingConflict(pkg) && (
+            <span className="flex items-center gap-1.5">
+              <Star size={16} className="text-[#2D3199]" aria-hidden="true" />
+              {pkg.starRating} Star
+            </span>
+          )}
           <span className="capitalize">{publicCategory(pkg)}</span>
           {pkg.season && <span>{pkg.season}</span>}
         </div>
@@ -93,7 +95,7 @@ export default function PackageCard({
         </div>
         <details className="mt-4 mb-3 border-y border-slate-100 py-1">
           <summary className="cursor-pointer py-3 text-sm font-medium text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2D3199]">
-            Package details · {pkg.isRegistrationClosed ? "Registration closed" : `${spaces} spaces`}
+            Package details · {pkg.isRegistrationClosed ? "Registration closed" : spaces === null ? "Open" : `${spaces} spaces`}
           </summary>
           {detailed && (
             <div className="mt-4 space-y-2 text-sm text-slate-600">

@@ -5,7 +5,7 @@ export default function FAQ() {
   const faqs = [
     { q: "What is included in the Hajj/Umrah packages?", a: "Our packages typically include visa processing, return flights, hotel accommodation in Makkah and Madinah, ground transportation, and guided ziyarah." },
     { q: "How do I secure my booking?", a: "Choose a package and review the amount due before paying. Online checkout requires the full outstanding balance." },
-    { q: "Are you licensed by NAHCON?", a: "Yes, Raudah Travels & Tours is fully licensed and registered with the National Hajj Commission of Nigeria (NAHCON)." },
+    { q: "Are you licensed by NAHCON?", a: "Please contact our Kano team for current licence details for your travel season. You can also check with the National Hajj Commission of Nigeria (NAHCON)." },
     { q: "Can I pay in installments?", a: "Contact the Raudah team to ask about payment plans for your package before you book." },
   ];
 

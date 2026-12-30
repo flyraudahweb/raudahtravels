@@ -1,3 +1,4 @@
+import { sharedFlightScope } from "../services/registration/departure";
 import { enrolled, accountPhone } from "../lib/accountPhone";
 import { notifyJourney } from "../services/registration/journeyProgress";
 import { canRestoreSeats, departureAvailable, unavailableDeparture } from "../services/registration/departure";
@@ -400,7 +401,7 @@ router.post("/bookings", async (req, res) => {
         const [scheduled] = await tx.select({ id: dates.id }).from(dates).where(and(
           eq(dates.status, "open"), sql`${dates.outbound} >= ${travelToday}`,
           sql`${dates.returnDate} >= ${dates.outbound}`,
-          or(eq(dates.packageId, packageId), pkg.type === "umrah" ? isNull(dates.packageId) : undefined),
+          or(eq(dates.packageId, packageId), pkg.type === "umrah" ? sharedFlightScope(pkg) : undefined),
         )).limit(1);
         if (scheduled) throw new PackageBookingError("Select a flight departure before booking.");
       }

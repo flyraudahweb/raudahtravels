@@ -57,8 +57,8 @@ router.get("/config", async (_req, res) => {
 router.get("/public/settings", async (_req, res) => {
   try {
     const PUBLIC_KEYS = new Set([
-      "contact_info", "social_links", "trust_badges", "landing_video_url", "landing_hero",
-      "leadership_team", "landing_stats", "about_stats",
+      "contact_info", "social_links", "landing_video_url", "landing_hero",
+      "leadership_team",
       "child_infant_pricing", SPECIAL_REQUEST_ADDONS_SETTING_KEY,
     ]);
     const rows = await db.query.siteSettingsTable.findMany({ where: inArray(siteSettingsTable.key, [...PUBLIC_KEYS]) });

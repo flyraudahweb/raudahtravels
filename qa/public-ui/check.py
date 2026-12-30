@@ -34,7 +34,7 @@ PACKAGES = [
          inclusions=["Hotel accommodation", "Visa processing", "Transfers"], imageUrl=None, starRating=4)
     for key, kind, name, category, season, price, closed in [
         ("umrah-a", "umrah", "Ramadan Umrah", "premium", "Ramadan", 2400000, False),
-        ("hajj-b", "hajj", "Hajj from Kano", "standard", None, 7250000, True),
+        ("hajj-b", "hajj", "Hajj from Kano", "standard", None, 12750000, True),
         ("visa-c", "visa_only", "Umrah Visa", "budget", None, 600000, False)
     ]
 ]
@@ -255,6 +255,15 @@ def run_case(browser, build, out, size, case, baseline_only):
             expect(page.locator("article")).to_have_count(3)
             snap("list")
             if not baseline_only:
+                query = page.get_by_role("searchbox", name="Search packages")
+                query.fill("kAnO  HAJJ")
+                expect(page.locator("article")).to_have_count(1)
+                expect(page.locator("article")).to_contain_text("Hajj from Kano")
+                query.fill("not-a-real-departure")
+                expect(page.locator("article")).to_have_count(0)
+                page.get_by_role("button", name="Clear filters", exact=True).click()
+                expect(query).to_have_value("")
+                expect(page.locator("article")).to_have_count(3)
                 shortcuts = page.get_by_role("group", name="Quick filters")
                 expect(shortcuts.get_by_role("button")).to_have_count(5)
                 check(shortcuts.evaluate("el=>el.scrollWidth<=el.clientWidth+1"), "Quick filters require scrolling")

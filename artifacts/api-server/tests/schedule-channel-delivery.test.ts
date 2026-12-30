@@ -34,7 +34,10 @@ it("keeps controls on the selected schedule and recovers from rejected media on 
     "fetch",
     vi.fn(async (_url, init) => {
       calls.push(decodeURIComponent(String(init.body)));
-      return new Response("{}", { status: calls.length % 2 ? 400 : 200 });
+      if (calls.length % 2) return Response.json({ ok: false }, { status: 400 });
+      if (String(_url).includes("api.telegram.org")) return Response.json({ ok: true, result: { message_id: 42 } });
+      if (String(_url).includes("api.twilio.com")) return Response.json({ sid: "SM" + "1".repeat(32) });
+      return Response.json({ messages: [{ id: "wamid.test" }] });
     }),
   );
   try {

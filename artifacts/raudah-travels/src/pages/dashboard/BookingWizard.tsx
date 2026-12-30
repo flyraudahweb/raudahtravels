@@ -1,3 +1,4 @@
+import { hotelRatingConflict } from "@/lib/publicPackage";
 import { BookingHelp } from "@/components/BookingHelp";
 import { JourneyStepper } from "@/components/nusuk/JourneyStepper";
 import { StickySummaryPanel } from "@/components/nusuk/StickySummaryPanel";
@@ -614,7 +615,7 @@ function PackageBookingForm({ packageId, startNew }: { packageId: string; startN
                   <div>
                     <h3 className="font-bold text-primary text-lg">{pkg.name}</h3>
                     <div className="flex items-center gap-1 mt-1">
-                      {Array.from({ length: pkg.starRating }).map((_, i) => (
+                      {Array.from({ length: hotelRatingConflict(pkg) ? 0 : pkg.starRating }).map((_, i) => (
                         <Star key={i} className="w-3.5 h-3.5 text-accent fill-current" />
                       ))}
                     </div>

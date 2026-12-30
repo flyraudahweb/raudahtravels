@@ -1,3 +1,6 @@
+import { matchesSharedFlight, sharedFlightScope } from "../services/registration/departure";
+import { isListedPackage, isRegistrationClosed } from "../lib/packagePublication";
+import { invalidatePublicCatalogue } from "../services/publicSite";
 import { scheduleAvailability } from "../services/registration/scheduleAvailability";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { db, packagesTable, packageDatesTable } from "@workspace/db";
@@ -79,10 +82,11 @@ function validateNonNegativeNumber(
   return { ok: true, value: num };
 }
 
-function isRegistrationClosed(p: { countdownEnabled?: boolean | null; countdownExpiry?: string | null }) {
-  if (!p.countdownEnabled || !p.countdownExpiry) return false;
-  const ts = Date.parse(p.countdownExpiry);
-  return Number.isFinite(ts) && ts < Date.now();
+async function canReadInventory(req: Request) {
+  const { userId } = getAuth(req);
+  if (!userId) return false;
+  const profile = await activeBookingProfile(userId);
+  return !!profile && hasStaffGrant(profile, "packages", "agents", "id_tags", "visa_management", "pilgrims");
 }
 
 function toPackageResponse(p: any) {
@@ -149,9 +153,11 @@ router.get("/packages", async (req, res) => {
       return res.status(400).json({ error: "Invalid package status" });
     }
 
+    res.set("Cache-Control", "private, no-store");
+    const publicOnly = available === "true" || status === "active" || !(await canReadInventory(req));
     const conditions = [];
     if (type && type !== "all") conditions.push(eq(packagesTable.type, type as any));
-    if (available === "true") {
+    if (publicOnly) {
       conditions.push(eq(packagesTable.isActive, true));
       conditions.push(eq(packagesTable.status, "active"));
     }
@@ -162,17 +168,14 @@ router.get("/packages", async (req, res) => {
     let packages: (typeof packagesTable.$inferSelect)[];
     let totalCount: number;
 
-    if (available === "true") {
+    if (publicOnly) {
       const matching = await db.query.packagesTable.findMany({
         where: whereClause,
-        orderBy: desc(packagesTable.createdAt),
+        orderBy: [desc(packagesTable.createdAt), asc(packagesTable.id)],
       });
       // For public listings, hide packages whose countdown expired AND action is to disable/hide.
       // Packages with countdownAction "show_closed_badge" or "both" stay visible with a "Registration Closed" indicator.
-      const visible = matching.filter((p) => {
-        if (!isRegistrationClosed(p)) return true;
-        return p.countdownAction === "show_closed_badge" || p.countdownAction === "both";
-      });
+      const visible = matching.filter(isListedPackage);
       totalCount = visible.length;
       packages = visible.slice(safeOffset, safeOffset + safeLimit);
     } else {
@@ -181,7 +184,7 @@ router.get("/packages", async (req, res) => {
           where: whereClause,
           limit: safeLimit,
           offset: safeOffset,
-          orderBy: desc(packagesTable.createdAt),
+          orderBy: [desc(packagesTable.createdAt), asc(packagesTable.id)],
         }),
         db.select({ count: sql<number>`count(*)::int` }).from(packagesTable).where(whereClause),
       ]);
@@ -219,7 +222,8 @@ router.get("/packages", async (req, res) => {
 
     const mapped = packages.map((p) => {
       const specific = specificByPackage.get(p.id) ?? [];
-      const combined = p.type === "umrah" ? [...specific, ...globalDates] : specific;
+      const combined = p.type === "umrah"
+        ? [...specific, ...globalDates.filter(date => matchesSharedFlight(p, date))] : specific;
       return toPackageResponse({
         ...p,
         packageDates: sortOpenDates(combined).map(date => withPlaces(p, date)),
@@ -234,12 +238,15 @@ router.get("/packages", async (req, res) => {
 });
 
 router.get("/packages/stats", async (req, res) => {
-  const all = await db.query.packagesTable.findMany();
+  res.set("Cache-Control", "private, no-store");
+  const inventory = await canReadInventory(req);
+  const rows = await db.query.packagesTable.findMany();
+  const all = inventory ? rows : rows.filter(isListedPackage);
   return res.json({
     totalPackages: all.length,
     hajjCount: all.filter((p) => p.type === "hajj").length,
     umrahCount: all.filter((p) => p.type === "umrah").length,
-    availablePackages: all.filter((p) => p.isActive && p.status === "active" && (p.capacity <= 0 || p.currentBookings < p.capacity)).length,
+    availablePackages: all.filter((p) => p.isActive && p.status === "active" && !isRegistrationClosed(p) && (p.capacity <= 0 || p.currentBookings < p.capacity)).length,
     soldOutPackages: all.filter((p) => p.capacity > 0 && p.currentBookings >= p.capacity).length,
   });
 });
@@ -248,11 +255,12 @@ router.get("/packages/:id", async (req, res) => {
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, req.params.id),
   });
-  if (!pkg) return res.status(404).json({ error: "Package not found" });
+  res.set("Cache-Control", "private, no-store");
+  if (!pkg || !isListedPackage(pkg)) return res.status(404).json({ error: "Package not found" });
 
   const today = lagosToday();
   const scopeFilter = pkg.type === "umrah"
-    ? or(eq(packageDatesTable.packageId, pkg.id), isNull(packageDatesTable.packageId))
+    ? or(eq(packageDatesTable.packageId, pkg.id), sharedFlightScope(pkg))
     : eq(packageDatesTable.packageId, pkg.id);
 
   const openDates = await db.query.packageDatesTable.findMany({
@@ -279,6 +287,12 @@ router.get("/package-dates", async (req, res) => {
   const conditions = [];
 
   if (packageId) {
+    res.set("Cache-Control", "private, no-store");
+    if (typeof packageId !== "string") return res.status(400).json({ error: "Invalid packageId" });
+    const pkg = await db.query.packagesTable.findFirst({ where: eq(packagesTable.id, packageId) });
+    if (!pkg || (!isListedPackage(pkg) && !(await canReadInventory(req)))) {
+      return res.status(404).json({ error: "Package not found" });
+    }
     conditions.push(eq(packageDatesTable.packageId, packageId));
   } else {
     conditions.push(isNull(packageDatesTable.packageId));
@@ -453,6 +467,9 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
   if (category !== undefined && !VALID_PACKAGE_CATEGORIES.has(category)) {
     return res.status(400).json({ error: "Invalid package category" });
   }
+  if (isActive !== undefined && typeof isActive !== "boolean") {
+    return res.status(400).json({ error: "isActive must be a boolean" });
+  }
   if (status !== undefined && !VALID_PACKAGE_STATUSES.has(status)) {
     return res.status(400).json({ error: "Invalid package status" });
   }
@@ -496,6 +513,7 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
     countdownAction: countdownAction ?? "disable",
     pricingOverrides: overridesVal.value,
   }).returning();
+  invalidatePublicCatalogue();
   return res.status(201).json(toPackageResponse(pkg));
 });
 
@@ -513,6 +531,12 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
   }
   if (category !== undefined && !VALID_PACKAGE_CATEGORIES.has(category)) {
     return res.status(400).json({ error: "Invalid package category" });
+  }
+  if (isActive !== undefined && typeof isActive !== "boolean") {
+    return res.status(400).json({ error: "isActive must be a boolean" });
+  }
+  if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+    return res.status(400).json({ error: "Package name is required" });
   }
   if (status !== undefined && !VALID_PACKAGE_STATUSES.has(status)) {
     return res.status(400).json({ error: "Invalid package status" });
@@ -582,17 +606,32 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
     updates.pricingOverrides = overridesVal.value;
   }
 
+  // Check in the UPDATE so a stale browser cannot undo a concurrent archive.
+  const { expectedStatus, expectedActive } = req.body ?? {};
+  if ((expectedStatus !== undefined && !VALID_PACKAGE_STATUSES.has(expectedStatus)) ||
+      (expectedActive !== undefined && typeof expectedActive !== "boolean")) {
+    return res.status(400).json({ error: "Invalid previous publication state" });
+  }
   const [pkg] = await db.update(packagesTable)
     .set(updates)
-    .where(eq(packagesTable.id, req.params.id))
+    .where(and(
+      eq(packagesTable.id, req.params.id),
+      expectedStatus === undefined ? undefined : eq(packagesTable.status, expectedStatus),
+      expectedActive === undefined ? undefined : eq(packagesTable.isActive, expectedActive),
+    ))
     .returning();
+  if (!pkg && (expectedStatus !== undefined || expectedActive !== undefined)) {
+    return res.status(409).json({ error: "Package publication changed. Refresh before saving again." });
+  }
   if (!pkg) return res.status(404).json({ error: "Package not found" });
+  invalidatePublicCatalogue();
   return res.json(toPackageResponse(pkg));
 });
 
 router.delete("/packages/:id", requireAdmin as any, async (req, res) => {
   try {
     await db.delete(packagesTable).where(eq(packagesTable.id, req.params.id));
+    invalidatePublicCatalogue();
     return res.status(204).send();
   } catch (err: any) {
     const pgCode = err?.cause?.code ?? err?.code;

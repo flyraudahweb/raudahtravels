@@ -1,3 +1,5 @@
+import { sharedFlightScope } from "./departure";
+import { isPublishedPackage, isRegistrationClosed } from "../../lib/packagePublication";
 import { addMonthsIso, passportValidity } from "./passportValidity";
 import { interpretCommand } from "./chatCommands";
 import { aircraft } from "../../lib/aircraft";
@@ -4876,9 +4878,10 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
   }
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, packageId),
-    columns: { id: true, name: true, type: true, price: true, capacity: true, currentBookings: true, isActive: true, status: true },
+    columns: { id: true, name: true, type: true, price: true, capacity: true, currentBookings: true, isActive: true, status: true,
+      countdownEnabled: true, countdownExpiry: true, departureDate: true, returnDate: true },
   });
-  if (!pkg) return { pkg: null, dates: [] };
+  if (!pkg || !isPublishedPackage(pkg) || isRegistrationClosed(pkg)) return { pkg: null, dates: [] };
 
   const today = lagosTodayIso();
   const isUmrah = String(pkg.type || "").toLowerCase() === "umrah";
@@ -4901,7 +4904,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
         sql`${packageDatesTable.outbound} >= ${today}`,
         sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`,
         isUmrah
-          ? or(eq(packageDatesTable.packageId, pkg.id), isNull(packageDatesTable.packageId))
+          ? or(eq(packageDatesTable.packageId, pkg.id), sharedFlightScope(pkg))
           : eq(packageDatesTable.packageId, pkg.id),
       ),
     )
@@ -7028,7 +7031,7 @@ async function handleNormalUserSmartAutoApprove(
   const pkgRow = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, fields.packageId),
   });
-  if (!pkgRow || pkgRow.status !== "active" || !pkgRow.isActive) {
+  if (!pkgRow || !isPublishedPackage(pkgRow) || isRegistrationClosed(pkgRow)) {
     return fallbackToManualReview("selected package is no longer active");
   }
   if (Number(pkgRow.price || 0) <= 0) {
@@ -7067,7 +7070,7 @@ async function handleNormalUserSmartAutoApprove(
           eq(packageDatesTable.status, "open"),
           sql`${packageDatesTable.outbound} > ${today}`,
           isUmrah
-            ? or(eq(packageDatesTable.packageId, pkgRow.id), isNull(packageDatesTable.packageId))
+            ? or(eq(packageDatesTable.packageId, pkgRow.id), sharedFlightScope(pkgRow))
             : eq(packageDatesTable.packageId, pkgRow.id),
         ),
       )

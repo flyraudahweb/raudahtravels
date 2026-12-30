@@ -1,3 +1,4 @@
+import { isPublishedPackage, isRegistrationClosed } from "./packagePublication";
 export const site = "https://flyraudah.com.ng";
 const brand = "Raudah Travels & Tours";
 const pages: Record<string, [string, string]> = {
@@ -52,14 +53,7 @@ export type SearchPackage = {
 export const packagePath = /^\/packages\/([A-Za-z0-9_-]{1,128})$/;
 function visible(p: SearchPackage) {
   return (
-    p.isActive &&
-    p.status === "active" &&
-    !p.isRegistrationClosed &&
-    !(
-      p.countdownEnabled &&
-      p.countdownExpiry &&
-      Date.parse(p.countdownExpiry) <= Date.now()
-    ) &&
+    isPublishedPackage(p) && !p.isRegistrationClosed && !isRegistrationClosed(p) &&
     packagePath.test("/packages/" + p.id) &&
     !!p.name.trim()
   );

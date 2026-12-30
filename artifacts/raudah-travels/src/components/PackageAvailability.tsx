@@ -7,6 +7,8 @@ interface PackageAvailabilityProps {
 }
 
 export function PackageAvailability({ maxCapacity, currentBookings, className = "" }: PackageAvailabilityProps) {
+  // Zero at package level means no overall cap. Individual flights may still be full.
+  if (!(maxCapacity > 0)) return null;
   const spacesLeft = Math.max(0, maxCapacity - currentBookings);
   const fillPct = maxCapacity > 0 ? Math.min(100, Math.round((currentBookings / maxCapacity) * 100)) : 0;
 

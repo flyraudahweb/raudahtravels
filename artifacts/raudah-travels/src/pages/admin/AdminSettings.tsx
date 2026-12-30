@@ -182,31 +182,10 @@ export default function AdminSettings() {
   const [showMistralKey, setShowMistralKey] = useState(false);
   const [landingVideoUrl, setLandingVideoUrl] = useState("");
   const [landingHero, setLandingHero] = useState({ slideshowEnabled: true, aircraftEnabled: true });
-  const [trustBadges, setTrustBadges] = useState<Array<{ icon: string; label: string }>>([
-    { icon: "🕌", label: "NAHCON Licensed" },
-    { icon: "📋", label: "RC No. 1234567" },
-    { icon: "🔐", label: "NIN Registered" },
-    { icon: "⭐", label: "15+ Years Experience" },
-    { icon: "🤝", label: "5,000+ Pilgrims Served" },
-  ]);
-  const [landingStats, setLandingStats] = useState([
-    { val: "4.9 / 5", label: "Average Rating" },
-    { val: "2,400+",  label: "Happy Pilgrims" },
-    { val: "8 yrs",   label: "Trusted Since 2016" },
-    { val: "100%",    label: "Visa Success Rate" },
-  ]);
-  const [aboutStats, setAboutStats] = useState([
-    { val: "15+",    label: "Years of Service" },
-    { val: "5,000+", label: "Pilgrims Served" },
-    { val: "100%",   label: "Visa Success Rate" },
-    { val: "4.9/5",  label: "Pilgrim Rating" },
-  ]);
-  const [leadershipTeam, setLeadershipTeam] = useState<Array<{ name: string; role: string; photoUrl: string; initials: string }>>([
-    { name: "Alhaji Kabiru Raudah",  role: "Founder & CEO",           photoUrl: "", initials: "KR" },
-    { name: "Hajia Fatima Suleiman", role: "Head of Pilgrim Services", photoUrl: "", initials: "FS" },
-    { name: "Malam Ibrahim Yusuf",   role: "Hajj & Umrah Coordinator", photoUrl: "", initials: "IY" },
-    { name: "Amina Musa Bello",      role: "Operations Manager",       photoUrl: "", initials: "AB" },
-  ]);
+  const [trustBadges, setTrustBadges] = useState<Array<{ icon: string; label: string }>>([]);
+  const [landingStats, setLandingStats] = useState(() => Array.from({ length: 4 }, () => ({ val: "", label: "" })));
+  const [aboutStats, setAboutStats] = useState(() => Array.from({ length: 4 }, () => ({ val: "", label: "" })));
+  const [leadershipTeam, setLeadershipTeam] = useState<Array<{ name: string; role: string; photoUrl: string; initials: string }>>([]);
 
   const [childInfantPricing, setChildInfantPricing] = useState({
     childPrice: DEFAULT_CHILD_FARE_NGN,
@@ -764,7 +743,7 @@ export default function AdminSettings() {
           <div className="flex items-center justify-between">
             <div>
               <p className="font-bold text-[#0F172A] text-sm">Trust Badges</p>
-              <p className="text-xs text-[#64748B] mt-0.5">Certifications shown in the site footer.</p>
+              <p className="text-xs text-[#64748B] mt-0.5">Saved for internal review. Public badges are disabled pending verification.</p>
             </div>
             <Button
               size="sm" variant="outline"
@@ -809,7 +788,7 @@ export default function AdminSettings() {
 
       {/* ── Landing Page Stats ──────────────────────────────────────────── */}
       <Section id="settings-landing-stats" title="Landing Page Stats" icon={BarChart2}>
-        <p className="text-xs text-[#64748B]">These 4 stats appear in the testimonials section of the homepage.</p>
+        <p className="text-xs text-[#64748B]">Saved for internal review. Public statistics are disabled pending verification.</p>
         <div className="space-y-2">
           {landingStats.map((stat, idx) => (
             <div key={idx} className="flex items-center gap-2">
@@ -836,7 +815,7 @@ export default function AdminSettings() {
 
       {/* ── About Page Stats ────────────────────────────────────────────── */}
       <Section id="settings-about-stats" title="About Page Stats" icon={BarChart2}>
-        <p className="text-xs text-[#64748B]">These 4 stats appear at the top of the About Us page.</p>
+        <p className="text-xs text-[#64748B]">Saved for internal review. Public statistics are disabled pending verification.</p>
         <div className="space-y-2">
           {aboutStats.map((stat, idx) => (
             <div key={idx} className="flex items-center gap-2">

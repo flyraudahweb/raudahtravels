@@ -193,6 +193,22 @@ it("preserves card content and guest booking destination without nested links", 
     expect(container.textContent).toContain(text);
   expect(container.textContent).not.toContain("VAT");
 });
+it.each(["Luxury", "Economy"])("shows the named %s tier without conflicting hotel stars", async tier => {
+  const pkg = fixture({
+    category: "standard", name: `19th January ${tier}`, starRating: 5,
+    inclusions: ["3-Star Hotel Makkah"], maxCapacity: 0, currentBookings: 0,
+  });
+  state.packages = [pkg];
+  await render(h(PackageCard, { pkg, detailed: true }));
+  expect(container.textContent).toContain(tier.toLowerCase());
+  expect(container.textContent).toContain("3-Star Hotel Makkah");
+  expect(container.textContent).not.toContain("0 spots left");
+  expect(container.textContent).not.toMatch(/5 Star|Sold Out|Infinity/);
+  await render(h(PackageDetail));
+  expect(container.textContent).toContain("See inclusions");
+  expect(container.textContent).not.toMatch(/5 Star|Sold Out|Infinity/);
+});
+
 it("keeps signed-in booking links and disables sold-out or closed bookings", async () => {
   state.signedIn = true;
   await render(h(PackageCard, { pkg: fixture() }));

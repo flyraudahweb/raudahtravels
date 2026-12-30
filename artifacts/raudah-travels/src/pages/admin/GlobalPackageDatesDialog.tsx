@@ -145,7 +145,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
               <Plane className="w-5 h-5 text-[#2D3199]" /> Global Flight Schedules
               <span className="bg-amber-100 text-amber-700 text-xs px-2 py-0.5 rounded-full font-bold ml-2">Beta</span>
             </DialogTitle>
-            <p className="text-sm text-[#64748B] mt-1">These dates will automatically appear on all Umrah packages.</p>
+            <p className="text-sm text-[#64748B] mt-1">Flexible Umrah packages share these flights. For packages named by departure date, match both travel dates.</p>
           </div>
           {!form && (
             <button onClick={() => setForm(emptyForm)} className="flex items-center gap-2 px-4 py-2 bg-[#2D3199] hover:bg-[#1f2277] text-white rounded-xl font-bold transition-colors">
@@ -240,7 +240,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
             <div className="text-center py-20 text-slate-500">
               <Plane className="w-12 h-12 mx-auto text-slate-200 mb-3" />
               <p className="font-bold">No global flight schedules yet.</p>
-              <p className="text-sm mt-1">Add dates here and they will be available on all Umrah packages.</p>
+              <p className="text-sm mt-1">Add a flight for eligible Umrah packages.</p>
             </div>
           ) : (
             <div className="bg-white rounded-2xl border border-[#E2E8F0] overflow-hidden">

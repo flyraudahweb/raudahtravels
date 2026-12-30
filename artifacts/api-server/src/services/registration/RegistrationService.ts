@@ -147,13 +147,11 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     const pkgRow = (lockResult as any).rows?.[0] ?? (Array.isArray(lockResult) ? lockResult[0] : null);
     if (!pkgRow) throw new RegistrationError("Package not found", 400);
 
-    if (input.source && input.source !== "direct") {
-      if (pkgRow.status !== "active" || !pkgRow.is_active) {
-        throw new RegistrationError("Package is not available", 400);
-      }
-      if (pkgRow.countdown_enabled && pkgRow.countdown_expiry && new Date(pkgRow.countdown_expiry) <= new Date()) {
-        throw new RegistrationError("Package registration is closed", 400);
-      }
+    if (pkgRow.status !== "active" || !pkgRow.is_active) {
+      throw new RegistrationError("Package is not available", 400);
+    }
+    if (pkgRow.countdown_enabled && pkgRow.countdown_expiry && new Date(pkgRow.countdown_expiry) <= new Date()) {
+      throw new RegistrationError("Package registration is closed", 400);
     }
     if (pkgRow.capacity && (pkgRow.current_bookings || 0) >= pkgRow.capacity) {
       throw new RegistrationError("Package is fully booked — no more capacity available", 409);

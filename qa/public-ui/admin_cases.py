@@ -7,6 +7,7 @@ CHANNEL_CASES = {
     "preferences": "Settings shortcuts and draft preservation",
 }
 CASES = {
+    "publication": "Package drafts, publication, hotel and schedule review",
     "backup": "Super admin table backup preview",
     "followups": "Support · consented booking callbacks",
     **CHANNEL_CASES,
@@ -84,6 +85,12 @@ def response(case, path, package, query=""):
         }.get(path)
         if result is not None:
             return result
+    if case == "publication" and path == "/api/packages":
+        return dict(packages=[
+            dict(package, name="10th January Luxury", inclusions=["3-Star Hotel Makkah"]),
+            dict(package, name="Agency draft", id="draft", status="draft", isActive=False),
+            dict(package, name="Old offer", id="old", status="archived", isActive=False),
+        ], total=3)
     if case == "desk" and path == "/api/packages":
         # Exercise schedules outside Umrah, with and without a capacity.
         flight = dict(id="flight-hajj", outbound="2031-01-10", returnDate="2031-01-20",
@@ -176,6 +183,29 @@ def response(case, path, package, query=""):
 
 
 def exercise(case, page, visit, snap, calls, mobile):
+    if case == "publication":
+        visit("/admin/packages", "main h1")
+        expect(page.get_by_text("Draft", exact=True)).to_be_visible()
+        expect(page.get_by_text("Review hotel stars.", exact=False)).to_be_visible()
+        expect(page.get_by_text("No matching flight schedule.", exact=False).first).to_be_visible()
+        snap("catalogue")
+        create = page.get_by_role("button", name="New Package", exact=True)
+        expect(create).to_be_in_viewport(ratio=1)
+        expect(page.get_by_role("button", name="Flight Schedules")).to_be_in_viewport(ratio=1)
+        create.click()
+        publish = page.get_by_role("checkbox", name="Publish package", exact=False)
+        expect(publish).not_to_be_checked()
+        publish.check()
+        expect(publish).to_be_checked()
+        snap("publish")
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Edit 10th January Luxury").click()
+        expect(publish).to_be_checked()
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Archived", exact=False).first.click()
+        expect(page.get_by_title("Restore as draft")).to_be_visible()
+        return
+
     def panel(title, name):
         dialog = page.locator(".ops-panel")
         expect(dialog).to_be_visible(timeout=5000)

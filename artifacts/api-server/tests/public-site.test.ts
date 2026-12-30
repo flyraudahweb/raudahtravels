@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import path from "node:path";
 import express from "express";
-import { servePublicSite } from "../src/services/publicSite";
+import { invalidatePublicCatalogue, servePublicSite } from "../src/services/publicSite";
 
 const pkg = {
   type: "umrah",
@@ -14,6 +14,7 @@ const pkg = {
   status: "active",
   isActive: true,
 };
+let published = true;
 const app = express();
 let dir: string, origin: string, server: ReturnType<typeof app.listen>;
 beforeAll(async () => {
@@ -25,7 +26,7 @@ beforeAll(async () => {
     "<html><head><title>Original</title></head><body>SPA</body></html>",
   );
   servePublicSite(app, dir, "default-src 'self'", async () => [
-    pkg,
+    { ...pkg, isActive: published },
     { ...pkg, id: "draft", status: "draft" },
     {
       ...pkg,
@@ -92,4 +93,18 @@ it("sitemaps only public entries and preserves asset failures", async () => {
   const missing = await fetch(origin + "/assets/missing.js");
   expect(missing.status).toBe(404);
   expect(missing.headers.get("cache-control")).toBe("no-store");
+});
+
+it("refreshes cached sitemap and package metadata immediately after unpublishing", async () => {
+  const xml = () => fetch(origin + "/sitemap.xml").then(r => r.text());
+  expect(await xml()).toContain("/packages/umrah-1");
+  try {
+    published = false;
+    invalidatePublicCatalogue();
+    expect(await xml()).not.toContain("/packages/umrah-1");
+    expect(await (await fetch(origin + "/packages/umrah-1")).text()).toContain("noindex");
+  } finally {
+    published = true;
+    invalidatePublicCatalogue();
+  }
 });

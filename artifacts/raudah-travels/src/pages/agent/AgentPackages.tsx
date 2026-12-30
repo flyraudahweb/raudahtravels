@@ -1,3 +1,4 @@
+import { hotelRatingConflict } from "@/lib/publicPackage";
 import { useListPackages, getListPackagesQueryKey, useGetAgentPackageDiscounts, getGetAgentPackageDiscountsQueryKey, useGetAgentProfile, getGetAgentProfileQueryKey } from "@workspace/api-client-react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -100,8 +101,9 @@ export default function AgentPackages() {
             const hasPriceReduction = hasSpecialDiscount || hasCommission;
 
             const spotsLeft = pkg.maxCapacity - pkg.currentBookings;
-            const fillPct = Math.round((pkg.currentBookings / pkg.maxCapacity) * 100);
-            const isAlmostFull = fillPct >= 80;
+            const closed = pkg.isRegistrationClosed || (pkg.maxCapacity > 0 && spotsLeft <= 0);
+            const fillPct = pkg.maxCapacity > 0 ? Math.round((pkg.currentBookings / pkg.maxCapacity) * 100) : 0;
+            const isAlmostFull = !closed && fillPct >= 80;
 
             return (
               <div key={pkg.id} data-testid={`card-package-${pkg.id}`}
@@ -130,10 +132,10 @@ export default function AgentPackages() {
                       </span>
                       <h3 className="font-black text-[#1C1F66] text-base leading-tight">{pkg.name}</h3>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0 ml-3">
+                    {!hotelRatingConflict(pkg) && <div className="flex items-center gap-1 shrink-0 ml-3">
                       <Star className="w-4 h-4 text-[#FF3B00] fill-[#FF3B00]" />
                       <span className="font-black text-[#1C1F66] text-sm">{pkg.starRating}</span>
-                    </div>
+                    </div>}
                   </div>
 
                   {/* Countdown */}
@@ -235,11 +237,17 @@ export default function AgentPackages() {
                   <Button asChild variant="outline" size="sm" className="flex-1 rounded-xl border-[#E2E8F0] text-[#64748B] hover:border-[#2D3199] hover:text-[#2D3199] font-black text-xs">
                     <Link href={`/packages/${pkg.id}`}>View Details</Link>
                   </Button>
-                  <Button asChild size="sm" className="flex-1 bg-gradient-to-r from-[#2D3199] to-[#4C56B8] hover:from-[#252880] hover:to-[#3D4699] rounded-xl font-black text-xs text-white shadow-md">
-                    <Link href={`/agent/clients?packageId=${pkg.id}`}>
-                      Book for Client <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
-                    </Link>
-                  </Button>
+                  {closed ? (
+                    <Button disabled size="sm" className="flex-1 rounded-xl text-xs">
+                      {pkg.isRegistrationClosed ? "Registration closed" : "Sold out"}
+                    </Button>
+                  ) : (
+                    <Button asChild size="sm" className="flex-1 bg-gradient-to-r from-[#2D3199] to-[#4C56B8] hover:from-[#252880] hover:to-[#3D4699] rounded-xl font-black text-xs text-white shadow-md">
+                      <Link href={`/agent/clients?packageId=${pkg.id}`}>
+                        Book for Client <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
+                      </Link>
+                    </Button>
+                  )}
                 </div>
               </div>
             );

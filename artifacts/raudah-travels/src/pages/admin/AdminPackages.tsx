@@ -1,3 +1,4 @@
+import { hotelRatingConflict } from "@/lib/publicPackage";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useListPackages, getListPackagesQueryKey, useCreatePackage, useUpdatePackage, useDeletePackage } from "@workspace/api-client-react";
@@ -90,6 +91,8 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
   const createPackage = useCreatePackage();
   const updatePackage = useUpdatePackage();
   const submitLockRef = useRef(false);
+  const wasPublished = initial?.status === "active" && initial.isActive;
+  const [published, setPublished] = useState(wasPublished);
   const [form, setForm] = useState<PackageForm>(initial ? {
     name: initial.name, type: initial.type, description: initial.description,
     price: String(initial.price), depositAmount: String(initial.depositAmount),
@@ -126,7 +129,10 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
       returnDate: form.returnDate, maxCapacity: Number(form.maxCapacity),
       starRating: Number(form.starRating),
       inclusions: form.inclusions.split("\n").map(s => s.trim()).filter(Boolean),
-      isActive: initial ? initial.isActive : true,
+      status: published ? "active" as const : "draft" as const,
+      isActive: published,
+      expectedStatus: initial?.status,
+      expectedActive: initial?.isActive,
       countdownEnabled: form.countdownEnabled,
       countdownExpiry: form.countdownEnabled && form.countdownExpiry ? form.countdownExpiry : null,
       countdownAction: form.countdownAction,
@@ -337,6 +343,15 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
 
             </div>
           </div>
+          <label className="flex cursor-pointer gap-3 rounded-xl border border-indigo-100 bg-[#F5F7FF] p-4 text-sm text-[#1C1F66]">
+            <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[#2D3199]" checked={published}
+              onChange={e => setPublished(e.target.checked)} />
+            <span><strong className="block">Publish package</strong>
+              {published ? "Show on the website and in eligible booking chats. Registration deadlines still apply."
+                : "Save as a draft. Only authorised staff can see it. Existing bookings are kept."}
+            </span>
+          </label>
+
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="outline" onClick={onClose} className="rounded-xl">Cancel</Button>
             <Button type="submit" className="bg-[#2D3199] hover:bg-[#25297F] rounded-xl font-bold" disabled={isPending}>
@@ -807,9 +822,9 @@ export default function AdminPackages() {
     if (actionLockRef.current || updatePackage.isPending) return;
     actionLockRef.current = true;
     const isArchived = pkg.status === "archived";
-    updatePackage.mutate({ id: pkg.id, data: { status: isArchived ? "active" : "archived", isActive: isArchived } as any }, {
+    updatePackage.mutate({ id: pkg.id, data: { status: isArchived ? "draft" : "archived", isActive: false, expectedStatus: pkg.status, expectedActive: pkg.isActive } as any }, {
       onSuccess: () => {
-        toast({ title: isArchived ? "Package restored" : "Package archived" });
+        toast({ title: isArchived ? "Restored as draft" : "Package archived" });
         invalidatePackageRelatedQueries(qc);
       },
       onError: (err: any) => {
@@ -833,13 +848,13 @@ export default function AdminPackages() {
           <h1 className="text-2xl font-black text-[#0F172A]">Packages</h1>
           <p className="text-[#64748B] text-sm mt-0.5">Manage all Hajj & Umrah packages</p>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:gap-3">
           <button onClick={() => setDatesOpen(true)}
-            className="flex items-center gap-2 px-5 py-2.5 bg-white border border-[#DCE3F0] hover:bg-slate-50 text-[#0F172A] font-bold rounded-2xl transition-colors shrink-0">
+            className="flex min-h-11 items-center justify-center gap-1.5 px-1 py-2.5 text-xs sm:gap-2 sm:px-5 sm:text-sm bg-white border border-[#DCE3F0] hover:bg-slate-50 text-[#0F172A] font-bold rounded-2xl transition-colors shrink-0">
             <CalendarDays className="w-4 h-4 text-[#2D3199]" /> Flight Schedules
           </button>
           <button onClick={() => setCreateOpen(true)}
-            className="flex items-center gap-2 px-5 py-2.5 bg-[#FF3B00] hover:bg-[#E03500] text-white font-bold rounded-2xl transition-colors shadow-[0_4px_16px_rgba(255,59,0,0.3)] shrink-0">
+            className="flex min-h-11 items-center justify-center gap-1.5 px-1 py-2.5 text-xs sm:gap-2 sm:px-5 sm:text-sm bg-[#FF3B00] hover:bg-[#E03500] text-white font-bold rounded-2xl transition-colors shadow-[0_4px_16px_rgba(255,59,0,0.3)] shrink-0">
             <Plus className="w-4 h-4" /> New Package
           </button>
         </div>
@@ -854,7 +869,7 @@ export default function AdminPackages() {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         {[
           { label: "Total Packages",  value: allPackages.length,                                          color: "#2D3199" },
-          { label: "Active",          value: activeCount,                                                  color: "#10B981" },
+          { label: "Published", value: allPackages.filter(p => p.status === "active" && p.isActive).length,                                                  color: "#10B981" },
           { label: "Archived",        value: archivedCount,                                                color: "#94A3B8" },
           { label: "Total Capacity",  value: allPackages.filter(p=>p.status!=="archived").reduce((s,p)=>s+p.maxCapacity,0), color: "#F59E0B" },
         ].map(stat => (
@@ -868,7 +883,7 @@ export default function AdminPackages() {
       {/* Tabs */}
       <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-2xl w-fit">
         {([
-          { id: "active",   label: "Active",   count: activeCount },
+          { id: "active",   label: "Current",  count: activeCount },
           { id: "archived", label: "Archived", count: archivedCount },
         ] as const).map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
@@ -928,8 +943,8 @@ export default function AdminPackages() {
                               <Archive className="w-2.5 h-2.5" /> Archived
                             </span>
                           ) : (
-                            <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold border ${pkg.isActive ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-gray-100 text-gray-500 border-gray-200"}`}>
-                              {pkg.isActive ? "Active" : "Inactive"}
+                            <span className={`text-[10px] px-2.5 py-1 rounded-full font-bold border ${pkg.status === "active" && pkg.isActive ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-gray-100 text-gray-500 border-gray-200"}`}>
+                              {pkg.status === "active" && pkg.isActive ? "Published" : "Draft"}
                             </span>
                           )}
                           <div className="flex items-center gap-0.5">
@@ -938,6 +953,16 @@ export default function AdminPackages() {
                         </div>
 
                         <h3 className="font-black text-[#0F172A] text-base mb-2">{pkg.name}</h3>
+                        {!isArchived && pkg.type === "umrah" && !pkg.packageDates?.length && (
+                          <p className="mb-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+                            No matching flight schedule. Check departure and return dates before promoting this package.
+                          </p>
+                        )}
+                        {hotelRatingConflict(pkg) && (
+                          <p className="mb-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+                            Review hotel stars. The rating differs from the inclusions and is hidden from travellers.
+                          </p>
+                        )}
 
                         {pkg.countdownEnabled && pkg.countdownExpiry && (
                           <div className="mb-3">
@@ -995,7 +1020,7 @@ export default function AdminPackages() {
 
                           {/* Edit (only non-archived) */}
                           {!isArchived && (
-                            <button onClick={() => setEditing(pkg)}
+                            <button aria-label={`Edit ${pkg.name}`} onClick={() => setEditing(pkg)}
                               className="w-9 h-9 rounded-xl bg-[#F0F2FF] hover:bg-[#EEF0FF] flex items-center justify-center transition-colors">
                               <Edit2 className="w-4 h-4 text-[#2D3199]" />
                             </button>
@@ -1003,7 +1028,7 @@ export default function AdminPackages() {
 
                           {/* Archive / Unarchive */}
                           <button onClick={() => handleArchive(pkg)}
-                            title={isArchived ? "Restore package" : "Archive package"}
+                            title={isArchived ? "Restore as draft" : "Archive package"}
                             className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
                               isArchived ? "bg-emerald-50 hover:bg-emerald-100" : "bg-amber-50 hover:bg-amber-100"
                             }`}>

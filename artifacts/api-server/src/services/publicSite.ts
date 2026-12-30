@@ -10,6 +10,11 @@ import {
   type SearchPackage,
 } from "../lib/publicMetadata";
 
+let publicationRevision = 0;
+export function invalidatePublicCatalogue() {
+  publicationRevision++;
+}
+
 export function servePublicSite(
   app: Express,
   dir: string,
@@ -18,8 +23,10 @@ export function servePublicSite(
 ) {
   let catalogue: Promise<SearchPackage[]> | undefined;
   let expires = 0;
+  let revision = -1;
   function packages() {
-    if (!catalogue || Date.now() >= expires) {
+    if (!catalogue || revision !== publicationRevision || Date.now() >= expires) {
+      revision = publicationRevision;
       expires = Date.now() + 30000;
       catalogue = load()
         .catch(() => null)

@@ -1,3 +1,4 @@
+import { isRegistrationClosed } from "../../lib/packagePublication";
 import { packagesTable, siteSettingsTable } from "@workspace/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { registrationDb as db } from "./database";
@@ -24,8 +25,8 @@ export async function availablePackages(umrahPlaces?: number) {
       eq(packagesTable.isActive, true),
       allowlist === null ? undefined : inArray(packagesTable.id, allowlist),
       umrahPlaces ? eq(packagesTable.type, "umrah") : undefined,
-      sql`${packagesTable.capacity} - ${packagesTable.currentBookings} >= ${umrahPlaces ?? 1}`,
+      sql`(${packagesTable.capacity} <= 0 OR ${packagesTable.capacity} - ${packagesTable.currentBookings} >= ${umrahPlaces ?? 1})`,
     ))
-    .orderBy(packagesTable.departureDate, packagesTable.name, packagesTable.id).limit(100);
-  return rows.filter(p => !(p.countdownEnabled && p.countdownExpiry && new Date(p.countdownExpiry) <= new Date()));
+    .orderBy(packagesTable.departureDate, packagesTable.name, packagesTable.id);
+  return rows.filter(p => !isRegistrationClosed(p)).slice(0, 100);
 }

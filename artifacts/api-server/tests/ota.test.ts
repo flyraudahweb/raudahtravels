@@ -301,6 +301,7 @@ beforeAll(async () => {
   app.use("/api", otaRouter);
   app.use("/api", (await import("../src/routes/notifications")).default);
   app.use("/api", (await import("../src/routes/payments")).default);
+  app.use("/api", (await import("../src/routes/packages")).default);
   app.use("/api", (await import("../src/routes/bookings")).default);
   app.use("/api", (await import("../src/routes/agents")).default);
   app.use("/api", (await import("../src/routes/auth")).default);
@@ -2388,6 +2389,66 @@ describe("package checkout consistency", () => {
     });
     return id;
   }
+
+  it("keeps unpublished inventory private across catalogue, details, dates, chat and new bookings", async () => {
+    const { availablePackages } = await import("../src/services/registration/packages");
+    const get = (path: string, user?: string) => legacyRequest(path, user, undefined, "GET");
+    const ids = async (suffix = "", user?: string) =>
+      (await (await get("/packages" + suffix, user)).json()).packages.map((p: { id: string }) => p.id);
+    const id = await packageWithCapacity(4);
+    const change = (fields: object) => legacyRequest("/packages/" + id, "super", fields, "PUT");
+    const chat = async () => (await availablePackages(2)).some(p => p.id === id);
+    expect(await chat()).toBe(true);
+    const booking = await legacyRequest("/bookings", "other", { packageId: id, fullName: "Earlier traveller" });
+    expect(booking.status).toBe(201);
+    const previous = (await booking.json()).id;
+    const before = (await (await get("/packages/stats")).json()).totalPackages;
+    expect((await change({ isActive: "false" })).status).toBe(400);
+    for (const state of [{ status: "draft" }, { status: "archived" }, { status: "active", isActive: false }]) {
+      expect((await change(state)).status).toBe(200);
+      expect((await change({ expectedStatus: "active", expectedActive: true, status: "active", isActive: true })).status).toBe(409);
+      expect(await ids()).not.toContain(id);
+      expect(await ids("?status=all&available=false", "user")).not.toContain(id);
+      expect(await ids("?available=true", "super")).not.toContain(id);
+      expect(await ids("", "super")).toContain(id);
+      expect((await get("/packages/" + id)).status).toBe(404);
+      expect((await get("/package-dates?packageId=" + id)).status).toBe(404);
+      expect((await (await get("/packages/stats")).json()).totalPackages).toBe(before - 1);
+      expect(await chat()).toBe(false);
+      expect((await legacyRequest("/bookings", "user", { packageId: id, fullName: "Example Traveller" })).ok).toBe(false);
+    }
+    expect((await get("/bookings/" + previous, "other")).status).toBe(200);
+    expect((await change({ isActive: true, countdownEnabled: true, countdownExpiry: "2020-01-01" })).status).toBe(200);
+    expect(await ids()).not.toContain(id);
+    await change({ countdownAction: "show_closed_badge" });
+    expect(await ids()).toContain(id);
+    expect((await (await get("/packages/" + id)).json()).isRegistrationClosed).toBe(true);
+    expect(await chat()).toBe(false);
+    await change({ countdownEnabled: false, capacity: 1 });
+    expect(await chat()).toBe(false);
+    await change({ capacity: 0 });
+    expect(await chat()).toBe(true);
+  });
+
+  it("keeps unrelated shared dates off dated Umrah offers, including stale selections", async () => {
+    const packageId = await packageWithCapacity(6);
+    await module.db.update(module.packagesTable).set({
+      name: "19th January Luxury", departureDate: "2090-01-19", returnDate: "2090-02-02",
+    }).where(eq(module.packagesTable.id, packageId));
+    const flight = (outbound: string, returnDate: string) => ({
+      id: randomUUID(), outbound, returnDate, outboundRoute: "KANO-JEDDAH", airline: "Fixture",
+    });
+    const wrong = flight("2090-01-05", "2090-01-19");
+    const correct = flight("2090-01-19", "2090-02-02");
+    await module.db.insert(module.packageDatesTable).values([wrong, correct, flight("2090-01-19", "2090-02-10")]);
+    const get = async (suffix: string) => (await legacyRequest("/packages" + suffix, undefined, undefined, "GET")).json();
+    for (const pkg of [(await get("?available=true")).packages[0], await get("/" + packageId)]) {
+      expect(pkg.packageDates.map((d: { id: string }) => d.id)).toEqual([correct.id]);
+    }
+    const reserve = (packageDateId: string) => legacyRequest("/bookings", "user", { packageId, packageDateId, fullName: "Example Traveller" });
+    expect((await reserve(wrong.id)).status).toBe(409);
+    expect((await reserve(correct.id)).status).toBe(201);
+  });
 
   it("limits the ground roster to authorized staff and confirmed, unarchived package details", async () => {
     const packageId = await packageWithCapacity(10);

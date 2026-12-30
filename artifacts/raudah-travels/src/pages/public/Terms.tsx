@@ -41,8 +41,7 @@ export default function Terms() {
             Compliance
           </h2>
           <p>
-            As a NAHCON licensed operator, we strictly adhere to the rules and
-            regulations of the Saudi Ministry of Hajj and Umrah.
+            Hajj and Umrah travel is subject to the applicable requirements of Nigerian and Saudi authorities.
           </p>
           <h2
             id="travel-cancellations"

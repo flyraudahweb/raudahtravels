@@ -337,6 +337,8 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             expect(page.get_by_role("dialog")).not_to_be_visible()
             on_screen(finish)
             page.set_viewport_size(dict(width=1200 if mobile else 375, height=800))
+            page.set_viewport_size(old)
+            on_screen(finish)
             finish.click()
             expect(page.get_by_text("Booking Confirmed!", exact=True)).to_be_visible()
             expect(page.get_by_role("link", name="Download booking slip")).to_have_attribute("href", "/api/payments/receipts/test-only/slip.pdf")

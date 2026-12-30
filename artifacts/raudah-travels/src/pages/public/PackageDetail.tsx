@@ -1,4 +1,4 @@
-import { publicCategory } from "@/lib/publicPackage";
+import { publicCategory, hotelRatingConflict } from "@/lib/publicPackage";
 import { useRouteMetadata } from "@/lib/routeMetadata";
 import { BookingHelp } from "@/components/BookingHelp";
 import {
@@ -84,7 +84,7 @@ export default function PackageDetail() {
       </div>
     );
 
-  const spacesAvailable = pkg.maxCapacity - pkg.currentBookings;
+  const spacesAvailable = pkg.maxCapacity > 0 ? pkg.maxCapacity - pkg.currentBookings : Infinity;
   const closed = pkg.isRegistrationClosed || spacesAvailable <= 0;
   const bookingHref = packageBookingHref(pkg.id, !!isSignedIn);
 
@@ -127,8 +127,8 @@ export default function PackageDetail() {
             {([
               [Clock3, "Duration", `${pkg.durationDays} Days`],
               [CalendarDays, "Departure", new Date(pkg.departureDate).toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"})],
-              [Star, "Star rating", pkg.starRating ? `${pkg.starRating} Star` : "Not listed"],
-              [Users, "Availability", closed ? (pkg.isRegistrationClosed ? "Registration Closed" : "Sold Out") : `${spacesAvailable} spaces`],
+              [Star, "Star rating", hotelRatingConflict(pkg) ? "See inclusions" : pkg.starRating ? `${pkg.starRating} Star` : "Not listed"],
+              [Users, "Availability", closed ? (pkg.isRegistrationClosed ? "Registration Closed" : "Sold Out") : Number.isFinite(spacesAvailable) ? `${spacesAvailable} spaces` : "Open"],
             ] as const).map(([Icon, label, value]) => (
               <div key={label} className="grid grid-cols-[auto_1fr] items-center gap-x-2 sm:gap-x-3">
                 <dt className="contents">

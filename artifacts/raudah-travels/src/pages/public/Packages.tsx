@@ -1,7 +1,9 @@
 import { publicCategory } from "@/lib/publicPackage";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useListPackages,
+  listPackages,
+  type ListPackagesParams,
   getListPackagesQueryKey,
 } from "@workspace/api-client-react";
 import { Link, useSearch } from "wouter";
@@ -38,29 +40,47 @@ const shortcuts = [
 export default function Packages() {
   const searchString = useSearch();
   const searchParams = new URLSearchParams(searchString);
-  const initialType = searchParams.get("type") as "hajj" | "umrah" | null;
+  const requested = searchParams.get("type") ?? "all";
+  const initialType = Object.prototype.hasOwnProperty.call(TYPE_LABELS, requested) ? requested : "all";
 
   const [typeFilter, setTypeFilter] = useState<string>(initialType || "all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [seasonFilter, setSeasonFilter] = useState<string | "all">("all");
-  const [priceRange, setPriceRange] = useState([0, 10_000_000]);
+  const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
-  const { data, isLoading, isError, refetch } = useListPackages(
-    {
-      type: typeFilter === "all" ? undefined : (typeFilter as any),
-      available: true,
-    },
-    {
-      query: {
-        queryKey: getListPackagesQueryKey({
-          type: typeFilter === "all" ? undefined : (typeFilter as any),
-          available: true,
-        }),
+  useEffect(() => {
+    setTypeFilter(initialType);
+    setCategoryFilter("all");
+    setSeasonFilter("all");
+    setMaxPrice(null);
+    setSearch("");
+  }, [initialType]);
+
+  const params = {
+    type: typeFilter === "all" ? undefined : typeFilter as ListPackagesParams["type"],
+    available: true, limit: 200,
+  };
+  const { data, isLoading, isError, refetch } = useListPackages(params, {
+    query: {
+      queryKey: [...getListPackagesQueryKey(params), "catalogue"],
+      queryFn: async ({ signal }) => {
+        const first = await listPackages(params, { signal });
+        const rows = [...first.packages];
+        while (rows.length && rows.length < first.total) {
+          const page = await listPackages({ ...params, offset: rows.length }, { signal });
+          if (!page.packages.length) break;
+          rows.push(...page.packages);
+        }
+        return { ...first, packages: Array.from(new Map(rows.map(p => [p.id, p])).values()) };
       },
     },
-  );
+  });
 
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const priceLimit = (data?.packages ?? []).reduce((limit, pkg) =>
+    Math.max(limit, Math.ceil(pkg.price / 500_000) * 500_000), Math.max(10_000_000, maxPrice ?? 0));
   const categories = Array.from(new Set((data?.packages ?? []).map(publicCategory)));
   const packages = (data?.packages ?? []).filter((pkg) => {
     if (categoryFilter !== "all" && publicCategory(pkg) !== categoryFilter)
@@ -69,21 +89,27 @@ export default function Packages() {
       if (seasonFilter === "hajj" && pkg.type !== "hajj") return false;
       if (seasonFilter !== "hajj" && pkg.season !== seasonFilter) return false;
     }
-    if (pkg.price < priceRange[0] || pkg.price > priceRange[1]) return false;
-    return true;
+    if (maxPrice !== null && pkg.price > maxPrice) return false;
+    if (!terms.length) return true;
+    const text = [pkg.name, publicCategory(pkg), TYPE_LABELS[pkg.type], pkg.season,
+      ...(pkg.departureCities ?? []), ...(pkg.airlines ?? []),
+      ...(pkg.packageDates ?? []).flatMap(d => [d.airline, d.outboundRoute]),
+    ].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
   });
 
   const activeFilters =
     (typeFilter !== "all" ? 1 : 0) +
     (categoryFilter !== "all" ? 1 : 0) +
     (seasonFilter !== "all" ? 1 : 0) +
-    (priceRange[1] < 10_000_000 ? 1 : 0);
+    (maxPrice !== null ? 1 : 0) + (terms.length ? 1 : 0);
 
   const clearAll = () => {
     setTypeFilter("all");
     setCategoryFilter("all");
     setSeasonFilter("all");
-    setPriceRange([0, 10_000_000]);
+    setMaxPrice(null);
+    setSearch("");
   };
 
   const filterPanel = (
@@ -199,17 +225,17 @@ export default function Packages() {
         <p className="text-sm font-semibold text-slate-700 mb-3">Max Price</p>
         <div className="px-1">
           <Slider
-            value={[priceRange[1]]}
-            max={10_000_000}
+            value={[maxPrice ?? priceLimit]}
+            max={priceLimit}
             step={500_000}
-            onValueChange={(val) => setPriceRange([0, val[0]])}
+            onValueChange={(val) => setMaxPrice(val[0] === priceLimit ? null : val[0])}
             className="mb-1 min-h-11"
             aria-label="Maximum package price"
           />
           <div className="flex justify-between text-xs font-semibold text-[#64748B]">
             <span>₦0</span>
             <span className="text-[#2D3199]">
-              ₦{priceRange[1].toLocaleString()}
+              {maxPrice === null ? "Any price" : `₦${maxPrice.toLocaleString()}`}
             </span>
           </div>
         </div>
@@ -239,6 +265,9 @@ export default function Packages() {
             <p className="mt-2 text-sm text-slate-600 md:text-base">
               Compare prices, departure dates and what each package includes.
             </p>
+            <input type="search" value={search} onChange={e => setSearch(e.target.value)}
+              aria-label="Search packages" placeholder="Search by package, city or airline"
+              className="mt-5 block min-h-12 w-full max-w-xl rounded-xl border border-[#DCE3F0] bg-white px-4 text-base text-[#1C1F66] placeholder:text-slate-500 focus-visible:outline-[#2D3199]" />
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
               <div role="group" aria-label="Quick filters" className="flex w-full flex-wrap gap-1 py-1 sm:w-auto sm:gap-2">
                 {shortcuts.map(([label, type, season]) => (
@@ -353,7 +382,10 @@ export default function Packages() {
                       Try adjusting your filters to see more options.
                     </p>
                     <button
-                      onClick={clearAll}
+                      onClick={() => {
+                        clearAll();
+                        window.scrollTo({ top: 0, behavior: "instant" });
+                      }}
                       className="px-6 py-2.5 bg-[#2D3199] text-white text-sm font-bold rounded-full hover:bg-[#25297F] transition-colors"
                     >
                       Clear filters
