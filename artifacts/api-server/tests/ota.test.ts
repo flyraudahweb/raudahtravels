@@ -250,6 +250,8 @@ beforeAll(async () => {
   await module.pool.query("DROP TABLE ota_reservation_desk");
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0023_ota_reservation_desk.sql"), "utf8"));
   await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0024_document_library.sql"), "utf8"));
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0026_ota_travelport_supplier.sql"), "utf8"));
+  await module.pool.query(await readFile(path.join(root, "lib/db/drizzle/0028_ota_travelport_hotels.sql"), "utf8"));
   await module.db.insert(module.profilesTable).values([
     {
       id: "user",
@@ -1002,6 +1004,19 @@ describe("Nuitee hotel checkout", () => {
       ...changes,
     });
   }
+
+  it("advertises N hotel sales on web only, independently from flight visibility", async () => {
+    await setup();
+    const { saveOtaConfig } = await import("../src/services/ota/config");
+    await saveOtaConfig({ flightsPublicStatus: "disabled" }, "super");
+    expect((await (await request("/capabilities")).json()).features)
+      .toMatchObject({ flightSearch: false, hotelSearch: true, onlineCheckout: true });
+    expect((await (await nativeRequest("/capabilities")).json()).features)
+      .toMatchObject({ flightSearch: false, hotelSearch: false, onlineCheckout: false });
+    await saveOtaConfig({ nuiteeSalesEnabled: false }, "super");
+    expect((await (await request("/capabilities")).json()).features)
+      .toMatchObject({ hotelSearch: true, onlineCheckout: false });
+  });
 
   it("binds the prebook to its owner and sends just one supplier purchase after verified payment", async () => {
     const state = await setup();
@@ -5097,6 +5112,26 @@ describe("OTA authorization and payments", () => {
     ).toBeNull();
     expect(supplierCalls).toBe(0);
   });
+  it("blocks a saved Duffel flight after pausing only Duffel flights, without disabling Stays", async () => {
+    await create();
+    const { saveOtaConfig } = await import("../src/services/ota/config");
+    await saveOtaConfig({ primaryFlightsEnabled: false, bilalTestToken: "sk_test_fixture" }, "super");
+    const cfg = await (await request("/config")).json();
+    expect(cfg).toMatchObject({ flightsEnabled: true, hotelsEnabled: true, salesEnabled: true });
+    const calls = vi.mocked(fetch).mock.calls.length;
+    for (const send of [request, nativeRequest]) {
+      expect((await send(`/bookings/${booking.id}/pay`, "user", {})).status).toBe(503);
+    }
+    expect(vi.mocked(fetch).mock.calls.slice(calls).some(([url]) =>
+      /api\.(paystack\.co|duffel\.com)/.test(String(url)))).toBe(false);
+    const saved = await module.db.query.otaBookingsTable.findFirst();
+    expect(saved).toMatchObject({ status: "payment_pending", paymentInitializationAt: null });
+    await saveOtaConfig({ hotelsPublicStatus: "coming_soon" }, "super");
+    expect((await (await request("/config")).json()).salesEnabled).toBe(false);
+    expect((await (await nativeRequest("/capabilities")).json()).features.onlineCheckout).toBe(false);
+    await saveOtaConfig({ primaryFlightsEnabled: true }, "super");
+    expect((await request(`/bookings/${booking.id}/pay`, "user", {})).status).toBe(200);
+  });
   it("does not open checkout when the Paystack session could outlive the offer", async () => {
     await create();
     await module.db.update(module.otaBookingsTable).set({ expiresAt: new Date(Date.now() + 120000) })
@@ -5474,6 +5509,46 @@ it("does not undo a refund or hide a supplier confirmation during concurrent ope
       ["booking_reconciled", "full_refund_verified"].includes(e.action),
     ),
   ).toHaveLength(0);
+});
+
+it("retrieves late Travelport tickets without buying again, exposing raw data or clearing payment disputes", async () => {
+  await create();
+  const { saveOtaConfig } = await import("../src/services/ota/config");
+  await saveOtaConfig({
+    travelportTestClientId: "fixture-id", travelportTestClientSecret: "fixture-secret",
+    travelportTestUsername: "fixture-user", travelportTestPassword: "fixture-password",
+    travelportTestPcc: "ABCD_1G", flightsPublicStatus: "disabled",
+  }, "super");
+  const { maintainOta } = await import("../src/services/ota/maintenance");
+  const { customerBooking } = await import("../src/services/ota/booking");
+  const [held] = await module.db.update(module.otaBookingsTable).set({
+    supplier: "travelport", status: "requires_review", paidAt: new Date(),
+    providerBookingId: "TESTPNR", paymentIssue: "manual review",
+    providerResult: { awaitingTickets: true, workbench_id: "private", raw: { private: true } },
+  }).where(eq(module.otaBookingsTable.id, booking.id)).returning();
+  expect(customerBooking(held).providerResult).toEqual({});
+  const requests: string[] = [];
+  const fallback = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.hostname === "auth.pp.travelport.net")
+      return Response.json({ access_token: "fixture-token", expires_in: 86400 });
+    if (url.hostname !== "api.pp.travelport.net") return fallback(input, init);
+    requests.push(`${init?.method || "GET"} ${url.pathname}`);
+    return Response.json({ ReservationResponse: { Reservation: {
+      Offer: [{ Price: { CurrencyCode: { value: held.supplierCurrency }, TotalPrice: Number(held.supplierAmount) } }],
+      Receipt: [{ Confirmation: { Locator: { value: "TESTPNR" } }, Document: [{ Number: "0012345678901" }] }],
+    } } });
+  });
+  await maintainOta();
+  expect(requests).toHaveLength(0);
+  await module.db.update(module.otaBookingsTable).set({ paymentIssue: null })
+    .where(eq(module.otaBookingsTable.id, booking.id));
+  await maintainOta();
+  expect(requests).toEqual(["GET /11/air/book/reservation/reservations/TESTPNR"]);
+  expect(await module.db.query.otaBookingsTable.findFirst()).toMatchObject({
+    status: "confirmed", providerResult: { documents: [{ unique_identifier: "0012345678901" }] },
+  });
 });
 
 it("continues paid-booking maintenance and notifications when both new search channels are disabled", async () => {

@@ -1,6 +1,30 @@
 # OTA and mobile API launch readiness
 
-## Latest review — 8 November 2026
+## Phase 7 · 30 December 2026
+
+**Release decision — keep public flights and hotels on Coming soon.** The production configuration returned both searches and all checkout flags disabled. The Neon supplier constraint already includes Travelport flights and hotels. The isolated test database now runs migrations 0026 and 0028 as well. No production migration is needed for this change.
+
+| Supplier and product | Evidence from the supplier's test environment | Outstanding checks |
+| --- | --- | --- |
+| Duffel Air | A refundable Duffel Airways fare was refreshed, bought with the test balance and retrieved with an electronic ticket. Cancellation was confirmed, the order showed cancelled, and the refund matched the quote. | FlyRaudah Paystack test payment, signed events, timeout recovery and customer refund reconciliation |
+| Duffel Stays | Search returned HTTP 403 with the test account. | Confirm Stays entitlement and repeat the full hotel flow |
+| Travelport Air | Pre-production search and AirPrice succeeded. One JFK to LAX fare moved from GBP 120.22 to GBP 120.70 on refresh. | Confirm authorised test inventory, ticketing and settlement arrangement, then demonstrate issue, retrieval, cancellation and refund |
+| Travelport hotels | Makkah search returned nine priced properties. Availability returned 20 rates at one hotel. Its first quote matched. | Confirm test guarantee/payment arrangement, voucher, cancellation and refund |
+| Nuitee Air and hotels | Simulated service responses only | Stage both products separately and verify the account-card debit for each |
+| Bilalsadasub Air | Simulated supplier checks only | Verify wallet debit, ticket PDF, exception handling and servicing with a sandbox key |
+
+### Staging acceptance for each supplier and product
+
+1. Use an isolated database, synthetic travellers, a staging HTTPS callback and a test-only Paystack merchant. Check the stored gateway setting as well as the environment. The saved shared key takes precedence over `PAYSTACK_SECRET_KEY`. For dedicated test accounts use `NUITEE_PAYSTACK_TEST_SECRET_KEY`, `BILALSADASUB_PAYSTACK_TEST_SECRET_KEY` or `TRAVELPORT_PAYSTACK_TEST_SECRET_KEY`. Use `NUITEE_TEST_API_KEY` and `BILALSADASUB_TEST_API_TOKEN` for the respective sandboxes. Keep credentials out of reports.
+2. Set the product to test mode in staging. Check the matching Paystack window in OTA diagnostics. A successful settings check does not certify a purchase. Confirm search, refresh, price, taxes, dates, party size and cancellation terms. Refuse the old total if a fare changes.
+3. Pay once in staging. Deliver the verification callback twice, including a concurrent replay. Compare the gateway reference, amount, currency, booking ID and supplier record. Expect exactly one verified customer payment and one purchase. Verify delivery and retrieval in My Trips on desktop and mobile.
+4. For a timeout after submission, reconcile the original reservation instead of ordering again. A Travelport locator alone does not prove ticketing. Missing tickets stay under review. Automatic retrieval runs for up to a day for eligible holds, with no further purchase. A missing hotel confirmation number requires review. For manual recovery, match flight booking metadata or hotel property, dates and guests, plus the paid quote.
+5. Cancel only a designated refundable test reservation. Verify supplier cancellation, then separately verify the refund against the original Paystack transaction. Escalate ticketed and NDC cancellations to the supplier. Keep the case open until both sides reconcile.
+6. Pause one supplier. Check that its unpaid drafts cannot start payment, that existing paid records remain available, and another enabled supplier still works. Record the run date, release, product, mode and redacted evidence before authorising sales for that product alone.
+
+References include [Duffel test mode](https://duffel.com/docs/api/overview/test-mode/duffel-airways), [Travelport ticketing](https://support.travelport.com/webhelp/JSONAPIs/Airv11/Content/Air11/Ticketing/TicketingGuide.htm), [Travelport held GDS cancellations](https://support.travelport.com/webhelp/JSONAPIs/Airv11/Content/Air11/Book/APIRef_ReservationCancelGDS.htm) and [Paystack payment sessions](https://paystack.com/docs/api/integration/).
+
+## Historical review — 8 November 2026
 
 The deployed OTA is in test mode with flight search enabled, hotel search and online checkout disabled, and travel support contacts blank. Both deployed webhook receivers report storage ready and signing unconfigured. The configured Duffel test credential returned 66 LOS–LHR offers. A Stays search returned HTTP 403 and the listed test webhook is inactive. These checks created no reservations or payments.
 

@@ -172,8 +172,8 @@ export function extractTravelportErrors(payload: any): string[] {
   ];
   const messages: string[] = [];
   for (const list of containers) {
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
+    for (const item of asArray(list)) {
+      if (item == null || item === false) continue;
       const msg =
         typeof item?.Message === "string"
           ? item.Message
@@ -184,7 +184,7 @@ export function extractTravelportErrors(payload: any): string[] {
               : typeof item?.StatusCode === "string"
                 ? item.StatusCode
                 : "";
-      if (msg.trim()) messages.push(msg.trim());
+      messages.push(msg.trim() || "Supplier reported an error");
     }
   }
   return messages;
@@ -1525,14 +1525,18 @@ function extractDocumentsFromReservation(reservation: any) {
   const docs: Array<{ type: "electronic_ticket"; unique_identifier: string }> = [];
   const seen = new Set<string>();
   for (const receipt of asArray(reservation?.Receipt)) {
+    if (/cancel|void|refund|emd|invoice/i.test(String(receipt?.["@type"]))) continue;
     for (const doc of asArray(receipt?.Document)) {
+      const metadata = [doc?.["@type"], doc?.documentType, doc?.type, doc?.status].join(" ");
+      if (/cancel|void|refund|emd|invoice|miscellaneous|mco/i.test(metadata)) continue;
       const num =
         typeof doc?.Number === "string"
           ? doc.Number.trim()
           : typeof doc?.number === "string"
             ? doc.number.trim()
             : "";
-      if (num && !seen.has(num)) {
+      // Ignore non-ticket references and duplicate copies of the same ticket.
+      if (/^\d{13}$/.test(num) && !seen.has(num)) {
         seen.add(num);
         docs.push({ type: "electronic_ticket", unique_identifier: num });
       }
@@ -1787,14 +1791,16 @@ export async function bookTravelportFlight(
           Number(committedPrice.amount) > Number(row.supplierAmount))),
   );
 
-  if (priceNeedsReview) {
+  if (priceNeedsReview || !committedPrice || documents.length < Math.max(1, travellers.length)) {
     return {
       id: locator,
       booking_reference: locator,
       status: "requires_review" as const,
-      issue: "The confirmed Travelport fare needs review against the paid amount.",
-      total_amount: committedPrice!.amount,
-      total_currency: committedPrice!.currency,
+      awaitingTickets: !priceNeedsReview && !!committedPrice,
+      issue: priceNeedsReview || !committedPrice
+        ? "Check the Travelport fare against the paid amount."
+        : "Reservation held. Check ticket issuance for every traveller before confirming.",
+      ...(committedPrice ? { total_amount: committedPrice.amount, total_currency: committedPrice.currency } : {}),
       workbench_id: workbenchID,
       ...(workbenchOfferId ? { offer_id: workbenchOfferId } : {}),
       documents,
@@ -1853,8 +1859,13 @@ export async function lookupTravelportFlight(
     );
   }
 
-  const locator = extractLocatorFromReservation(reservation) || row.providerBookingId;
   const receipts = asArray(reservation.Receipt);
+  const returnedLocator = extractLocatorFromReservation(reservation) ||
+    receipts.find((receipt) => receipt?.Cancellation?.Locator?.value)?.Cancellation?.Locator?.value;
+  if (!returnedLocator || typeof returnedLocator !== "string" ||
+      returnedLocator.toUpperCase() !== row.providerBookingId.toUpperCase())
+    throw new OtaError("Provider reservation locator does not match this checkout", 409);
+  const locator = row.providerBookingId;
   const cancelled = receipts.some((r) => {
     const type = String(r?.["@type"] || "").toLowerCase();
     const status = String(r?.status || r?.Confirmation?.status || "").toLowerCase();
@@ -1892,7 +1903,8 @@ export async function lookupTravelportFlight(
     ) {
       throw new OtaError("Provider record travellers do not match this checkout", 409);
     }
-    if (!commentMatched && !surnamesMatched) {
+    // Surnames and totals alone can coincide for unrelated bookings.
+    if (!commentMatched) {
       throw new OtaError(
         "Provider record could not be correlated to this checkout",
         409,
@@ -1918,29 +1930,25 @@ export async function lookupTravelportFlight(
           Number(priceInfo.amount) > Number(row.supplierAmount))),
   );
 
+  const expectedTickets = Math.max(1, Array.isArray(row.travellers) ? row.travellers.length : 0);
+  const issue = priceNeedsReview || !priceInfo
+    ? "Check the Travelport fare against the paid amount."
+    : documents.length < expectedTickets
+      ? "Reservation held. Check ticket issuance for every traveller before confirming."
+      : undefined;
   return {
     id: locator,
     booking_reference: locator,
-    status: cancelled
-      ? ("cancelled" as const)
-      : priceNeedsReview
-        ? ("requires_review" as const)
-        : ("confirmed" as const),
-    ...(priceNeedsReview
-      ? {
-          issue:
-            "The confirmed Travelport fare needs review against the paid amount.",
-        }
-      : {}),
-    total_amount: priceInfo?.amount ?? row.supplierAmount,
-    total_currency: priceInfo?.currency ?? row.supplierCurrency,
+    status: cancelled ? ("cancelled" as const) : issue ? ("requires_review" as const) : ("confirmed" as const),
+    ...(!cancelled && issue ? { issue, awaitingTickets: !priceNeedsReview && !!priceInfo } : {}),
+    ...(priceInfo ? { total_amount: priceInfo.amount, total_currency: priceInfo.currency } : {}),
     documents,
   };
 }
 
 export async function cancelTravelportFlight(
   config: OtaConfig,
-  row: Pick<TravelportBookingRow, "mode" | "providerBookingId" | "offer">,
+  row: Pick<TravelportBookingRow, "mode" | "providerBookingId" | "offer"> & { providerResult?: unknown },
 ) {
   if (!row.providerBookingId) {
     throw new OtaError(
@@ -1950,32 +1958,17 @@ export async function cancelTravelportFlight(
   }
   const mode = row.mode as TravelportMode;
   const locator = row.providerBookingId;
-  const contentSource =
-    (row.offer as { _travelport?: { contentSource?: string } } | null)
-      ?._travelport?.contentSource === "NDC"
-      ? "NDC"
-      : "GDS";
-
+  // Only the held GDS reservation path is implemented here. NDC cancellation
+  // needs a separate workbench flow and ticketed orders need servicing.
+  if ((row.offer as { _travelport?: { contentSource?: string } } | null)?._travelport?.contentSource !== "GDS" ||
+      (row.providerResult as { documents?: unknown[] } | null)?.documents?.length)
+    throw new OtaError("Review cancellation with Travelport for this content source.", 409);
   const res = await travelportRequest(
     config,
     mode,
     `/air/receipt/reservations/${encodeURIComponent(locator)}/receipts`,
     {
       method: "POST",
-      // NDC cancellation uses an empty body and must omit Content-Type;
-      // GDS cancellation sends the locator receipt request payload.
-      body:
-        contentSource === "NDC"
-          ? undefined
-          : {
-              ReceiptQueryBuildFromLocator: {
-                BuildFromLocator: {
-                  "@type": "BuildFromLocator",
-                  Locator: { value: locator },
-                },
-                ReceiptType: "Cancellation",
-              },
-            },
       versionHeaders: "content",
       timeout: 30_000,
     },
@@ -1984,6 +1977,10 @@ export async function cancelTravelportFlight(
   const firstReceipt = asArray(
     res?.ReceiptListResponse?.ReceiptID ?? res?.ReceiptListResponse?.Receipt,
   )[0];
+  if (extractTravelportErrors(res).length || firstReceipt?.["@type"] !== "ReceiptCancellation" ||
+      String(firstReceipt?.Cancellation?.Locator?.value || "").toUpperCase() !== locator.toUpperCase()) {
+    throw new OtaError("Cancellation unconfirmed. Retrieve the reservation before any further action.", 502);
+  }
   const receiptId =
     typeof firstReceipt?.id === "string"
       ? firstReceipt.id

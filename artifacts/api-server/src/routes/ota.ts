@@ -39,6 +39,8 @@ import {
   configSchema,
   travelPublicStatusSchema,
   requireLiveWebhook,
+  duffelCheckoutReady,
+  duffelSalesEnabled,
   bilalMode,
   bilalFlightCheckoutReady,
   nuiteeHotelSearchReady,
@@ -383,29 +385,26 @@ router.use("/ota", (req, res, next) => {
 router.use("/ota", optionalSearchApiKey);
 router.get(
   "/ota/capabilities",
-  endpoint(async (_req, res) => {
+  endpoint(async (req, res) => {
     const c = await getOtaConfig();
     const flightsLive = (c.flightsPublicStatus ?? "live") === "live";
     const hotelsLive = (c.hotelsPublicStatus ?? "live") === "live";
+    // The native API does not expose domestic checkout or N/Travelport stays.
+    const web = webHotelChannel(req);
     const onlineCheckout =
-      flightsLive && hotelsLive
-        ? c.salesEnabled ||
-          nuiteeFlightCheckoutReady(c) ||
-          travelportFlightCheckoutReady(c)
-        : flightsLive
-          ? (c.salesEnabled && c.flightsEnabled) ||
-            nuiteeFlightCheckoutReady(c) ||
-            travelportFlightCheckoutReady(c)
-          : hotelsLive
-            ? c.salesEnabled && c.hotelsEnabled
-            : false;
+      (flightsLive && (duffelCheckoutReady(c, "flight") ||
+        nuiteeFlightCheckoutReady(c) || travelportFlightCheckoutReady(c) ||
+        (web && bilalFlightCheckoutReady(c)))) ||
+      (hotelsLive && (duffelCheckoutReady(c, "hotel") ||
+        (web && (nuiteeHotelCheckoutReady(c) || travelportHotelCheckoutReady(c)))));
     res.json({
       apiVersion: "1",
       mode: c.mode,
       currency: "NGN",
       features: {
         flightSearch: flightSearchReady(c),
-        hotelSearch: hotelsLive && c.hotelsEnabled,
+        hotelSearch: hotelsLive && (c.hotelsEnabled ||
+          (web && (nuiteeHotelSearchReady(c) || travelportHotelSearchReady(c)))),
         onlineCheckout,
         bookingHistory: true,
         bookingUpdates: true,
@@ -605,8 +604,9 @@ router.get(
               hotelsLive && travelportHotelCheckoutReady(c),
           }
         : {}),
-      salesEnabled: c.salesEnabled && (flightsLive || hotelsLive),
-      bilalCheckoutEnabled: flightsLive && bilalFlightCheckoutReady(c),
+      salesEnabled: (flightsLive && duffelCheckoutReady(c, "flight")) ||
+        (hotelsLive && duffelCheckoutReady(c, "hotel")),
+      bilalCheckoutEnabled: webHotelChannel(req) && flightsLive && bilalFlightCheckoutReady(c),
       nuiteeFlightCheckoutEnabled: flightsLive && nuiteeFlightCheckoutReady(c),
       nuiteeFlightMode: c.nuiteeFlightMode,
       travelportFlightCheckoutEnabled:
@@ -678,7 +678,7 @@ router.post(
       await searchFlights(
         c,
         input,
-        !req.originalUrl.startsWith("/api/ota/v1/"),
+        webHotelChannel(req),
       ),
     );
   }),
@@ -1003,10 +1003,7 @@ router.post(
               ? !nuiteeHotelCheckoutReady(c)
               : domestic
                 ? !bilalFlightCheckoutReady(c)
-                : !c.salesEnabled ||
-                  !(input.kind === "flight"
-                    ? c.flightsEnabled && c.primaryFlightsEnabled
-                    : c.hotelsEnabled)
+                : !duffelSalesEnabled(c, input.kind)
     )
       throw new OtaError(
         "Online booking is not enabled. Please contact support.",
@@ -1537,7 +1534,8 @@ router.post(
               ? !nuiteeHotelCheckoutReady(c) || c.nuiteeMode !== row.mode
               : domestic
                 ? !bilalFlightCheckoutReady(c) || bilalMode(c) !== row.mode
-                : !c.salesEnabled || c.mode !== row.mode
+                : row.supplier !== "duffel" || c.mode !== row.mode ||
+                  !duffelSalesEnabled(c, row.kind === "flight" ? "flight" : "hotel")
     )
       throw new OtaError("Online payments are unavailable", 503);
     if (row.supplier === "duffel") requireLiveWebhook(c);
@@ -1548,12 +1546,6 @@ router.post(
       );
     if (row.expiresAt.getTime() <= Date.now() + 60000)
       throw new OtaError("This offer has expired. Search again for current prices.", 409, undefined, "checkout_expired");
-    if (
-      !nuitee &&
-      !travelportHotel &&
-      !(row.kind === "flight" ? c.flightsEnabled : c.hotelsEnabled)
-    )
-      throw new OtaError("This booking channel is currently unavailable", 503);
     const appOrigin = otaAppOrigin();
     if (!appOrigin)
       throw new OtaError("Secure payment callback URL is not configured", 503);

@@ -82,7 +82,6 @@ export type TravelportHotelBookingResult = {
   total_amount?: string;
   total_currency?: string;
   issue?: string;
-  raw?: unknown;
 };
 
 function tokenKey() {
@@ -973,18 +972,17 @@ export async function bookTravelportHotel(
           Number(bookedCost.amount) > Number(booking.supplierAmount))),
   );
 
-  if (priceNeedsReview) {
+  if (priceNeedsReview || !hotelConfirmationCode) {
     return {
       id: locator,
       status: "requires_review",
       booking_reference: hotelConfirmationCode || locator,
       locator,
       hotelConfirmationCode: hotelConfirmationCode || undefined,
-      total_amount: bookedCost!.amount,
-      total_currency: bookedCost!.currency,
-      issue:
-        "The confirmed Travelport hotel total needs review against the paid amount.",
-      raw: response,
+      ...(bookedCost ? { total_amount: bookedCost.amount, total_currency: bookedCost.currency } : {}),
+      issue: priceNeedsReview
+        ? "The confirmed Travelport hotel total needs review against the paid amount."
+        : "Check the hotel confirmation number before issuing a voucher.",
     };
   }
 
@@ -997,7 +995,6 @@ export async function bookTravelportHotel(
     ...(bookedCost
       ? { total_amount: bookedCost.amount, total_currency: bookedCost.currency }
       : {}),
-    raw: response,
   };
 }
 
@@ -1063,6 +1060,8 @@ export async function lookupTravelportHotelBooking(
   const reservationLocator =
     clean(reservation?.Identifier?.value, 64) || row.providerBookingId;
 
+  if (reservationLocator.toUpperCase() !== row.providerBookingId.toUpperCase())
+    throw new OtaError("Hotel reservation locator does not match this checkout", 409);
   if (options?.requireMatch) {
     const reservationSurnames = (
       Array.isArray(reservation?.Traveler) ? reservation.Traveler : []
@@ -1120,7 +1119,8 @@ export async function lookupTravelportHotelBooking(
       throw new OtaError("Provider hotel stay dates do not match this checkout", 409);
     }
 
-    if (!surnamesMatched && !propertyMatched) {
+    if (!surnamesMatched || !propertyMatched || !expectedCheckIn || !expectedCheckOut ||
+        dateRange?.start !== expectedCheckIn || dateRange?.end !== expectedCheckOut) {
       throw new OtaError(
         "Provider hotel record could not be correlated to this checkout",
         409,
@@ -1155,20 +1155,18 @@ export async function lookupTravelportHotelBooking(
     id: reservationLocator,
     status: cancelled
       ? "cancelled"
-      : priceNeedsReview
+      : priceNeedsReview || !hotelConfirmationCode
         ? "requires_review"
         : "confirmed",
     booking_reference: hotelConfirmationCode || reservationLocator,
     locator: reservationLocator,
     ...(hotelConfirmationCode ? { hotelConfirmationCode } : {}),
     ...(cost ? { total_amount: cost.amount, total_currency: cost.currency } : {}),
-    ...(priceNeedsReview
-      ? {
-          issue:
-            "The confirmed Travelport hotel total needs review against the paid amount.",
-        }
+    ...(!cancelled && (priceNeedsReview || !hotelConfirmationCode)
+      ? { issue: priceNeedsReview
+          ? "The confirmed Travelport hotel total needs review against the paid amount."
+          : "Check the hotel confirmation number before issuing a voucher." }
       : {}),
-    raw: response,
   };
 }
 
@@ -1190,12 +1188,17 @@ export async function cancelTravelportHotelBooking(
       timeout: 25_000,
     },
   );
+  const reservation = response?.ReservationResponse?.Reservation;
+  if (extractTravelportErrors(response).length ||
+      clean(reservation?.Identifier?.value, 64).toUpperCase() !== row.providerBookingId.toUpperCase() ||
+      !reservation?.Receipt?.some?.((r: any) => r?.["@type"] === "ReceiptCancellation")) {
+    throw new OtaError("Hotel cancellation unconfirmed. Retrieve the reservation before any further action.", 502);
+  }
   return {
     id: row.providerBookingId,
     status: "cancelled" as const,
     booking_reference: row.providerBookingId,
     locator: row.providerBookingId,
-    raw: response,
   };
 }
 

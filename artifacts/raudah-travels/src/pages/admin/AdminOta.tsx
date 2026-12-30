@@ -30,13 +30,19 @@ import { BookingStatus, tripTitle } from "@/components/ota/BookingPresentation";
 import { Link, useSearch } from "wouter";
 
 const diagnosticLabels: Record<string, string> = {
-  duffel: "Api Provider",
+  duffel: "Primary provider access",
+  hotels: "Primary hotel search",
+  sales: "Primary provider sales",
+  paystack: "Primary provider Paystack",
+  paystackSessionTimeout: "Primary payment window",
+  nuiteeFlights: "N flight search",
+  nuiteeFlightCheckout: "N flight checkout",
   bilalsadasubSearch: "B fare search",
   bilalsadasubCheckout: "B checkout",
   nuiteeHotels: "N hotel search",
   nuiteeCheckout: "N hotel checkout",
   travelportFlights: "Travelport flight search",
-  travelportCheckout: "Travelport checkout",
+  travelportCheckout: "Travelport flight checkout",
   travelportHotels: "Travelport hotel search",
   travelportHotelCheckout: "Travelport hotel checkout",
   flightsVisibility: "Flight public visibility",

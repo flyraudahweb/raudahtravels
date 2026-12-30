@@ -5,6 +5,8 @@ import {
   bilalMode,
   bilalTokenForMode,
   getOtaConfig,
+  nuiteeFlightCheckoutReady,
+  nuiteeFlightSearchReady,
   nuiteeHotelCheckoutReady,
   nuiteeHotelSearchReady,
   travelportFlightCheckoutReady,
@@ -16,6 +18,29 @@ import { duffelRequest } from "./provider";
 import { paystackKey } from "./booking";
 import { apiKeyStorageReady } from "./apiKeys";
 import { otaAppOrigin } from "./appOrigin";
+
+async function inspectPaymentWindow(key: string): Promise<string> {
+  try {
+    const response = await fetch("https://api.paystack.co/integration/payment_session_timeout", {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    });
+    const body = await response.json() as any;
+    if (response.ok && body?.status === true) {
+      const seconds = Number(body.data?.payment_session_timeout);
+      if (!Number.isSafeInteger(seconds) || seconds <= 0)
+        return "not configured: set a positive Paystack payment_session_timeout before enabling sales";
+      if (seconds + 90 >= 540)
+        return `warning: ${seconds}s leaves insufficient margin before checkout expires`;
+      return `passed (${seconds}s session timeout)`;
+    }
+  } catch {
+    // Do not expose the upstream response or authorization details.
+  }
+  return "unavailable: could not verify Paystack payment_session_timeout";
+}
 
 // Operator-only diagnostics. Never return raw DB/provider errors or credentials.
 export async function checkOtaReadiness() {
@@ -68,42 +93,58 @@ export async function checkOtaReadiness() {
   results.flights = config.flightsEnabled
     ? "enabled"
     : "disabled in OTA settings";
+  // An installation may use a different gateway account per supplier and mode.
+  // Share probes only for identical secrets, and only during this request.
+  const windows = new Map<string, Promise<string>>();
+  const checks: Promise<void>[] = [];
+  function inspectCheckout(
+    field: string,
+    enabled: boolean,
+    mode: "test" | "live",
+    supplier: "nuitee" | "bilalsadasub" | "travelport" | "duffel",
+  ) {
+    if (!enabled) {
+      results[field] = "unavailable: paused or missing supplier credentials";
+      return;
+    }
+    results[field] = "checking";
+    checks.push((async () => {
+      try {
+        const key = supplier === "duffel" ? await paystackKey(mode) : await paystackKey(mode, supplier);
+        results[field] = `configured for ${mode} mode. No payment attempted.`;
+        if (!key.startsWith(`sk_${mode}_`)) {
+          results[field] = `unavailable: Paystack must use ${mode} mode.`;
+          return;
+        }
+        const probe = windows.get(key) ?? inspectPaymentWindow(key);
+        windows.set(key, probe);
+        const status = await probe;
+        if (supplier === "duffel") results.paystackSessionTimeout = status;
+        else results[field] += ` Paystack window ${status}`;
+      } catch {
+        results[field] = `unavailable: Paystack must use ${mode} mode. Check the matching key.`;
+      }
+    })());
+  }
   results.bilalsadasubSearch =
     !config.flightsEnabled || !config.bilalFlightsEnabled
       ? "paused in OTA settings"
       : bilalTokenForMode(config)
         ? `configured for ${bilalMode(config)} mode; verify the saved key under Flight suppliers`
         : `missing ${bilalMode(config)} API key`;
-  results.bilalsadasubCheckout =
-    "unavailable: Bilalsadasub online sales are paused or the supplier key is missing";
-  if (bilalFlightCheckoutReady(config)) {
-    try {
-      await paystackKey(bilalMode(config), "bilalsadasub");
-      results.bilalsadasubCheckout = `configured for ${bilalMode(config)} mode; verify booking and ticket delivery in sandbox`;
-    } catch {
-      results.bilalsadasubCheckout = `unavailable: missing Paystack key for Bilalsadasub ${bilalMode(config)} mode`;
-    }
-  }
+  inspectCheckout("bilalsadasubCheckout", bilalFlightCheckoutReady(config), bilalMode(config), "bilalsadasub");
   results.hotels = config.hotelsEnabled
     ? "enabled; Stays entitlement still requires a successful search"
     : "disabled; confirm Duffel Stays access before enabling";
-  if (
-    config.nuiteeHotelsEnabled ||
-    config.nuiteeTestToken ||
-    config.nuiteeLiveToken
-  ) {
+  if (config.nuiteeFlightsEnabled || config.nuiteeHotelsEnabled || config.nuiteeTestToken || config.nuiteeLiveToken) {
+    results.nuiteeFlights = config.flightsEnabled && nuiteeFlightSearchReady(config)
+      ? `configured for ${config.nuiteeFlightMode} mode. Verify flight access separately.`
+      : "paused or missing flight credentials";
+    inspectCheckout("nuiteeFlightCheckout", nuiteeFlightCheckoutReady(config), config.nuiteeFlightMode, "nuitee");
     results.nuiteeHotels = nuiteeHotelSearchReady(config)
-      ? `configured for ${config.nuiteeMode}; use Test saved connection to verify provider access`
-      : "paused or missing the selected environment’s key";
-    results.nuiteeCheckout = "paused";
-    if (nuiteeHotelCheckoutReady(config)) {
-      try {
-        await paystackKey(config.nuiteeMode, "nuitee");
-        results.nuiteeCheckout = `configured for ${config.nuiteeMode}`;
-      } catch {
-        results.nuiteeCheckout = `missing a matching Paystack ${config.nuiteeMode} key`;
-      }
-    }
+      ? `configured for ${config.nuiteeMode} mode. Verify hotel access separately.`
+      : "paused or missing hotel credentials";
+    inspectCheckout("nuiteeCheckout", nuiteeHotelCheckoutReady(config), config.nuiteeMode, "nuitee");
   }
   if (
     config.travelportFlightsEnabled ||
@@ -113,30 +154,14 @@ export async function checkOtaReadiness() {
     config.travelportTestUsername ||
     config.travelportLiveUsername
   ) {
-    results.travelportFlights = travelportFlightSearchReady(config)
+    results.travelportFlights = config.flightsEnabled && travelportFlightSearchReady(config)
       ? `configured for ${config.travelportMode}; use Check saved connection to verify provider access`
       : "paused or missing the selected environment’s credentials";
-    results.travelportCheckout = "paused";
-    if (travelportFlightCheckoutReady(config)) {
-      try {
-        await paystackKey(config.travelportMode, "travelport");
-        results.travelportCheckout = `configured for ${config.travelportMode}`;
-      } catch {
-        results.travelportCheckout = `missing a matching Paystack ${config.travelportMode} key`;
-      }
-    }
+    inspectCheckout("travelportCheckout", travelportFlightCheckoutReady(config), config.travelportMode, "travelport");
     results.travelportHotels = travelportHotelSearchReady(config)
       ? `configured for ${config.travelportMode}; use Test hotel search to verify provider access`
       : "paused or missing the selected environment’s credentials";
-    results.travelportHotelCheckout = "paused";
-    if (travelportHotelCheckoutReady(config)) {
-      try {
-        await paystackKey(config.travelportMode, "travelport");
-        results.travelportHotelCheckout = `configured for ${config.travelportMode}`;
-      } catch {
-        results.travelportHotelCheckout = `missing a matching Paystack ${config.travelportMode} key`;
-      }
-    }
+    inspectCheckout("travelportHotelCheckout", travelportHotelCheckoutReady(config), config.travelportMode, "travelport");
   }
   results.sales = config.salesEnabled
     ? "enabled; complete staging purchase acceptance before launch"
@@ -152,46 +177,8 @@ export async function checkOtaReadiness() {
   )
     ? "signing secret configured; verify signed ping and activation separately"
     : `missing ${config.mode} webhook signing secret on this service`;
-  try {
-    const key = await paystackKey(config.mode);
-    results.paystack = `configured for ${config.mode} mode; no charge or purchase attempted`;
-    if (typeof key === "string" && /^sk_(test|live)_/.test(key)) {
-      try {
-        const response = await fetch(
-          "https://api.paystack.co/integration/payment_session_timeout",
-          {
-            method: "GET",
-            redirect: "error",
-            signal: AbortSignal.timeout(10_000),
-            headers: {
-              Authorization: `Bearer ${key}`,
-              "Content-Type": "application/json",
-            },
-          },
-        );
-        const body = (await response.json().catch(() => null)) as any;
-        if (response.ok && body?.status) {
-          const timeout = Number(body?.data?.payment_session_timeout);
-          if (!Number.isSafeInteger(timeout) || timeout <= 0) {
-            results.paystackSessionTimeout =
-              "not configured: set a positive Paystack payment_session_timeout (recommended <= 360s) before enabling OTA sales";
-          } else if (timeout + 90 >= 540) {
-            results.paystackSessionTimeout = `warning: Paystack payment_session_timeout is ${timeout}s, leaving insufficient margin before the 10-minute checkout cap (reduce timeout or use a dedicated OTA Paystack key)`;
-          } else {
-            results.paystackSessionTimeout = `passed (${timeout}s session timeout)`;
-          }
-        } else {
-          results.paystackSessionTimeout =
-            "unavailable: could not verify Paystack payment_session_timeout";
-        }
-      } catch {
-        results.paystackSessionTimeout =
-          "unavailable: could not verify Paystack payment_session_timeout";
-      }
-    }
-  } catch {
-    results.paystack = `missing or mode mismatch: Paystack must use ${config.mode} mode; existing payment settings have not been changed`;
-  }
+  inspectCheckout("paystack", true, config.mode, "duffel");
+  await Promise.all(checks);
   try {
     await duffelRequest(config, "/air/airlines?limit=1");
     results.duffel =

@@ -114,7 +114,7 @@ async function maintainBookings() {
   const syncDeadline = Date.now() + 30000;
   const syncCutoff = sql`now() - CASE
     WHEN ${bookings.supplier} = 'bilalsadasub' AND ${bookings.status} <> 'confirmed' THEN interval '30 seconds'
-      WHEN ${bookings.supplier} = 'nuitee' AND ${bookings.status} IN ('processing', 'requires_review') THEN interval '2 minutes'
+      WHEN ${bookings.supplier} IN ('nuitee', 'travelport') AND ${bookings.status} IN ('processing', 'requires_review') THEN interval '2 minutes'
     ELSE interval '15 minutes' END`;
   const travelStillRecent = recentTravel();
   const sync = await db.query.otaBookingsTable.findMany({
@@ -124,6 +124,15 @@ async function maintainBookings() {
         and(
           eq(bookings.supplier, "bilalsadasub"),
           inArray(bookings.status, ["processing", "requires_review"]),
+          sql`${bookings.paidAt} > now() - interval '1 day'`,
+        ),
+        and(
+          eq(bookings.supplier, "travelport"),
+          eq(bookings.kind, "flight"),
+          eq(bookings.status, "requires_review"),
+          isNull(bookings.paymentIssue),
+          sql`${bookings.providerResult}->>'awaitingTickets' = 'true'`,
+          sql`${bookings.providerBookingId} IS NOT NULL`,
           sql`${bookings.paidAt} > now() - interval '1 day'`,
         ),
         and(

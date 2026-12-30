@@ -900,8 +900,11 @@ describe("Travelport JSON Air API v11", () => {
   });
 
   describe("Booking Workbench lifecycle, lookup, cancel, places, and connection check", () => {
-    it("executes create workbench -> add offer -> add travelers -> commit -> PNR extraction, then lookup and GDS/NDC cancel", async () => {
+    it("checks ticket issuance after workbench commit, lookup and held GDS cancellation", async () => {
       const steps: Array<{ method: string; path: string; headers: Headers; body: any }> = [];
+      let tickets = ["0012345678901", "0012345678902"];
+      let cancelledLocator = "AB9X2K";
+      let supplierError = false;
       let lookupCancelled = false;
       let addOfferPrice = 420.5;
 
@@ -963,7 +966,11 @@ describe("Travelport JSON Air API v11", () => {
                   {
                     "@type": "ReceiptConfirmation",
                     ConfirmationHold: { Locator: { value: "ab9x2k" } },
-                    Document: [{ Number: "0012345678901" }],
+                    Document: [
+                      ...tickets.map(Number => ({ Number })),
+                      { Number: "0012345678903", type: "EMD" },
+                      { Number: "0012345678904", status: "Voided" },
+                    ],
                   },
                 ],
               },
@@ -986,7 +993,11 @@ describe("Travelport JSON Air API v11", () => {
                   {
                     "@type": lookupCancelled ? "ReceiptCancellation" : "ReceiptConfirmation",
                     ConfirmationHold: { Locator: { value: "AB9X2K" } },
-                    Document: [{ Number: "0012345678901" }],
+                    Document: [
+                      ...tickets.map(Number => ({ Number })),
+                      { Number: "0012345678903", type: "EMD" },
+                      { Number: "0012345678904", status: "Voided" },
+                    ],
                   },
                 ],
               },
@@ -996,7 +1007,9 @@ describe("Travelport JSON Air API v11", () => {
         if (parsed.pathname === "/11/air/receipt/reservations/AB9X2K/receipts") {
           return Response.json({
             ReceiptListResponse: {
-              ReceiptID: [{ id: "rcpt-cancel-1" }],
+              ...(supplierError ? { Result: { Error: { StatusCode: 500 } } } : {}),
+              ReceiptID: [{ "@type": "ReceiptCancellation", id: "rcpt-cancel-1",
+                Cancellation: { Locator: { value: cancelledLocator } } }],
             },
           });
         }
@@ -1080,7 +1093,7 @@ describe("Travelport JSON Air API v11", () => {
         total_currency: "USD",
         workbench_id: "wb-session-001",
         offer_id: "wb-offer-002",
-        documents: [{ type: "electronic_ticket", unique_identifier: "0012345678901" }],
+        documents: tickets.map(unique_identifier => ({ type: "electronic_ticket", unique_identifier })),
       });
       expect(steps).toHaveLength(4);
       // Workbench requests send Content-Version: 11 and omit Accept-Version
@@ -1134,7 +1147,7 @@ describe("Travelport JSON Air API v11", () => {
         id: "AB9X2K",
         booking_reference: "AB9X2K",
         status: "confirmed",
-        documents: [{ type: "electronic_ticket", unique_identifier: "0012345678901" }],
+        documents: tickets.map(unique_identifier => ({ type: "electronic_ticket", unique_identifier })),
       });
       expect(steps[0].headers.get("Content-Type")).toBeNull();
 
@@ -1148,35 +1161,36 @@ describe("Travelport JSON Air API v11", () => {
         }),
       ).toBeNull();
 
-      // GDS cancellation sends ReceiptQueryBuildFromLocator body + Content-Type
+      // A locator alone, duplicated ticket or unrelated document cannot confirm two people.
+      tickets = ["0012345678901", "0012345678901", "not-a-ticket"];
+      const held = await bookTravelportFlight(cfg, bookingRow);
+      expect(held).toMatchObject({ status: "requires_review", awaitingTickets: true });
+      expect(held.documents).toHaveLength(1);
+      tickets = [];
+      const target = { ...bookingRow, providerBookingId: "AB9X2K" };
+      expect(await lookupTravelportFlight(cfg, target)).toMatchObject({
+        status: "requires_review", awaitingTickets: true,
+      });
+      await expect(lookupTravelportFlight(cfg, target, { requireMatch: true }))
+        .rejects.toMatchObject({ status: 409 });
       steps.length = 0;
-      const gdsCancel = await cancelTravelportFlight(cfg, {
-        mode: "test",
-        providerBookingId: "AB9X2K",
-        offer: { _travelport: { contentSource: "GDS" } },
+      const gds = { mode: "test", providerBookingId: "AB9X2K", offer: { _travelport: { contentSource: "GDS" } } };
+      await expect(cancelTravelportFlight(cfg, { ...gds, providerResult: booked }))
+        .rejects.toMatchObject({ status: 409 });
+      await expect(cancelTravelportFlight(cfg, { ...gds, offer: { _travelport: { contentSource: "NDC" } } }))
+        .rejects.toMatchObject({ status: 409 });
+      expect(steps).toHaveLength(0);
+      cancelledLocator = "OTHER";
+      await expect(cancelTravelportFlight(cfg, gds)).rejects.toMatchObject({ status: 502 });
+      cancelledLocator = "AB9X2K";
+      supplierError = true;
+      await expect(cancelTravelportFlight(cfg, gds)).rejects.toMatchObject({ status: 502 });
+      supplierError = false;
+      expect(await cancelTravelportFlight(cfg, gds)).toMatchObject({
+        id: "AB9X2K", status: "cancelled", receipt_id: "rcpt-cancel-1",
       });
-      expect(gdsCancel).toMatchObject({
-        id: "AB9X2K",
-        booking_reference: "AB9X2K",
-        status: "cancelled",
-        receipt_id: "rcpt-cancel-1",
-      });
-      expect(steps[0].headers.get("Content-Type")).toBe("application/json");
-      expect(steps[0].body.ReceiptQueryBuildFromLocator).toMatchObject({
-        BuildFromLocator: { Locator: { value: "AB9X2K" } },
-        ReceiptType: "Cancellation",
-      });
-
-      // NDC cancellation sends empty body and omits Content-Type
-      steps.length = 0;
-      const ndcCancel = await cancelTravelportFlight(cfg, {
-        mode: "test",
-        providerBookingId: "AB9X2K",
-        offer: { _travelport: { contentSource: "NDC" } },
-      });
-      expect(ndcCancel.status).toBe("cancelled");
-      expect(steps[0].body).toBeUndefined();
-      expect(steps[0].headers.get("Content-Type")).toBeNull();
+      expect(steps[2].body).toBeUndefined();
+      expect(steps[2].headers.get("Content-Type")).toBeNull();
 
       // Lookup after cancellation detects cancelled status
       lookupCancelled = true;

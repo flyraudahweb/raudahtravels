@@ -153,6 +153,17 @@ export function primaryFlightSearchReady(c: OtaConfig) {
     c.primaryFlightsEnabled && c.duffelToken.startsWith(`duffel_${c.mode}_`)
   );
 }
+// Duffel shares a sales switch across products. A saved flight must still
+// respect the flight-specific switch even when Stays remains on.
+export function duffelSalesEnabled(c: OtaConfig, kind: "flight" | "hotel") {
+  return c.salesEnabled && (kind === "flight"
+    ? c.flightsEnabled && c.primaryFlightsEnabled
+    : c.hotelsEnabled);
+}
+export function duffelCheckoutReady(c: OtaConfig, kind: "flight" | "hotel") {
+  return duffelSalesEnabled(c, kind) && c.duffelToken.startsWith(`duffel_${c.mode}_`) &&
+    (c.mode === "test" || !!c.webhookLiveSecret);
+}
 export function bilalMode(c: OtaConfig): "test" | "live" {
   return c.bilalMode === "inherit" ? c.mode : c.bilalMode;
 }

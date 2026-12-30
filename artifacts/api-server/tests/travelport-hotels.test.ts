@@ -16,6 +16,8 @@ import {
   TRAVELPORT_HOTEL_RATE_PREFIX,
   TRAVELPORT_HOTEL_SEARCH_PREFIX,
   bookTravelportHotel,
+  lookupTravelportHotelBooking,
+  cancelTravelportHotelBooking,
   createTravelportHotelQuote,
   getTravelportHotelRates,
   readTravelportHotelQuote,
@@ -76,6 +78,8 @@ describe("Travelport JSON Hotel API v11", () => {
   });
 
   it("executes full hotel search -> rates -> rules quote -> verify -> book lifecycle", async () => {
+    let hotelConfirmed = true;
+    let cancellationConfirmed = false;
     const fetchMock = vi.fn(async (url: string | URL) => {
       const target = String(url);
       if (target.includes("/oauth/token")) {
@@ -187,6 +191,12 @@ describe("Travelport JSON Hotel API v11", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (target.includes("/hotel/book/reservations/HTLPNR99")) {
+        return Response.json({ ReservationResponse: { Reservation: {
+          Identifier: { value: "HTLPNR99" },
+          Receipt: cancellationConfirmed ? [{ "@type": "ReceiptCancellation" }] : [],
+        } } });
+      }
       if (target.includes("/hotel/book/reservations/build")) {
         return new Response(
           JSON.stringify({
@@ -194,7 +204,7 @@ describe("Travelport JSON Hotel API v11", () => {
               Reservation: {
                 Identifier: { value: "HTLPNR99" },
                 Receipt: [
-                  { Confirmation: { Locator: { value: "CONF-8899" } } },
+                  hotelConfirmed ? { Confirmation: { Locator: { value: "CONF-8899" } } } : {},
                 ],
               },
             },
@@ -253,7 +263,7 @@ describe("Travelport JSON Hotel API v11", () => {
     );
     expect(verified.providerOfferId).toBe("cat-offer-1:hash1");
 
-    const booked = await bookTravelportHotel(
+    const book = () => bookTravelportHotel(
       cfg,
       {
         id: "bk_1",
@@ -268,8 +278,17 @@ describe("Travelport JSON Hotel API v11", () => {
       [{ given_name: "Amina", family_name: "Yusuf" }],
       { email: "amina@example.com", phone: "+2348030000000" },
     );
+    const booked = await book();
+    expect(booked).not.toHaveProperty("raw");
     expect(booked.status).toBe("confirmed");
     expect(booked.locator).toBe("HTLPNR99");
     expect(booked.booking_reference).toBe("CONF-8899");
+    hotelConfirmed = false;
+    expect(await book()).toMatchObject({ status: "requires_review" });
+    const row = { mode: "test", providerBookingId: "HTLPNR99", reference: "OTA-HTL-1" };
+    expect(await lookupTravelportHotelBooking(cfg, row)).toMatchObject({ status: "requires_review" });
+    await expect(cancelTravelportHotelBooking(cfg, row)).rejects.toMatchObject({ status: 502 });
+    cancellationConfirmed = true;
+    expect(await cancelTravelportHotelBooking(cfg, row)).toMatchObject({ status: "cancelled" });
   });
 });

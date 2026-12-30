@@ -210,6 +210,12 @@ export function customerBooking(row: OtaBooking) {
         ? { offer: publicNuiteeOffer(row.offer), providerOfferId: null }
         : row.supplier === "travelport"
           ? {
+              // Historical hotel records include an unfiltered supplier response.
+              providerResult: row.providerResult
+                ? (({ raw, workbench_id, offer_id, issue, awaitingTickets, ...visible }) => visible)(
+                    row.providerResult as Record<string, unknown>,
+                  )
+                : null,
               offer: (({ travelportHotel: _hidden, ...rest }) => rest)(
                 publicTravelportOffer(row.offer) as Record<string, unknown>,
               ),

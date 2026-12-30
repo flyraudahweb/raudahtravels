@@ -14,6 +14,10 @@ vi.mock("../src/services/ota/config", () => ({
   bilalTokenForMode: mocks.bilalToken,
   bilalMode: (config: { mode: string }) => config.mode,
   bilalFlightCheckoutReady: () => false,
+  nuiteeFlightSearchReady: (c: any) => c.nuiteeFlightsEnabled,
+  nuiteeFlightCheckoutReady: (c: any) => c.flightsEnabled && c.nuiteeFlightsEnabled && c.nuiteeFlightSalesEnabled,
+  nuiteeHotelSearchReady: (c: any) => c.nuiteeHotelsEnabled,
+  nuiteeHotelCheckoutReady: (c: any) => c.nuiteeHotelsEnabled && c.nuiteeSalesEnabled,
 }));
 vi.mock("../src/services/ota/apiKeys", () => ({
   apiKeyStorageReady: mocks.keys,
@@ -44,7 +48,10 @@ beforeEach(() => {
   mocks.payment.mockResolvedValue("private-payment-token");
   mocks.duffel.mockResolvedValue([]);
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe("OTA launch diagnostics", () => {
   it("reports the distinct launch gates without exposing secrets or creating a purchase", async () => {
@@ -77,6 +84,51 @@ describe("OTA launch diagnostics", () => {
     expect(result.bilalsadasubCheckout).toContain("unavailable");
     expect(JSON.stringify(result)).not.toContain("private-bilal-token");
   });
+  it("reports N flight and hotel modes independently without touching paused or mismatched keys", async () => {
+    const config = {
+      ...await mocks.config(),
+      nuiteeFlightsEnabled: true, nuiteeFlightSalesEnabled: true, nuiteeFlightMode: "live",
+      nuiteeHotelsEnabled: true, nuiteeSalesEnabled: true, nuiteeMode: "test",
+    };
+    mocks.config.mockResolvedValue(config);
+    mocks.payment.mockImplementation(async (mode, supplier) => {
+      if (supplier !== "nuitee") throw new Error("private-account");
+      return `sk_${mode}_private-account`;
+    });
+    const probe = vi.fn(async (url: string, init: RequestInit) => {
+      const key = new Headers(init.headers).get("Authorization");
+      return Response.json({ status: true, data: {
+        payment_session_timeout: key === "Bearer sk_test_private-account" ? 240 : 0,
+      } });
+    });
+    vi.stubGlobal("fetch", probe);
+    const result = await checkOtaReadiness();
+    expect(result.nuiteeFlights).toContain("live mode");
+    expect(result.nuiteeFlightCheckout).toContain("not configured");
+    expect(result.nuiteeCheckout).toContain("240s");
+    expect(result.paystack).toContain("unavailable");
+    expect(JSON.stringify(result)).not.toContain("private-account");
+    expect(probe).toHaveBeenCalledTimes(2);
+    for (const [url, init] of probe.mock.calls) {
+      expect(url).toBe("https://api.paystack.co/integration/payment_session_timeout");
+      expect(init).toMatchObject({ method: "GET", redirect: "error" });
+    }
+    probe.mockClear();
+    mocks.config.mockResolvedValue({ ...config, nuiteeFlightMode: "test" });
+    const shared = await checkOtaReadiness();
+    expect(shared.nuiteeFlightCheckout).toContain("240s");
+    expect(shared.nuiteeCheckout).toContain("240s");
+    expect(probe).toHaveBeenCalledTimes(1);
+    probe.mockClear();
+    mocks.config.mockResolvedValue({ ...config, flightsEnabled: false });
+    mocks.payment.mockResolvedValue("sk_live_wrong-mode");
+    const paused = await checkOtaReadiness();
+    expect(paused.nuiteeFlights).toContain("paused");
+    expect(paused.nuiteeFlightCheckout).toContain("paused");
+    expect(paused.nuiteeCheckout).toContain("must use test");
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("distinguishes missing schema from a transient database connection failure", async () => {
     mocks.execute.mockRejectedValueOnce({ cause: { code: "42703" } });
     expect((await checkOtaReadiness()).database).toContain("missing schema");
