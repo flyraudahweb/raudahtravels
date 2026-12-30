@@ -231,5 +231,6 @@ For the fast 22-suite protected UI contract gate and browser QA commands, see [`
 - [Booking Channel Rollout & Production Overrides](BOOKING_CHANNEL_ROLLOUT.md)
 - [Package Notifications & Templates](PACKAGE_NOTIFICATIONS.md)
 - [Package publication, acquisition and launch checks](PACKAGE_CATALOGUE.md)
+- [Launch acceptance, monitoring and release decision](LAUNCH_ACCEPTANCE.md)
 - [OTA Launch Readiness](OTA_LAUNCH_READINESS.md) · [OTA Flight Suppliers](integrations/OTA_FLIGHT_SUPPLIERS.md) · [OTA Mobile API](OTA_MOBILE_API.md) · [OTA App Starter](OTA_APP_STARTER.md)
 - [EHajj Integration Review](integrations/EHAJJ_INTEGRATION_REVIEW.md)

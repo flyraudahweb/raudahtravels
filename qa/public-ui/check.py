@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import traceback
 from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True  # Keep the test harness from marking a clean checkout dirty.
@@ -70,7 +71,14 @@ def on_screen(locator):
     }"""), f"Control clipped or covered: {locator}")
 
 
-def run_case(browser, build, out, size, case, baseline_only):
+# Include private pages, checkout, staff handoffs and external contact controls.
+LAUNCH_CASES = ["home", "contact", "catalogue", "detail", "member", "entry",
+                "phonecompletion", "registration", "resume", "balance", "return",
+                "pass", "documents", "agency", "wallet", "publication", "desk",
+                "field", "inbox", "visarow"]
+
+
+def run_case(browser, build, out, size, case, baseline_only, api_delay_ms=0):
     width, height = size
     mobile = width < 768
     context = browser.new_context(viewport={"width": width, "height": height}, has_touch=mobile,
@@ -78,6 +86,17 @@ def run_case(browser, build, out, size, case, baseline_only):
                                   locale="en-GB", timezone_id="Africa/Lagos")
     page = context.new_page()
     page.set_default_timeout(25000)
+    if api_delay_ms:
+        # Only delay fixture API calls. Asset and transport speeds remain local.
+        page.add_init_script("""(() => {
+          const original = window.fetch;
+          window.fetch = async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input, location.href);
+            if (url.pathname.startsWith('/api/'))
+              await new Promise(resolve => setTimeout(resolve, %d));
+            return original.call(window, input, init);
+          };
+        })()""" % api_delay_ms)
     errors = []
     shots = []
     member = case == "member" or case in travel_cases.MEMBERS or case in pilgrim_cases.MEMBERS or case in admin_cases.CASES or case in agent_cases.CASES
@@ -138,7 +157,7 @@ def run_case(browser, build, out, size, case, baseline_only):
     metrics = {}
     if case == "home":
         page.add_init_script("""
-          window.vitals = {layoutShift: 0};
+          window.vitals = {};
           // Local interaction sample only. Chrome may omit events under 16 ms.
           if (PerformanceObserver.supportedEntryTypes.includes("event")) {
             new PerformanceObserver(list => {
@@ -147,13 +166,18 @@ def run_case(browser, build, out, size, case, baseline_only):
                   window.vitals.maxInteractionMs = Math.max(window.vitals.maxInteractionMs || 0, entry.duration);
             }).observe({type: "event", durationThreshold: 16, buffered: true});
           }
-          new PerformanceObserver(list => {
-            for (const entry of list.getEntries())
-              if (!entry.hadRecentInput) window.vitals.layoutShift += entry.value;
-          }).observe({type: "layout-shift", buffered: true});
-          new PerformanceObserver(list => {
-            window.vitals.largestPaintMs = Math.round(list.getEntries().at(-1).startTime);
-          }).observe({type: "largest-contentful-paint", buffered: true});
+          if (PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+            window.vitals.layoutShift = 0;
+            new PerformanceObserver(list => {
+              for (const entry of list.getEntries())
+                if (!entry.hadRecentInput) window.vitals.layoutShift += entry.value;
+            }).observe({type: "layout-shift", buffered: true});
+          }
+          if (PerformanceObserver.supportedEntryTypes.includes("largest-contentful-paint")) {
+            new PerformanceObserver(list => {
+              window.vitals.largestPaintMs = Math.round(list.getEntries().at(-1).startTime);
+            }).observe({type: "largest-contentful-paint", buffered: true});
+          }
         """)
 
     def snap(name):
@@ -337,7 +361,8 @@ def run_case(browser, build, out, size, case, baseline_only):
             if case == "terms" and not baseline_only:
                 expect(page.get_by_text("full outstanding balance", exact=False)).to_be_visible()
     except Exception as exc:
-        errors.append(str(exc)[:1000])
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        errors.append((str(exc) or f"{type(exc).__name__} at {Path(frame.filename).name}:{frame.lineno} · {frame.line}")[:1000])
         if not page.is_closed():
             failure = prefix+"-failure.png"
             page.screenshot(path=out/failure, timeout=5000)
@@ -442,6 +467,9 @@ def report(out, results, revision, baseline, baseline_only):
 
 def main():
     cli = argparse.ArgumentParser()
+    cli.add_argument("--engine", choices=("chromium", "webkit"), default="chromium")
+    cli.add_argument("--launch-only", action="store_true", help="Check the launch journeys in isolation")
+    cli.add_argument("--api-delay-ms", type=int, default=0, help="Delay each simulated API fetch")
     cli.add_argument("--portals-only", action="store_true", help="Pilgrim, agent and staff acceptance checks")
     cli.add_argument("--pilgrim-only", action="store_true", help="Only exercise the pilgrim journey")
     cli.add_argument("--travel-only", action="store_true", help="Only exercise the app and OTA journeys")
@@ -451,10 +479,17 @@ def main():
     cli.add_argument("--compare", type=Path, help="Earlier report folder")
     cli.add_argument("--baseline-only", action="store_true", help="Capture pre-redesign references without new UI assertions")
     args = cli.parse_args()
+    if not 0 <= args.api_delay_ms <= 5000:
+        cli.error("Expected 0–5000 ms")
+    if args.launch_only and any((args.portals_only, args.pilgrim_only, args.travel_only,
+                                  args.channels_only, args.admin_only, args.agent_only, args.baseline_only)):
+        cli.error("--launch-only requires the complete launch checks")
     revision = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT, text=True).strip()
     if subprocess.check_output(["git", "status", "--porcelain", "--", "artifacts/raudah-travels", "qa/public-ui"], cwd=ROOT):
         revision += "-dirty"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if args.launch_only or args.engine != "chromium" or args.api_delay_ms:
+        revision += f"-{args.engine}-{args.api_delay_ms}ms" + ("-launch" if args.launch_only else "")
     out = TEMP/"reports"/f"{stamp}-{revision}"
     out.mkdir(parents=True)
     if args.compare and not (args.compare/"report.json").is_file():
@@ -462,12 +497,13 @@ def main():
     subprocess.run(["node", str(Path(__file__).with_name("fixture.mjs"))], cwd=ROOT, check=True)
     results = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=os.environ.get("QA_BROWSER_CHANNEL") or None)
+        browser = (pw.webkit.launch() if args.engine == "webkit" else
+                   pw.chromium.launch(channel=os.environ.get("QA_BROWSER_CHANNEL") or None))
         try:
             cases = [] if args.travel_only else ["home", "catalogue", "detail", "member", "closed", "disabled",
                                                  "imagery", "about", "contact", "faq", "privacy", "terms"]
             for size in SIZES:
-                scenarios = (admin_cases.CHANNEL_CASES if args.channels_only else admin_cases.CASES if args.admin_only else agent_cases.CASES if args.agent_only else pilgrim_cases.CASES if args.pilgrim_only
+                scenarios = (LAUNCH_CASES if args.launch_only else admin_cases.CHANNEL_CASES if args.channels_only else admin_cases.CASES if args.admin_only else agent_cases.CASES if args.agent_only else pilgrim_cases.CASES if args.pilgrim_only
                              else [*pilgrim_cases.CASES, *agent_cases.CASES, *admin_cases.CASES] if args.portals_only
                              else [*cases, *travel_cases.CASES] if args.travel_only
                              else [*cases, *travel_cases.CASES, *pilgrim_cases.CASES, *agent_cases.CASES, *admin_cases.CASES])
@@ -475,7 +511,7 @@ def main():
                     if case == "pass" and args.baseline_only:
                         continue
                     try:
-                        row = run_case(browser, (TEMP/"build").resolve(), out, size, case, args.baseline_only)
+                        row = run_case(browser, (TEMP/"build").resolve(), out, size, case, args.baseline_only, args.api_delay_ms)
                     except Exception as exc:
                         row = dict(case=case, size=size, errors=[str(exc)[:1000]], screenshots=[])
                     results.append(row)

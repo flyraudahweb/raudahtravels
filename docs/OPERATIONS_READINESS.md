@@ -13,14 +13,7 @@ Run `node ops/rehearse.mjs` from the repository root with workspace dependencies
 
 The rehearsal compares ORM columns and underlying types, enum labels and index definitions. It checks notification triggers, rolls back a synthetic balance change, takes a stopped local cluster copy and starts a separate restored copy. It checks test identities, permissions, payments, receipt events and a separate local file hash. The printed duration starts at recovery and includes verification. It excludes backup creation. This measures a small local fixture only.
 
-For a trusted operator only, `node ops/rehearse.mjs --compare` also reads public schema metadata from the root .env database in a read-only transaction. Review differences in both directions. A difference fails the check. The check does not compare all defaults, constraints, role grants, function bodies or table contents. Two partial booking lookup indexes from 0005 were absent on the configured database on 30 December 2026. Review usage and existing definitions before scheduling the two concurrent builds below, separately outside a transaction. Verify validity and run the comparison again. Do not execute the other statements in 0005 for this repair.
-
-```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bookings_batch_id
-  ON bookings(batch_id) WHERE batch_id IS NOT NULL;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bookings_parent_booking_id
-  ON bookings(parent_booking_id) WHERE parent_booking_id IS NOT NULL;
-```
+For a trusted operator only, `node ops/rehearse.mjs --compare` also reads public schema metadata from the root .env database in a read-only transaction. Review differences in both directions. A difference fails the check. The check does not compare all defaults, constraints, role grants, function bodies or table contents. The two missing partial indexes from 0005 (`idx_bookings_batch_id` and `idx_bookings_parent_booking_id`) were added concurrently and verified on 30 December 2026. The Phase 9 comparison also included 0036 and found no differences in the checked objects. Do not rerun 0005. See [launch acceptance](LAUNCH_ACCEPTANCE.md) for the remaining release gates.
 
 ## Real recovery sign-off
 

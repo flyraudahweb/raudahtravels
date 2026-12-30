@@ -2379,16 +2379,117 @@ describe("package checkout consistency", () => {
     expect(Buffer.from(await receipt.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
   });
 
-  async function packageWithCapacity(capacity: number) {
+  async function packageWithCapacity(capacity: number, year = 2027) {
     const id = randomUUID();
     await module.db.insert(module.packagesTable).values({
       id, name: "Group fixture", type: "umrah", description: "Test",
       price: "200000", durationDays: 5, capacity, maxCapacity: capacity,
-      departureDate: "2027-01-01", returnDate: "2027-01-06",
+      departureDate: `${year}-01-01`, returnDate: `${year}-01-06`,
       pricingOverrides: { childPrice: 175000 },
     });
     return id;
   }
+
+  // Run only against this suite's embedded database, in-memory providers and loopback listener.
+  if (process.env.FLYRAUDAH_LAUNCH_LOAD === "1") it("launch acceptance under concurrent package traffic", async () => {
+    const root = baseUrl.replace(/\/ota$/, "");
+    expect(root).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/api$/);
+    expect(process.env.DATABASE_URL).toMatch(/^postgresql:\/\/postgres:test-only@127\.0\.0\.1:\d+\/ota_test$/);
+    expect(process.env.PAYSTACK_SECRET_KEY).toBe("sk_test_fake");
+
+    async function burst(name: string, count: number, concurrency: number, issue: (i: number) => Promise<Response>) {
+      const start = performance.now();
+      const results: { status: number; data: any; ms: number }[] = [];
+      let next = 0;
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (next < count) {
+          const i = next++;
+          const sent = performance.now();
+          const response = await issue(i);
+          const body = await response.text();
+          const data = response.headers.get("content-type")?.includes("json") ? JSON.parse(body) : null;
+          results.push({ status: response.status, data, ms: performance.now() - sent });
+        }
+      }));
+      const elapsed = performance.now() - start;
+      const times = results.map(r => r.ms).sort((a, b) => a - b);
+      const percentile = (rank: number) => Math.ceil(times[Math.ceil(rank * times.length) - 1]);
+      const statuses: Record<number, number> = {};
+      for (const { status } of results) statuses[status] = (statuses[status] || 0) + 1;
+      process.stdout.write("launch-load " + JSON.stringify({ name, count, concurrency, statuses,
+        elapsedMs: Math.ceil(elapsed), rps: Math.round(count * 1000 / elapsed),
+        p50Ms: percentile(.5), p95Ms: percentile(.95), maxMs: percentile(1) }) + "\n");
+      expect(results).toHaveLength(count);
+      expect(results.every(r => r.status < 500)).toBe(true);
+      return results;
+    }
+
+    const users = Array.from({ length: 40 }, (_, i) => `load-${i}`);
+    await module.db.insert(module.profilesTable).values(users.map(id => ({
+      id, clerkUserId: id, email: id + "@example.test", fullName: "Load fixture", role: "user" as const,
+    })));
+    const year = new Date().getUTCFullYear() + 2;
+    const packageId = await packageWithCapacity(8, year);
+    const hidden = await packageWithCapacity(1, year);
+    await module.db.update(module.packagesTable).set({ status: "draft" }).where(eq(module.packagesTable.id, hidden));
+    const route = (i: number) => legacyRequest(i % 2 ? "/packages?available=true" : "/packages/" + packageId, undefined, undefined, "GET");
+    const [reads, reservations] = await Promise.all([
+      burst("browse", 240, 16, route),
+      burst("last-seats", users.length, 20, i => legacyRequest("/bookings", users[i], {
+        packageId, fullName: "Traveller " + i, expectedTotal: 200000, checkoutId: randomUUID(),
+      })),
+    ]);
+    for (const r of reads) {
+      expect(r.status).toBe(200);
+      expect(r.data.packages?.map((p: {id: string}) => p.id) ?? [r.data.id]).toEqual([packageId]);
+    }
+    expect(reservations.filter(r => r.status === 201)).toHaveLength(8);
+    expect(reservations.filter(r => r.status === 409)).toHaveLength(32);
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(8);
+    expect((await module.db.query.packagesTable.findFirst({ where: eq(module.packagesTable.id, packageId) }))?.currentBookings).toBe(8);
+
+    const draft = { packageId: await packageWithCapacity(1, year), fullName: "Example Traveller", expectedTotal: 200000, checkoutId: randomUUID() };
+    const saved = await burst("booking-replay", 20, 20, () => legacyRequest("/bookings", "user", draft));
+    const bookingId = saved[0].data.id;
+    expect(bookingId).toBeTruthy();
+    expect(saved.every(r => r.status >= 200 && r.status < 300 && r.data.id === bookingId)).toBe(true);
+    const stub = globalThis.fetch;
+    const starts: any[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
+      if (String(url) !== "https://api.paystack.co/transaction/initialize") return stub(url, options);
+      const payload = JSON.parse(String(options?.body));
+      starts.push(payload);
+      // Late contenders can observe the published checkout before this burst ends.
+      // Keep it unpaid until the verification and webhook deliveries below.
+      gatewayPatch = { status: "ongoing", metadata: payload.metadata, amount: payload.amount };
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return Response.json({ status: true, data: { reference: payload.reference,
+        authorization_url: "https://checkout.paystack.com/fixture", access_code: "fixture" } });
+    });
+    const attempts = await burst("init", 16, 16, () => legacyRequest("/payments/paystack/initialize", "user", { bookingId }));
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ amount: 20000000, currency: "NGN" });
+    expect(attempts.filter(r => r.status === 201)).toHaveLength(1);
+    expect(attempts.filter(r => r.status === 409)).toHaveLength(15);
+    const ongoing = await legacyRequest("/payments/paystack/initialize", "user", { bookingId });
+    expect(ongoing.status).toBe(409);
+    expect(starts).toHaveLength(1);
+    expect(await module.db.query.paystackSettlementsTable.findMany()).toHaveLength(0);
+    const { reference, metadata } = starts[0];
+    gatewayPatch = { metadata, amount: 20000000 };
+    const body = JSON.stringify({ event: "charge.success", data: { reference } });
+    const deliveries = await burst("settlement", 16, 16, i => i % 2
+      ? legacyRequest("/payments/paystack/verify", "user", { bookingId, reference })
+      : httpFetch(root + "/payments/paystack/webhook", { method: "POST", body,
+        headers: { "Content-Type": "application/json", "x-paystack-signature": createHmac("sha512", "sk_test_fake").update(body).digest("hex") } }));
+    expect(deliveries.every(r => r.status === 200)).toBe(true);
+    expect(await module.db.query.paystackSettlementsTable.findMany()).toHaveLength(1);
+    expect(await module.db.query.paymentsTable.findMany({ where: eq(module.paymentsTable.bookingId, bookingId) })).toHaveLength(1);
+    const detail = await legacyRequest("/bookings/" + bookingId, "user", undefined, "GET");
+    expect(await detail.json()).toMatchObject({ status: "confirmed", amountPaid: 200000 });
+    expect((await module.db.query.packagesTable.findFirst({ where: eq(module.packagesTable.id, draft.packageId) }))?.currentBookings).toBe(1);
+    expect(await module.db.query.bookingsTable.findMany()).toHaveLength(9);
+  }, 90000);
 
   it("keeps unpublished inventory private across catalogue, details, dates, chat and new bookings", async () => {
     const { availablePackages } = await import("../src/services/registration/packages");

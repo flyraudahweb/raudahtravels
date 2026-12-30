@@ -195,7 +195,12 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
         page.emulate_media(media="print")
         expect(page.locator("header").first).not_to_be_visible()
         expect(page.get_by_role("navigation", name="Quick links")).not_to_be_visible()
-        page.pdf(path=out/f"card-{page.viewport_size['width']}.pdf", format="A4")
+        if page.context.browser.browser_type.name == "chromium":
+            pdf = page.pdf(path=out/f"card-{page.viewport_size['width']}.pdf", format="A4")
+            assert pdf.startswith(b"%PDF-")
+        else:
+            # Playwright exposes PDF rendering only in Chromium. Capture WebKit print CSS separately.
+            snap("print-layout")
         return
     if case == "resume":
         path = "/dashboard/book/umrah-a"

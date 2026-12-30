@@ -168,7 +168,12 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
     expect(page.get_by_text("OTA-DEMO", exact=True).first).to_be_visible()
     if not baseline:
         expect(page.locator("main .raudah-gradient").filter(has=page.locator("h1"))).to_have_css("background-image", "none")
-    page.pdf(path=out/f"{case}-{page.viewport_size['width']}.pdf", format="A4")
+    if page.context.browser.browser_type.name == "chromium":
+        pdf = page.pdf(path=out/f"{case}-{page.viewport_size['width']}.pdf", format="A4")
+        assert pdf.startswith(b"%PDF-")
+    else:
+        # Playwright exposes PDF rendering only in Chromium. Capture WebKit print CSS separately.
+        snap("print-layout")
     # Verify the global print isolation rule independently of the customer PDF.
     page.evaluate("""() => {
       const section = document.createElement('section');

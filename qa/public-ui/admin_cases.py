@@ -1,4 +1,5 @@
 """Local fixtures only. Keep privileged writes blocked in check.py."""
+from time import monotonic
 from playwright.sync_api import expect
 
 CHANNEL_CASES = {
@@ -589,7 +590,12 @@ def verify_send(page, field, button, path, expected):
     page.route(url, lambda route: pending.append(route), times=1)
     with page.expect_request(url, timeout=4000):
         button.click()
-    assert len(pending) == 1
+    # The request event can arrive before the route callback under delayed fetch.
+    # Pump Playwright until the intercepted POST can actually be inspected.
+    deadline = monotonic() + 4
+    while not pending and monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert len(pending) == 1, f"Reply was not intercepted for {path}"
     route = pending[0]
     assert route.request.method == "POST" and route.request.post_data_json == expected
     field.fill("Next unsent draft")

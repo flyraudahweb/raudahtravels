@@ -10,6 +10,18 @@ python qa/public-ui/check.py
 
 To use an installed Chrome instead, set `$env:QA_BROWSER_CHANNEL = "chrome"` before the check. The script builds a test-only copy in `tmp/public-ui/build`. Run one copy per checkout. It substitutes an isolated guest or test account at build time. Playwright intercepts browser requests, serves static assets and synthetic responses, blocks service workers, and fails on unexpected writes. It does not submit bookings or payments. Never publish the test build.
 
+## Launch acceptance
+
+Run these commands one at a time because both rebuild the same temporary fixture.
+
+```powershell
+python -m playwright install webkit
+python -B qa/public-ui/check.py --launch-only --engine chromium --api-delay-ms 250
+python -B qa/public-ui/check.py --launch-only --engine webkit
+```
+
+Each run checks 20 journeys at 1440×900, 390×844 and 375×667. The delay affects fixture API fetches only. Browser engine and viewport simulation cannot certify real keyboards, camera uploads, installed app links or printer dialogs. Chrome checks PDF bytes. WebKit checks print layout and downloads where supported. An omitted browser performance metric means the engine did not report it. Keep the full regression run as a separate gate.
+
 ## Finding a regression
 
 Open `tmp/public-ui/reports/<UTC timestamp>-<revision>/index.html` or download the **public-ui** artifact from **Actions → Public UI regression checks** and open the report after extraction. The workflow covers relevant PRs, pushes to main and manual runs. Reports are retained for 14 days in Actions. A dirty suffix identifies local changes. Each failure lists a case, viewport, message and screenshot where available. Build failures appear in the job log. The job reports results independently of the existing Registration checks workflow. Deployment policy is unchanged.

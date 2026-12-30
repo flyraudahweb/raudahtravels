@@ -32,5 +32,9 @@ jobs:
           cd artifacts/raudah-travels/public
           sha256sum --check --strict ../../../ops/hostinger/media.sha256
       - run: pnpm --filter @workspace/api-server test
+      - name: Check concurrent reservations and payment replay in isolation
+        env:
+          FLYRAUDAH_LAUNCH_LOAD: "1"
+        run: pnpm --filter @workspace/api-server exec vitest run tests/ota.test.ts -t "launch acceptance under concurrent package traffic" --silent=false
       - run: pnpm run build:api
       - run: pnpm run build:frontend
