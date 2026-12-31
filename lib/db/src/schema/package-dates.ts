@@ -11,6 +11,7 @@ export const packageDatesTable = pgTable("package_dates", {
   outboundRoute: text("outbound_route"),
   returnDate: date("return_date").notNull(),
   returnRoute: text("return_route"),
+  flightNumber: text("flight_number"),
   airline: text("airline"),
   islamicDate: text("islamic_date"),
   islamicReturnDate: text("islamic_return_date"),

@@ -43,6 +43,8 @@ export const packagesTable = pgTable("packages", {
   departureDate: text("departure_date").notNull(),
   returnDate: text("return_date").notNull(),
   departureCities: text("departure_cities").array().notNull().default([]),
+  flightRequired: boolean("flight_required").notNull().default(false),
+  flightScheduleIds: text("flight_schedule_ids").array(),
   airlines: text("airlines").array().notNull().default([]),
   capacity: integer("capacity").notNull(),
   maxCapacity: integer("max_capacity").notNull(),
