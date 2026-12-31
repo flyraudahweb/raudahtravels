@@ -261,10 +261,18 @@ router.get("/packages/:id", async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   if (!pkg || !isListedPackage(pkg)) return res.status(404).json({ error: "Package not found" });
 
+  return res.json(toPackageResponse(await withOpenFlights(db,pkg)));
+});
+
+// Keep airline choices and availability identical on reads and immediately after saving.
+async function withOpenFlights(
+  executor: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0],
+  pkg: typeof packagesTable.$inferSelect,
+) {
   const today = lagosToday();
   const scopeFilter = packageFlightScope(pkg);
 
-  const openDates = await db.query.packageDatesTable.findMany({
+  const openDates = await executor.query.packageDatesTable.findMany({
     where: and(
       eq(packageDatesTable.status, "open"),
       gte(packageDatesTable.outbound, today),
@@ -274,12 +282,12 @@ router.get("/packages/:id", async (req, res) => {
     orderBy: asc(packageDatesTable.outbound),
   });
 
-  const withPlaces = await scheduleAvailability(db, openDates);
-  return res.json(toPackageResponse({
+  const withPlaces = await scheduleAvailability(executor, openDates);
+  return {
     ...pkg,
     packageDates: sortOpenDates(openDates).map(date => withPlaces(pkg, date)),
-  }));
-});
+  };
+}
 
 // === GLOBAL & PACKAGE-SPECIFIC PACKAGE DATES ENDPOINTS ===
 
@@ -590,9 +598,11 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
   let pkg;
   try {
     pkg = await db.transaction(async tx => {
+      // Private airline rows reference the new package. Both writes commit together.
+      await tx.insert(packagesTable).values(values);
       const fields = await saveFlightPlan(tx, req.body, values);
-      const [created] = await tx.insert(packagesTable).values({ ...values, ...fields }).returning();
-      return created;
+      const [created] = await tx.update(packagesTable).set(fields).where(eq(packagesTable.id,values.id)).returning();
+      return created.flightRequired ? withOpenFlights(tx,created) : created;
     });
   } catch (error) {
     if (error instanceof FlightPlanError) return res.status(400).json({ error: error.message });
@@ -703,17 +713,19 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
       const [old] = await tx.select().from(packagesTable).where(eq(packagesTable.id, req.params.id)).for("update");
       if (!old || (expectedStatus !== undefined && old.status !== expectedStatus) ||
           (expectedActive !== undefined && old.isActive !== expectedActive)) return undefined;
+      if (req.body.expectedTravelDates && (req.body.expectedTravelDates[0] !== old.departureDate ||
+          req.body.expectedTravelDates[1] !== old.returnDate)) throw new FlightPlanError("Travel dates changed. Refresh before saving.");
       const next = { ...old, ...updates };
       if (req.body.expectedFlightIds !== undefined &&
           JSON.stringify(old.flightScheduleIds) !== JSON.stringify(req.body.expectedFlightIds))
         throw new FlightPlanError("Another editor changed the flights. Refresh this package.");
-      const planChange = ["flightRequired","flightScheduleIds","newFlights","type","departureDate","returnDate","inclusions","airlines"]
+      const planChange = ["packageAirlines","flightRequired","flightScheduleIds","newFlights","type","departureDate","returnDate","inclusions","airlines"]
         .some(key => key in req.body);
       if (planChange || (next.status === "active" && next.isActive && (old.flightScheduleIds != null || old.flightRequired))) {
         Object.assign(updates, await saveFlightPlan(tx, req.body, next, old));
       }
       const [saved] = await tx.update(packagesTable).set(updates).where(eq(packagesTable.id,old.id)).returning();
-      return saved;
+      return saved.flightRequired ? withOpenFlights(tx,saved) : saved;
     });
   } catch (error) {
     if (error instanceof FlightPlanError) return res.status(400).json({ error: error.message });

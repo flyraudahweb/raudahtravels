@@ -15,7 +15,7 @@ export function explicitFlights(pkg: Trip) {
 export function completeFlight(d: {
   outboundRoute?: string | null; returnRoute?: string | null; airline?: string | null; capacity?: number | null;
 }) {
-  return !!d.airline?.trim() && !!d.outboundRoute?.trim() && !!d.returnRoute?.trim() && d.capacity != null;
+  return !!d.airline?.trim();
 }
 
 export function allowsFlight(pkg: Trip, flight: typeof packageDatesTable.$inferSelect) {
@@ -46,7 +46,7 @@ export function packageFlightScope(pkg: Trip & {id: string; type: string}) {
     pkg.flightRequired ? inArray(dates.id, pkg.flightScheduleIds ?? []) : sql`false`,
     or(isNull(dates.packageId), eq(dates.packageId, pkg.id)),
     eq(dates.outbound, pkg.departureDate), eq(dates.returnDate, pkg.returnDate),
-    sql`trim(${dates.airline}) <> '' AND trim(${dates.outboundRoute}) <> '' AND trim(${dates.returnRoute}) <> '' AND ${dates.capacity} IS NOT NULL`,
+    sql`trim(${dates.airline}) <> ''`,
   );
   return and(
     or(eq(dates.packageId, pkg.id), pkg.type === "umrah" ? isNull(dates.packageId) : undefined),

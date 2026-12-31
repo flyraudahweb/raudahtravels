@@ -200,7 +200,7 @@ export async function allocateFlight(
       ?.split(/\s*[-–→]\s*/)[0]
       .trim()
       .toLowerCase();
-    if (input.groups.some((g) => g.city && g.city !== origin))
+    if (origin && input.groups.some((g) => g.city && g.city !== origin))
       throw new FlightPlanError(
         "Choose groups departing from the selected city.",
       );

@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { 
   useListPackageDates, 
   getListPackageDatesQueryKey,
-  useCreatePackageDate,
+  type TravelPackage,
   useUpdatePackageDate,
   useDeletePackageDate,
   getListPackagesQueryKey
@@ -14,40 +14,31 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Plane, Plus, Trash2, Edit2, Loader2, X } from "lucide-react";
+import { Plane, Trash2, Edit2, Loader2, X } from "lucide-react";
 
 type DateForm = {
-  id?: string;
+  id: string;
   outbound: string;
   outboundRoute: string;
   returnDate: string;
   returnRoute: string;
   airline: string;
-  capacity: string;
   status: string;
   flightNumber: string;
   islamicDate: string;
   islamicReturnDate: string;
 };
 
-const emptyForm: DateForm = {
-  outbound: "",
-  outboundRoute: "KANO-JEDDAH",
-  returnDate: "",
-  returnRoute: "JEDDAH-KANO",
-  airline: "", capacity: "", flightNumber: "", status: "open",
-  islamicDate: "",
-  islamicReturnDate: "",
-};
-
-export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function GlobalPackageDatesDialog({ open, onClose, packages, edit }: {
+  open: boolean; onClose: () => void; packages:TravelPackage[]; edit:(pkg:TravelPackage)=>void;
+}) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const { data: datesResp, isLoading } = useListPackageDates(
     { query: { enabled: open, queryKey: getListPackageDatesQueryKey() } }
   );
   
-  const createDate = useCreatePackageDate();
+
   const updateDate = useUpdatePackageDate();
   const deleteDate = useDeletePackageDate();
   const saveLockRef = useRef(false);
@@ -73,7 +64,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form || saveLockRef.current || createDate.isPending || updateDate.isPending) return;
+    if (!form || saveLockRef.current || updateDate.isPending) return;
     if (!form.outbound || !form.returnDate) {
       toast({ title: "Dates required", description: "Please enter both outbound and return dates.", variant: "destructive" });
       return;
@@ -90,7 +81,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
       returnDate: form.returnDate,
       returnRoute: form.returnRoute || "",
       airline: form.airline || "",
-      capacity: Number(form.capacity), flightNumber: form.flightNumber, status: form.status,
+      flightNumber: form.flightNumber, status: form.status,
       islamicDate: form.islamicDate || "",
       islamicReturnDate: form.islamicReturnDate || "",
     };
@@ -110,11 +101,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
       },
     };
 
-    if (form.id) {
-      updateDate.mutate({ id: form.id, data }, opts);
-    } else {
-      createDate.mutate({ data }, opts);
-    }
+    updateDate.mutate({ id: form.id, data }, opts);
   };
 
   const handleDelete = (id: string) => {
@@ -138,7 +125,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => {
-      if (!isOpen && !createDate.isPending && !updateDate.isPending && !deleteDate.isPending) {
+      if (!isOpen && !updateDate.isPending && !deleteDate.isPending) {
         setForm(null);
         onClose();
       }
@@ -147,19 +134,28 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
         <div className="p-6 border-b border-[#E2E8F0] flex items-center justify-between bg-white shrink-0">
           <div>
             <DialogTitle className="font-black text-[#0F172A] text-xl flex items-center gap-2">
-              <Plane className="w-5 h-5 text-[#2D3199]" /> Global Flight Schedules
-              <span className="bg-amber-100 text-amber-700 text-xs px-2 py-0.5 rounded-full font-bold ml-2">Beta</span>
+              <Plane className="w-5 h-5 text-[#2D3199]" /> Flight Schedules
             </DialogTitle>
-            <p className="text-sm text-[#64748B] mt-1">Save a flight here, then attach it to each eligible package. Seats are shared across linked packages.</p>
+            <p className="text-sm text-[#64748B] mt-1">Airlines follow the dates on each package.</p>
           </div>
-          {!form && (
-            <button onClick={() => setForm(emptyForm)} className="flex items-center gap-2 px-4 py-2 bg-[#2D3199] hover:bg-[#1f2277] text-white rounded-xl font-bold transition-colors">
-              <Plus className="w-4 h-4" /> Add Date
-            </button>
-          )}
         </div>
 
         <div className="flex-1 overflow-y-auto bg-slate-50/50 p-6">
+          <div className="divide-y rounded-2xl border bg-white px-4">
+            {packages.length===0 && <p className="py-5 text-sm">Create a travel package to add an airline.</p>}
+            {packages.map(pkg=><div key={pkg.id} className="flex flex-wrap items-center justify-between gap-2 py-4">
+              <div className="min-w-0 break-words">
+                <p className="font-bold text-[#1C1F66]">{pkg.name}</p>
+                <p className="text-sm text-slate-600">{pkg.departureDate} – {pkg.returnDate}</p>
+                <p className="text-sm font-semibold text-[#2D3199]">{pkg.airlines?.join(", ")}</p>
+              </div>
+              <Button className="rounded-xl bg-[#2D3199]" onClick={()=>{onClose();edit(pkg)}}>
+                {pkg.packageDates?.length?"Edit airline":"Add airline"}
+              </Button>
+            </div>)}
+          </div>
+          {(dates.length>0 || isLoading) && <details className="mt-4">
+          <summary className="cursor-pointer py-2 text-sm font-semibold">Manage previous shared schedules</summary>
           {form ? (
             <form onSubmit={handleSave} className="bg-white p-5 rounded-2xl border border-[#E2E8F0] shadow-sm mb-6">
               <div className="flex justify-between items-center mb-4">
@@ -218,9 +214,6 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                 <label className="space-y-1.5 text-xs font-bold">Flight number
                   <Input maxLength={24} value={form.flightNumber} onChange={e=>setForm({...form,flightNumber:e.target.value})}/>
                 </label>
-                <label className="space-y-1.5 text-xs font-bold">Confirmed seats
-                  <Input type="number" required min="0" max="100000" value={form.capacity} onChange={e=>setForm({...form,capacity:e.target.value})}/>
-                </label>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-500 uppercase">Islamic Outbound (opt)</Label>
                   <Input placeholder="e.g. 1 Muharram" value={form.islamicDate} onChange={e => setForm({ ...form, islamicDate: e.target.value })} className="rounded-xl h-10" />
@@ -236,8 +229,8 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                   Open for new bookings
                 </label>
                 <div className="flex items-end md:col-start-4">
-                  <Button type="submit" className="w-full h-10 rounded-xl bg-[#FF3B00] hover:bg-[#e03500] font-bold shadow-md shadow-[#FF3B00]/20" disabled={createDate.isPending || updateDate.isPending}>
-                    {createDate.isPending || updateDate.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save Schedule"}
+                  <Button type="submit" className="w-full h-10 rounded-xl bg-[#FF3B00] hover:bg-[#e03500] font-bold shadow-md shadow-[#FF3B00]/20" disabled={updateDate.isPending}>
+                    {updateDate.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save Schedule"}
                   </Button>
                 </div>
               </div>
@@ -250,7 +243,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
             <div className="text-center py-20 text-slate-500">
               <Plane className="w-12 h-12 mx-auto text-slate-200 mb-3" />
               <p className="font-bold">No global flight schedules yet.</p>
-              <p className="text-sm mt-1">Add a flight for eligible Umrah packages.</p>
+              <p className="text-sm mt-1">Add airlines from the package list above.</p>
             </div>
           ) : (
             <div className="bg-white rounded-2xl border border-[#E2E8F0] overflow-hidden">
@@ -279,7 +272,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                       <td data-field="Airline" className="px-5 py-3 font-semibold text-[#334155]">
                         {d.airline || '-'} {d.flightNumber}
                         <div className="text-xs font-medium text-slate-600">
-                          {d.status==="open" ? "Open" : "Closed"} · {d.capacity ?? "No limit set"} {d.capacity!=null ? "seats" : ""}
+                          {d.status==="open" ? "Open" : "Closed"}
                         </div>
                       </td>
                       <td data-field="Actions" className="px-5 py-3">
@@ -291,7 +284,6 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                             returnDate: d.returnDate || "",
                             returnRoute: d.returnRoute || "",
                             airline: d.airline || "", status: d.status || "open",
-                            capacity: String((d as {capacity?:number}).capacity ?? ""),
                             flightNumber: (d as {flightNumber?:string}).flightNumber || "",
                             islamicDate: d.islamicDate || "",
                             islamicReturnDate: d.islamicReturnDate || ""
@@ -309,6 +301,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
               </table>
             </div>
           )}
+          </details>}
         </div>
       </DialogContent>
     </Dialog>

@@ -85,7 +85,7 @@ export default function PackageDetail() {
     );
 
   const flights = (pkg.packageDates ?? []) as (NonNullable<typeof pkg.packageDates>[number] & {
-    flightNumber?: string | null; placesLeft?: number | null;
+    flightNumber?: string | null; placesLeft?: number | null; placesScope?: string;
   })[];
   const flightSeats = flights.length && flights.every(f => f.placesLeft != null)
     ? flights.reduce((sum,f)=>sum+Math.max(0,f.placesLeft!),0) : Infinity;
@@ -195,7 +195,7 @@ export default function PackageDetail() {
                       <strong className="text-[#1C1F66]">{f.airline} {f.flightNumber}</strong>
                       <p className="mt-1 text-slate-700">{[f.outboundRoute,f.returnRoute].filter(Boolean).join(" · ")}</p>
                     </div>
-                    {f.placesLeft!=null && <span className="font-semibold text-[#2D3199]">{f.placesLeft===0 ? "Sold out" : `${f.placesLeft} ${f.placesLeft===1?"seat":"seats"} left`}</span>}
+                    {f.placesScope==="departure" && f.placesLeft!=null && <span className="font-semibold text-[#2D3199]">{f.placesLeft===0 ? "Sold out" : `${f.placesLeft} ${f.placesLeft===1?"seat":"seats"} left`}</span>}
                   </div>
                 ))}
                 {!flights.length && ((pkg as {flightRequired?:boolean}).flightRequired || pkg.inclusions.some(item => /\bflights?\b/i.test(item))) && (

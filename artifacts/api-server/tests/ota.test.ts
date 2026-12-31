@@ -2555,6 +2555,45 @@ describe("package checkout consistency", () => {
     expect(await module.db.query.paymentsTable.findMany()).toHaveLength(0);
   });
 
+  it("ties airline-only choices to existing package dates with no invented flight seats", async () => {
+    const id=await packageWithCapacity(2,2090);
+    const update=(body:object)=>legacyRequest("/packages/"+id,"super",body,"PUT");
+    const detail=async ()=>(await legacyRequest("/packages/"+id,undefined,undefined,"GET")).json();
+    const before=await detail();
+    const dates=[before.departureDate,before.returnDate];
+    expect((await update({packageAirlines:["EgyptAir","Egypt Air"]})).status).toBe(400);
+    expect((await update({packageAirlines:["EgyptAir"],expectedTravelDates:["2090-01-01","2090-02-01"]})).status).toBe(400);
+    expect((await update({packageAirlines:["EgyptAir"],expectedTravelDates:dates})).status).toBe(200);
+    const edited=await detail();
+    expect(edited).toMatchObject({price:before.price,name:before.name,departureDate:dates[0],returnDate:dates[1],airlines:["EgyptAir"],isRegistrationClosed:false});
+    const [first]=edited.packageDates;
+    expect(first).toMatchObject({airline:"EgyptAir",capacity:null,outboundRoute:null,returnRoute:null,
+      outbound:dates[0],returnDate:dates[1],packageId:id,placesScope:"package",placesLeft:2});
+    expect((await update({packageAirlines:["EgyptAir","Ethiopian Airlines"]})).status).toBe(200);
+    expect((await detail()).flightScheduleIds).toContain(first.id);
+    const create=await legacyRequest("/packages","super",{name:"Economy",type:"umrah",price:2700000,capacity:50,
+      departureDate:dates[0],returnDate:dates[1],description:"Trip",inclusions:["Flights"],packageAirlines:["EgyptAir"]});
+    expect(create.status).toBe(201);
+    const other=await create.json();
+    expect(other.flightScheduleIds[0]).not.toEqual(first.id);
+    expect(other.isRegistrationClosed).toBe(false);
+    expect(other.packageDates[0].airline).toBe("EgyptAir");
+    const list=await (await legacyRequest("/packages?available=true",undefined,undefined,"GET")).json();
+    expect(list.packages).toHaveLength(2);
+    const reserve=(flight:string)=>legacyRequest("/bookings","user",{packageId:id,packageDateId:flight,fullName:"Example Traveller",checkoutId:randomUUID()});
+    expect((await reserve(other.flightScheduleIds[0])).status).toBe(409);
+    expect((await reserve(first.id)).status).toBe(201);
+    expect((await update({packageAirlines:["Ethiopian Airlines"]})).status).toBe(400);
+    expect((await update({packageAirlines:["EgyptAir"],departureDate:"2091-01-02",returnDate:"2091-01-10"})).status).toBe(400);
+    expect((await detail()).packageDates.every((f:any)=>f.placesLeft===1)).toBe(true);
+    const move=await legacyRequest("/packages/"+other.id,"super",{packageAirlines:["EgyptAir"],
+      departureDate:"2091-01-02",returnDate:"2091-01-10"},"PUT");
+    expect(move.status).toBe(200);
+    const fresh=await (await legacyRequest("/packages/"+other.id,undefined,undefined,"GET")).json();
+    expect(fresh.packageDates).toHaveLength(1);
+    expect(fresh.packageDates[0]).toMatchObject({outbound:"2091-01-02",returnDate:"2091-01-10",airline:"EgyptAir"});
+  });
+
   it("publishes only attached flights and separates airlines on identical travel dates", async () => {
     const details = {name:"Umrah Luxury",type:"umrah",price:3000000,capacity:300,description:"Trip",
       departureDate:"2090-01-19",returnDate:"2090-02-02",inclusions:["Return Flights"],flightRequired:true};
@@ -2621,6 +2660,13 @@ describe("package checkout consistency", () => {
     expect(clear.status).toBe(409);
     expect((await preview()).groups).toHaveLength(1);
     expect(saved.every(b=>Number(b.amountPaid)===200000 && b.status==="confirmed")).toBe(true);
+    const addAirline=await legacyRequest("/packages/"+packageId,"super",{packageAirlines:["EgyptAir","Ethiopian Airlines"]},"PUT");
+    expect(addAirline.status).toBe(200);
+    const remaining=await preview();
+    const next=remaining.flights.find((f:any)=>f.airline==="Ethiopian Airlines");
+    expect(next.capacity).toBeNull();
+    expect((await legacyRequest(path,"super",{flight:next.id,groups:remaining.groups})).status).toBe(200);
+    expect((await preview()).groups).toHaveLength(0);
   });
 
   it("keeps both tiers bookable on their own dates when only a different shared flight exists", async () => {

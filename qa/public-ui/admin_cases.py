@@ -87,19 +87,16 @@ def response(case, path, package, query=""):
         if result is not None:
             return result
     if case == "publication" and path == "/api/package-dates":
-        return dict(dates=[dict(id=air,airline=air,flightNumber=number,status="open",capacity=30,placesLeft=20,
-                    outboundRoute="KANO-JEDDAH",returnRoute="JEDDAH-KANO")
-                    for air,number in [("EgyptAir","MS880"),("Ethiopian Airlines","ET101")]])
+        return dict(dates=[])
     if case == "publication" and path == "/api/admin/bookings/flight-allocation/group-qa":
-        return dict(flights=[dict(id="f", airline="EgyptAir", outboundRoute="KANO-JEDDAH",
-                    returnRoute="JEDDAH-KANO", placesLeft=2)],
+        return dict(flights=[dict(id="f", airline="EgyptAir",outboundRoute=None,returnRoute=None)],
                     groups=[dict(id=str(i),reference="Group "+str(i),city="kano",seats=1,members=[str(i)]) for i in range(3)])
     if case == "publication" and path == "/api/packages":
         return dict(packages=[
             dict(package, name="10th January Luxury", inclusions=["3-Star Hotel Makkah"]),
             dict(package, name="Agency draft", id="draft", status="draft", isActive=False),
             dict(package, name="Confirmed departure", id="group-qa", flightRequired=True,
-                packageDates=[dict(id="f",airline="EgyptAir",outboundRoute="KANO-JEDDAH")]),
+                flightScheduleIds=["f"], airlines=["EgyptAir"], packageDates=[dict(id="f",airline="EgyptAir",outboundRoute=None)]),
             dict(package, name="Old offer", id="old", status="archived", isActive=False),
         ], total=3)
     if case == "profiles" and path == "/api/admin/bookings/qa/available-flights":
@@ -202,7 +199,7 @@ def exercise(case, page, visit, snap, calls, mobile):
         visit("/admin/packages", "main h1")
         expect(page.get_by_text("Draft", exact=True)).to_be_visible()
         expect(page.get_by_text("Review hotel stars.", exact=False)).to_be_visible()
-        expect(page.get_by_text("No matching flight schedule.", exact=False).first).to_be_visible()
+        expect(page.get_by_text("Sales paused until", exact=False).first).to_be_visible()
         snap("catalogue")
         create = page.get_by_role("button", name="New Package", exact=True)
         expect(create).to_be_in_viewport(ratio=1)
@@ -216,18 +213,28 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.keyboard.press("Escape")
         page.get_by_role("button", name="Edit 10th January Luxury").click()
         expect(publish).to_be_checked()
-        expect(page.get_by_text("Attach at least one",exact=False)).to_be_visible()
-        page.get_by_role("checkbox",name="EgyptAir",exact=False).check()
-        expect(page.get_by_text("1 attached",exact=True)).to_be_visible()
-        page.get_by_role("button",name="Add a flight").click()
-        expect(page.get_by_label("Confirmed seats")).to_be_visible()
+        expect(page.get_by_text("Add an airline to publish",exact=False)).to_be_visible()
+        page.get_by_label("Airline",exact=True).fill("EgyptAir")
+        expect(page.get_by_text("Uses the package departure",exact=False)).to_be_visible()
+        page.get_by_role("button",name="Add another airline").click()
+        page.get_by_label("Airline 2",exact=True).fill("Ethiopian Airlines")
+        expect(page.get_by_label("Confirmed seats")).to_have_count(0)
         snap("airlines")
+        page.keyboard.press("Escape")
+        page.get_by_role("button",name="Add airline",exact=True).first.click()
+        page.get_by_label("Airline",exact=True).fill("EgyptAir")
+        expect(page.get_by_role("button",name="Save airline")).to_be_enabled()
+        snap("add-airline")
+        page.keyboard.press("Escape")
+        page.get_by_role("button",name="Flight Schedules").click()
+        page.get_by_role("dialog").get_by_role("button",name="Edit airline",exact=True).click()
+        expect(page.get_by_label("Airline",exact=True)).to_have_value("EgyptAir")
         page.keyboard.press("Escape")
         page.get_by_role("button",name="Assign flights",exact=True).click()
         modal=page.get_by_role("dialog",name="Assign flights")
         modal.get_by_role("combobox").select_option("f")
-        modal.get_by_text("Select groups that fit").click()
-        expect(modal).to_contain_text("2 groups · 2 of 2 seats selected")
+        modal.get_by_text("Select up to 500 groups").click()
+        expect(modal).to_contain_text("3 groups · 3 travellers selected")
         modal.get_by_text("Review assignment").click()
         expect(modal.get_by_text("Confirm assignment")).to_be_enabled()
         snap("assignment")

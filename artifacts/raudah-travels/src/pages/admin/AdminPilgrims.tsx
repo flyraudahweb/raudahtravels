@@ -810,7 +810,7 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                         <div className="flex items-center gap-2">
                           <Plane className="w-3.5 h-3.5 text-emerald-600" />
                           <span className="text-xs text-[#64748B]">
-                            Flight: <strong className="text-emerald-700">{pilgrim.packageDate.airline}</strong> ({pilgrim.packageDate.outboundRoute} ➔ {pilgrim.packageDate.returnRoute})
+                            Flight: <strong className="text-emerald-700">{pilgrim.packageDate.airline}</strong> {pilgrim.packageDate.outboundRoute && [pilgrim.packageDate.outboundRoute, pilgrim.packageDate.returnRoute].filter(Boolean).join(" · ")}
                           </span>
                         </div>
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/50 px-2 py-0.5 rounded-md shrink-0">
@@ -1734,7 +1734,7 @@ async function exportSelectedExcel(pilgrims: PilgrimRow[], selectedFields: Recor
       if (selectedFields["packageCategory"]) rowData.packageCategory = p.package?.category || "";
       if (selectedFields["departureCity"]) rowData.departureCity = p.departureCity || "";
       if (selectedFields["roomPreference"]) rowData.roomPreference = p.roomPreference || "";
-      if (selectedFields["flightSchedule"]) rowData.flightSchedule = p.packageDate ? `${p.packageDate.airline} (${p.packageDate.outboundRoute} - ${p.packageDate.returnRoute})` : "";
+      if (selectedFields["flightSchedule"]) rowData.flightSchedule = p.packageDate ? `${[p.packageDate.airline,p.packageDate.outboundRoute,p.packageDate.returnRoute].filter(Boolean).join(" · ")}` : "";
 
       if (selectedFields["totalPrice"]) rowData.totalPrice = p.totalPrice;
       if (selectedFields["amountPaid"]) rowData.amountPaid = p.amountPaid;
@@ -1969,7 +1969,7 @@ function exportExcel(pilgrims: PilgrimRow[]) {
     paymentStatus(p),
     p.departureCity ?? "",
     p.roomPreference ?? "",
-    p.packageDate ? `${p.packageDate.airline} (${p.packageDate.outboundRoute} - ${p.packageDate.returnRoute}) [${new Date(p.packageDate.outbound).toLocaleDateString("en-GB")} - ${new Date(p.packageDate.returnDate).toLocaleDateString("en-GB")}]` : "",
+    p.packageDate ? `${[p.packageDate.airline,p.packageDate.outboundRoute,p.packageDate.returnRoute].filter(Boolean).join(" · ")} [${new Date(p.packageDate.outbound).toLocaleDateString("en-GB")} - ${new Date(p.packageDate.returnDate).toLocaleDateString("en-GB")}]` : "",
     p.agentId ?? "",
     new Date(p.createdAt).toLocaleDateString("en-GB"),
   ]);

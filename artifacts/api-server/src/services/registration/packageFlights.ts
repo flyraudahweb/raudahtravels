@@ -26,6 +26,10 @@ const route = z
   });
 const plan = z.object({
   flightRequired: z.boolean().optional(),
+  packageAirlines: z
+    .array(z.string().trim().min(2).max(80).regex(/\p{L}/u))
+    .max(50)
+    .optional(),
   flightScheduleIds: z.array(z.string().min(1).max(128)).max(50).optional(),
   newFlights: z
     .array(
@@ -43,7 +47,10 @@ const plan = z.object({
 export class FlightPlanError extends Error {}
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
 const normal = (s?: string | null) =>
-  (s || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  (s || "")
+    .normalize("NFKC")
+    .replace(/[^\p{L}\p{N}]/gu, "")
+    .toLowerCase();
 type Itinerary = Pick<
   typeof d.$inferSelect,
   "airline" | "flightNumber" | "outboundRoute" | "returnRoute"
@@ -77,7 +84,7 @@ export async function saveFlightPlan(
   const input = plan.safeParse(body);
   if (!input.success)
     throw new FlightPlanError(
-      "Check the airline, both routes (e.g. Kano–Jeddah) and positive seat count.",
+      "Check each airline name and any supplied schedule details.",
     );
   const { flightRequired, flightScheduleIds, newFlights } = input.data;
   const published = pkg.isActive && pkg.status === "active";
@@ -92,7 +99,33 @@ export async function saveFlightPlan(
   const required =
     flightRequired ??
     (old?.flightScheduleIds != null ? old.flightRequired : air || mentions);
-  const ids = flightScheduleIds ?? old?.flightScheduleIds ?? [];
+  let ids = flightScheduleIds ?? old?.flightScheduleIds ?? [];
+  const names = input.data.packageAirlines;
+  const additions: string[] = [];
+  if (names) {
+    if (flightScheduleIds || newFlights.length)
+      throw new FlightPlanError("Use either airlines or detailed schedules.");
+    const wanted = new Set(names.map(normal));
+    if (wanted.size !== names.length)
+      throw new FlightPlanError("Enter each airline only once.");
+    // Keep every existing matching ID, including distinct legacy routes and their limits.
+    // Never infer a shared aircraft or reuse an unrelated flight from its dates.
+    const current = ids.length
+      ? await tx.select().from(d).where(inArray(d.id, ids))
+      : [];
+    const kept = current.filter(
+      (f) =>
+        f.outbound === pkg.departureDate &&
+        f.returnDate === pkg.returnDate &&
+        wanted.has(normal(f.airline)),
+    );
+    ids = kept.map((f) => f.id);
+    for (const name of names) {
+      if (!kept.some((f) => normal(f.airline) === normal(name)))
+        additions.push(name);
+    }
+  }
+  const adding = newFlights.length + additions.length;
   if (
     typeof pkg.departureDate !== "string" ||
     typeof pkg.returnDate !== "string" ||
@@ -109,11 +142,11 @@ export async function saveFlightPlan(
     throw new FlightPlanError(
       "Select a package type that includes travel by air.",
     );
-  if (!required && (air || mentions || ids.length || newFlights.length))
+  if (!required && (air || mentions || ids.length || adding))
     throw new FlightPlanError(
       "This package lists flights. Attach a flight or remove the flight inclusion.",
     );
-  if (ids.length + newFlights.length > 50)
+  if (ids.length + adding > 50)
     throw new FlightPlanError("Attach up to 50 flights per package.");
   if (new Set(ids).size !== ids.length)
     throw new FlightPlanError("Choose each flight only once.");
@@ -147,11 +180,10 @@ export async function saveFlightPlan(
     };
   if (
     published &&
-    ((!ids.length && !newFlights.length) ||
-      pkg.departureDate < today.format(new Date()))
+    ((!ids.length && !adding) || pkg.departureDate < today.format(new Date()))
   )
     throw new FlightPlanError(
-      "Attach an upcoming confirmed flight before publishing, or save a draft.",
+      "Add an airline and upcoming travel dates before publishing, or save a draft.",
     );
 
   if (newFlights.length) {
@@ -177,15 +209,13 @@ export async function saveFlightPlan(
           { ...pkg, name: "", flightRequired: true, flightScheduleIds: ids },
           row,
         ) ||
-        !route.safeParse(row.outboundRoute).success ||
-        !route.safeParse(row.returnRoute).success ||
         (published &&
           !old?.flightScheduleIds?.includes(row.id) &&
-          (row.status !== "open" || !row.capacity)),
+          (row.status !== "open" || row.capacity === 0)),
     )
   )
     throw new FlightPlanError(
-      "Choose open flights with matching dates, a route, airline and seats.",
+      "Choose an available airline matching both package dates.",
     );
   const seen: Itinerary[] = [...existing];
   if (
@@ -225,8 +255,19 @@ export async function saveFlightPlan(
     seen.push(row);
     return row;
   });
+  const simple = additions.map((airline) => ({
+    id: randomUUID(),
+    packageId: pkg.id,
+    airline,
+    outbound: pkg.departureDate,
+    returnDate: pkg.returnDate,
+    outboundRoute: null,
+    returnRoute: null,
+    capacity: null,
+  }));
   if (added.length) await tx.insert(d).values(added);
-  const all = [...existing, ...added];
+  if (simple.length) await tx.insert(d).values(simple);
+  const all = [...existing, ...added, ...simple];
   if (old && old.flightScheduleIds?.some((id) => !ids.includes(id))) {
     const [bound] = await tx
       .select({ id: b.id })
@@ -245,24 +286,34 @@ export async function saveFlightPlan(
       .limit(1);
     if (bound)
       throw new FlightPlanError(
-        "This flight has reservations. Keep it attached and close new sales in Flight Schedules.",
+        "This airline already has reservations. Keep it on this package or move the affected bookings first.",
       );
   }
   if (
     published &&
-    !added.length &&
-    !existing.some((f) => f.status === "open" && Number(f.capacity) > 0)
+    !adding &&
+    !existing.some(
+      (f) => f.status === "open" && (f.capacity == null || f.capacity > 0),
+    )
   )
-    throw new FlightPlanError(
-      "Attach an open flight with seats before publishing.",
-    );
+    throw new FlightPlanError("Choose an available airline before publishing.");
   return {
     flightRequired: true,
     flightScheduleIds: all.map((f) => f.id),
     airlines: [...new Set(all.map((f) => f.airline!))],
-    departureCities: [
-      ...new Set(all.map((f) => f.outboundRoute!.split(/\s*[-–→]\s*/)[0])),
-    ],
+    ...(all.some((f) => f.outboundRoute)
+      ? {
+          departureCities: [
+            ...new Set(
+              all.flatMap((f) =>
+                f.outboundRoute
+                  ? [f.outboundRoute.split(/\s*[-–→]\s*/)[0]]
+                  : [],
+              ),
+            ),
+          ],
+        }
+      : {}),
   };
 }
 
@@ -287,8 +338,8 @@ export function flightOnSale(seats = 1) {
       and (f.package_id is null or f.package_id = ${p.id})
       and f.outbound::text = ${p.departureDate} and f.return_date::text = ${p.returnDate}
       and f.status='open' and f.outbound >= (now() at time zone 'Africa/Lagos')::date
-      and trim(f.airline) <> '' and trim(f.outbound_route) <> '' and trim(f.return_route) <> ''
-      and f.capacity >= ${seats} + (select coalesce(sum(r.pilgrim_count),0) from bookings r
-        where r.package_date_id=f.id and not r.is_archived and r.status <> 'cancelled')
+      and trim(f.airline) <> ''
+      and (f.capacity is null or f.capacity >= ${seats} + (select coalesce(sum(r.pilgrim_count),0) from bookings r
+        where r.package_date_id=f.id and not r.is_archived and r.status <> 'cancelled'))
   ))`;
 }
