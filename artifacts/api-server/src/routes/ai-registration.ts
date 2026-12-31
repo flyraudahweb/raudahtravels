@@ -1,3 +1,4 @@
+import { extractDepartureCity } from "../services/registration/flightCity";
 import { canRetryNotice, packageNoticesReady } from "../services/payments/packageNotices";
 import { trackDelivery } from "../services/channels/deliveryStatus";
 import { TwilioWhatsAppAdapter } from "../services/channels/TwilioWhatsAppAdapter";
@@ -1963,19 +1964,12 @@ router.get(
 
 const IDENTITY_DUPLICATE_FIELDS = ["passportNumber", "fullName", "dateOfBirth", "phone", "email"] as const;
 
-function extractDepartureCityFromRoute(route: string | null | undefined): string | undefined {
-  if (!route || !route.trim()) return undefined;
-  const origin = route.split(/\s*[-–→>]+\s*/)[0]?.trim();
-  if (!origin) return undefined;
-  return origin.toLowerCase().replace(/\b([a-z])/g, (_, ch: string) => ch.toUpperCase());
-}
-
 async function resolveDepartureCityForPackageDate(packageDateId: string): Promise<string | undefined> {
   const row = await db.query.packageDatesTable.findFirst({
     where: eq(packageDatesTable.id, packageDateId),
     columns: { outboundRoute: true },
   });
-  return extractDepartureCityFromRoute(row?.outboundRoute);
+  return extractDepartureCity(row?.outboundRoute);
 }
 
 router.put("/admin/ai-registrations/:id", requireAiRegistrationAccess() as any, async (req, res) => {

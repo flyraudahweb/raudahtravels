@@ -2577,7 +2577,7 @@ describe("package checkout consistency", () => {
     const update=(packageAirlines:unknown[],expectedFlightIds?:string[]) =>
       legacyRequest("/packages/"+id,"super",{packageAirlines,expectedFlightIds},"PUT");
     const from=(departureCity:string)=>({airline:"EgyptAir",departureCity});
-    const saved=await update([from("Kano"),from("Abuja"),from("Port   Harcourt")]);
+    const saved=await update([from("KANO"),from("aBuJa"),from("PORT   HARCOURT")]);
     expect(saved.status).toBe(200);
     const pkg=await saved.json();
     expect(pkg.departureCities.sort()).toEqual(["Abuja","Kano","Port Harcourt"]);

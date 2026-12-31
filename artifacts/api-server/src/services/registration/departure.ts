@@ -1,3 +1,4 @@
+import { extractDepartureCity } from "./flightCity";
 import { type db, packagesTable, packageDatesTable, bookingsTable as bookings } from "@workspace/db";
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
@@ -77,7 +78,7 @@ export async function availableFlight(
   if (!await fitsDeparture(tx, dateId, flight.capacity, seats)) return false;
   return {
     outbound: flight.outbound,
-    city: flight.outboundRoute?.split(/\s*[-–→>]+\s*/)[0]?.trim() || undefined,
+    city: extractDepartureCity(flight.outboundRoute),
   };
 }
 

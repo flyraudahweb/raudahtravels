@@ -8,6 +8,7 @@ import {
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { allowsFlight } from "./departure";
+import { extractDepartureCity, titleCaseCity } from "./flightCity";
 
 type Tx = Pick<typeof db, "select" | "insert" | "execute">;
 type Package = typeof p.$inferSelect;
@@ -27,8 +28,6 @@ const route = z
 const carrier = z.string().trim().min(2).max(80).regex(/\p{L}/u);
 // A plain carrier keeps all existing routes from older editors. An explicit
 // city identifies one departure without inventing a destination or capacity.
-const origin = (route?: string | null) =>
-  route?.split(/\s*[-–→>]+\s*/)[0]?.trim() ?? "";
 const plan = z.object({
   flightRequired: z.boolean().optional(),
   packageAirlines: z
@@ -43,7 +42,7 @@ const plan = z.object({
               .trim()
               .max(60)
               .regex(/^(?:\p{L}[\p{L}\p{M} .'’]*\p{L})?$/u)
-              .transform((city) => city.replace(/ +/g, " ")),
+              .transform((city) => titleCaseCity(city.replace(/ +/g, " "))),
           })
           .strict(),
       ]),
@@ -150,7 +149,7 @@ export async function saveFlightPlan(
     const matches = (f: typeof d.$inferSelect, row: (typeof wanted)[number]) =>
       normal(f.airline) === normal(row.airline) &&
       (row.city === undefined ||
-        normal(origin(f.outboundRoute)) === normal(row.city));
+        normal(extractDepartureCity(f.outboundRoute)) === normal(row.city));
     const kept = current.filter(
       (f) =>
         f.outbound === pkg.departureDate &&
@@ -344,9 +343,7 @@ export async function saveFlightPlan(
       ? {
           departureCities: [
             ...new Set(
-              all.flatMap((f) =>
-                f.outboundRoute ? [origin(f.outboundRoute)] : [],
-              ),
+              all.flatMap((f) => extractDepartureCity(f.outboundRoute) ?? []),
             ),
           ],
         }

@@ -1,4 +1,5 @@
 import { packageFlightScope } from "./departure";
+import { extractDepartureCity, titleCaseCity } from "./flightCity";
 import { isPublishedPackage, isRegistrationClosed } from "../../lib/packagePublication";
 import { addMonthsIso, passportValidity } from "./passportValidity";
 import { interpretCommand } from "./chatCommands";
@@ -4812,13 +4813,6 @@ function lagosTodayIso(): string {
   return LAGOS_CALENDAR.format(new Date());
 }
 
-function titleCaseCity(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/\b([a-z])/g, (_, ch: string) => ch.toUpperCase());
-}
-
 function formatFlightRoute(route: string | null | undefined): string | null {
   if (!route || !route.trim()) return null;
   const parts = route
@@ -4827,12 +4821,6 @@ function formatFlightRoute(route: string | null | undefined): string | null {
     .filter(Boolean);
   if (parts.length === 0) return null;
   return parts.map(titleCaseCity).join(" → ");
-}
-
-function extractDepartureCity(route: string | null | undefined): string | undefined {
-  if (!route || !route.trim()) return undefined;
-  const origin = route.split(/\s*[-–→>]+\s*/)[0]?.trim();
-  return origin ? titleCaseCity(origin) : undefined;
 }
 
 function formatFlightScheduleLine(d: OpenFlightDateRow): string {
