@@ -1,3 +1,4 @@
+import { flightOnSale } from "./packageFlights";
 import { isRegistrationClosed } from "../../lib/packagePublication";
 import { packagesTable, siteSettingsTable } from "@workspace/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -21,6 +22,7 @@ export async function availablePackages(umrahPlaces?: number) {
     countdownExpiry: packagesTable.countdownExpiry,
   }).from(packagesTable)
     .where(and(
+      flightOnSale(umrahPlaces ?? 1),
       eq(packagesTable.status, "active"),
       eq(packagesTable.isActive, true),
       allowlist === null ? undefined : inArray(packagesTable.id, allowlist),

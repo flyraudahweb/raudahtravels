@@ -1,3 +1,4 @@
+import { awaitingFlight } from "../services/registration/packageFlights";
 import { creditMatches, balanceReviewMessage, duplicateTransfer, duplicateMessage, paymentReview, reviewPaystackMonth } from "../services/payments/financeReview";
 import { authorizedReceipt, authorizedSlipCheck } from "../services/payments/receiptPdf";
 import { bookingSlipPdf, checkSlip } from "../services/payments/bookingSlipData";
@@ -961,6 +962,7 @@ router.post("/payments/paystack/initialize", async (req, res) => {
         if (!agent || agent.id !== booking.agentId)
           throw new OnlinePaymentError("Forbidden", 403);
       }
+      if (await awaitingFlight(tx, booking)) throw new OnlinePaymentError("Contact support to confirm your flight before payment.", 409);
       if (!canPayPackage(booking))
         throw new OnlinePaymentError("This booking cannot accept payment");
       if (!await creditMatches(tx, booking)) throw new OnlinePaymentError(balanceReviewMessage, 409);

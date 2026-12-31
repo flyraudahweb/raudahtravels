@@ -1,3 +1,5 @@
+import { allocateFlight, allocationInput, previewAllocation } from "../services/registration/flightAllocation";
+import { FlightPlanError } from "../services/registration/packageFlights";
 import { notifyJourney } from "../services/registration/journeyProgress";
 import { agentCommission, commissionRateError } from "../services/commissions/rates";
 import { changeAgentStatus } from "../services/agentStatus";
@@ -962,10 +964,12 @@ router.put("/admin/bookings/:id", async (req, res) => {
         const activeDependants = dependants.filter((d) => d.status !== "cancelled");
         const memberIds = [current.id, ...dependants.map((d) => d.id)];
 
-        const [pkg] = await tx.select({ name: packagesTable.name, type: packagesTable.type }).from(packagesTable)
+        const [pkg] = await tx.select({ name: packagesTable.name, type: packagesTable.type, flightRequired: packagesTable.flightRequired }).from(packagesTable)
           .where(eq(packagesTable.id, current.packageId));
         if (!pkg) throw new PackageUpgradeError("Package not found", 404);
 
+        if (hasPackageDateChange && pkg.flightRequired && !updates.packageDateId)
+          throw new PackageUpgradeError("This package requires an assigned flight.");
         if (hasPackageDateChange && updates.packageDateId !== null) {
           const groupMembers = [current, ...activeDependants].filter(
             (m) => !m.isArchived && m.status !== "cancelled" && m.packageDateId !== updates.packageDateId,
@@ -1103,6 +1107,27 @@ class PackageUpgradeError extends Error {
   constructor(message: string, readonly status = 409) { super(message); }
 }
 
+// Both booking and package management grants are required for bulk movement.
+router.route("/admin/bookings/flight-allocation/:packageId")
+  .all(requireStaffGrant("packages"))
+  .get(async (req,res) => {
+    res.set("Cache-Control", "private, no-store");
+    try { return res.json(await previewAllocation(req.params.packageId)); }
+    catch (e) {
+      if(e instanceof FlightPlanError) return res.status(409).json({error:e.message});
+      throw e;
+    }
+  })
+  .post(async (req,res)=>{
+    const data=allocationInput.safeParse(req.body);
+    if (!data.success) return res.status(400).json({error:"Review up to 500 complete groups per batch."});
+    try { return res.json(await allocateFlight(req.params.packageId,(req as any).adminProfile.id,data.data)); }
+    catch(e) {
+      if(e instanceof FlightPlanError) return res.status(409).json({error:e.message});
+      throw e;
+    }
+  });
+
 // Reserved passengers already count against package capacity. Only the
 // flight's remaining seats matter when assigning their first schedule.
 router.get("/admin/bookings/:id/available-flights", async (req, res) => {
@@ -1181,6 +1206,8 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
           (nextPackage.countdownEnabled && nextPackage.countdownExpiry && Date.parse(nextPackage.countdownExpiry) <= Date.now())))
         throw new PackageUpgradeError("The selected package is closed.");
 
+      if (nextPackage.flightRequired && !selectedDate)
+        throw new PackageUpgradeError("Select a confirmed flight for this package.");
       if (selectedDate && (moving || group.some(t => t.packageDateId !== selectedDate))) {
         const seats = group.filter(t => !t.isArchived && t.status !== "cancelled" && t.packageDateId !== selectedDate)
           .reduce((sum, t) => sum + t.pilgrimCount, 0);

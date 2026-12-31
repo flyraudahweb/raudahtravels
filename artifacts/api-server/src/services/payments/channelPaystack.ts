@@ -1,3 +1,4 @@
+import { awaitingFlight } from "../registration/packageFlights";
 import { creditMatches, balanceReviewMessage } from "./financeReview";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -107,12 +108,13 @@ export async function createChannelPaystackPaymentLink(
     await tx.execute(sql`SELECT id FROM bookings WHERE id = ${booking.id} FOR UPDATE`);
     const freshBooking = await tx.query.bookingsTable.findFirst({
       where: eq(bookingsTable.id, booking.id),
-      columns: { id: true, userId: true, status: true, isArchived: true, totalPrice: true, amountPaid: true, parentBookingId: true, capacityHoldExpiresAt: true },
+      columns: { id: true, packageId: true, packageDateId: true, userId: true, status: true, isArchived: true, totalPrice: true, amountPaid: true, parentBookingId: true, capacityHoldExpiresAt: true },
     });
     if (!freshBooking) throw new ChannelPaystackError("Booking not found.", 404);
     if (!canPayPackage(freshBooking) || freshBooking.userId !== booking.userId) {
       throw new ChannelPaystackError("Cannot generate a payment link for a cancelled or archived booking.", 409);
     }
+    if (await awaitingFlight(tx, freshBooking)) throw new ChannelPaystackError("Contact support to confirm your flight before payment.", 409);
     if (!await creditMatches(tx, freshBooking)) throw new ChannelPaystackError(balanceReviewMessage, 409);
     const fullBalanceKobo = packageBalanceKobo(freshBooking);
     if (fullBalanceKobo <= 0) {

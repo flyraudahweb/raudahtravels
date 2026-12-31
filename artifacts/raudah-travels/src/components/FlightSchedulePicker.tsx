@@ -10,6 +10,7 @@ type Flight = {
   returnDate?: string | null;
   returnRoute?: string | null;
   airline?: string | null;
+  flightNumber?: string | null;
   placesLeft?: number;
   placesScope?: string;
 };
@@ -90,7 +91,7 @@ function Itinerary({ flight, selected }: { flight: Flight; selected?: boolean })
           <span className="block text-[11px] font-bold uppercase tracking-wider text-indigo-100">
             {flight.outboundRoute ? "From " + routeLabel(flightOrigin(flight)) : "Flight schedule"}
           </span>
-          <span className="block text-base font-bold leading-tight">{flight.airline?.trim() || "Airline pending"}</span>
+          <span className="block text-base font-bold leading-tight">{[flight.airline?.trim() || "Airline pending", flight.flightNumber].filter(Boolean).join(" · ")}</span>
           {nights > 0 && <span className="block text-xs text-indigo-100">{nights} {nights === 1 ? "night" : "nights"}</span>}
         </span>
       </span>

@@ -195,7 +195,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
       departureDate: pkgSummary?.departureDate ?? pkg.departureDate,
       returnDate: pkgSummary?.returnDate ?? pkg.returnDate,
       durationDays: pkgSummary?.durationDays ?? pkg.durationDays,
-      inclusions: pkg.inclusions ?? [],
+      inclusions: pkg.inclusions ?? [], flightRequired: pkg.flightRequired,
       compactInclusions: pkgSummary?.compactInclusions ?? null,
     } : null,
     packageDate: packageDate ? {
@@ -204,7 +204,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
       outboundRoute: packageDate.outboundRoute,
       returnDate: packageDate.returnDate,
       returnRoute: packageDate.returnRoute,
-      airline: packageDate.airline,
+      airline: packageDate.airline, flightNumber: packageDate.flightNumber,
       islamicDate: packageDate.islamicDate,
       islamicReturnDate: packageDate.islamicReturnDate,
     } : null,
@@ -395,6 +395,7 @@ router.post("/bookings", async (req, res) => {
           .from(packageDatesTable).where(eq(packageDatesTable.id, packageDateId));
         departure = flight.outbound;
       } else {
+        if (pkg.flightRequired) throw new PackageBookingError("Choose a confirmed flight before booking.");
         // Match the public package catalogue, including shared Umrah flights
         // and sold-out schedules. A missing date must never bypass seat limits.
         const dates = packageDatesTable;

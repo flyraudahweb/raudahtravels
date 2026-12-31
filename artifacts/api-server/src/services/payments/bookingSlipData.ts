@@ -52,7 +52,7 @@ export async function bookingSlipPdf(id: string, access: Access) {
     },
     flight: {
       outbound: packageDatesTable.outbound, returnDate: packageDatesTable.returnDate,
-      airline: packageDatesTable.airline, route: packageDatesTable.outboundRoute, back: packageDatesTable.returnRoute,
+      airline: packageDatesTable.airline, flightNumber: packageDatesTable.flightNumber, route: packageDatesTable.outboundRoute, back: packageDatesTable.returnRoute,
     },
     amount: paymentsTable.amount, method: paymentsTable.method, reference: paymentsTable.reference,
     gateway: paymentsTable.paystackReference, date: paymentsTable.verifiedAt,
@@ -85,7 +85,7 @@ export async function bookingSlipPdf(id: string, access: Access) {
     departure: formatShortTravelDate(summary.departureDate), returnDate: formatShortTravelDate(summary.returnDate),
     durationDays: summary.durationDays, roomType: summary.roomType,
     route: [row.flight?.route, row.flight?.back].filter(Boolean).join(" / "),
-    airline: row.flight?.airline || (summary.flightDetailsPending ? "Flight details pending" : null),
+    airline: [row.flight?.airline, row.flight?.flightNumber].filter(Boolean).join(" ") || (summary.flightDetailsPending ? "Flight details pending" : null),
     packageIncludes: row.pkg.inclusions.filter(Boolean).join(" • "),
     upgrades: parseBookingSpecialRequestSnapshots(row.specialRequestAddons).map(a => a.name).join(" • "),
     verificationUrl: receiptVerificationUrl(id), contact,

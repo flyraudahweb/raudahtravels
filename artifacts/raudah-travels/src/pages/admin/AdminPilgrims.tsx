@@ -510,14 +510,16 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
 
   // Use the dates embedded in the selected package. A late response from a
   // previous selection must never replace the current package's flights.
-  const upgradeSchedule = useBookingSchedule(availablePackages.find(p => p.id === selectedNewPkg));
+  const target = availablePackages.find(p => p.id === selectedNewPkg);
+  const upgradeSchedule = useBookingSchedule(target);
+  const requireSelection = flightOnly || !!target?.flightRequired;
   const handleSelectNewPackage = (pkgId: string) => {
     if (pkgId === selectedNewPkg) return;
     setSelectedNewPkg(pkgId);
     setSelectedNewDate("");
   };
 
-  const invalidUpgradeFlight = flightOnly
+  const invalidUpgradeFlight = requireSelection
     ? !selectedNewDate || !upgradeSchedule.valid(selectedNewDate)
     : !!selectedNewDate && !upgradeSchedule.valid(selectedNewDate);
   const handleUpgradeConfirm = async () => {
@@ -1423,8 +1425,8 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             {selectedNewPkg && (!flightOnly || upgradeSchedule.available.length > 0) && (upgradeSchedule.required || selectedNewDate) && (
               <div className="mt-4 rounded-2xl border border-[#E2E8F0] bg-[#F8F9FF] p-4">
                 <FlightSchedulePicker key={selectedNewPkg} dates={upgradeSchedule.available} unavailableCities={upgradeSchedule.unavailableCities} value={selectedNewDate}
-                  onChange={setSelectedNewDate} optional={!flightOnly} />
-                {!flightOnly && !selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
+                  onChange={setSelectedNewDate} optional={!requireSelection} />
+                {!requireSelection && !selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
               </div>
             )}
 

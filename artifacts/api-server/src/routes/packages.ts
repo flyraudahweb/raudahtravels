@@ -1,4 +1,5 @@
-import { matchesTripWindow, packageFlightScope } from "../services/registration/departure";
+import { sameFlight, flightOnSale, FlightPlanError, saveFlightPlan } from "../services/registration/packageFlights";
+import { allowsFlight, matchesTripWindow, packageFlightScope } from "../services/registration/departure";
 import { isListedPackage, isRegistrationClosed } from "../lib/packagePublication";
 import { invalidatePublicCatalogue } from "../services/publicSite";
 import { scheduleAvailability } from "../services/registration/scheduleAvailability";
@@ -123,7 +124,8 @@ function toPackageResponse(p: any) {
     countdownEnabled: p.countdownEnabled,
     countdownExpiry: p.countdownExpiry ?? null,
     countdownAction: p.countdownAction ?? "disable",
-    isRegistrationClosed: isRegistrationClosed(p),
+    flightScheduleIds: p.flightScheduleIds, flightRequired: p.flightRequired,
+    isRegistrationClosed: isRegistrationClosed(p) || (p.flightRequired && !p.packageDates?.some((d: any) => d.placesLeft !== 0)),
     pricingOverrides: p.pricingOverrides ?? {},
     createdAt: p.createdAt,
     packageDates: p.packageDates ?? [],
@@ -158,6 +160,7 @@ router.get("/packages", async (req, res) => {
     const conditions = [];
     if (type && type !== "all") conditions.push(eq(packagesTable.type, type as any));
     if (publicOnly) {
+      conditions.push(flightOnSale());
       conditions.push(eq(packagesTable.isActive, true));
       conditions.push(eq(packagesTable.status, "active"));
     }
@@ -194,7 +197,7 @@ router.get("/packages", async (req, res) => {
 
     const today = lagosToday();
     const packageIds = packages.map((p) => p.id);
-    const hasUmrah = packages.some((p) => p.type === "umrah");
+    const hasUmrah = packages.some((p) => p.type === "umrah" || p.flightRequired);
 
     const openDates = packageIds.length > 0
       ? await db.query.packageDatesTable.findMany({
@@ -221,9 +224,9 @@ router.get("/packages", async (req, res) => {
     }
 
     const mapped = packages.map((p) => {
-      const specific = (specificByPackage.get(p.id) ?? []).filter(date => matchesTripWindow(p, date));
-      const combined = p.type === "umrah"
-        ? [...specific, ...globalDates.filter(date => matchesTripWindow(p, date))] : specific;
+      const specific = (specificByPackage.get(p.id) ?? []).filter(date => allowsFlight(p, date));
+      const combined = p.type === "umrah" || p.flightRequired
+        ? [...specific, ...globalDates.filter(date => allowsFlight(p, date))] : specific;
       return toPackageResponse({
         ...p,
         packageDates: sortOpenDates(combined).map(date => withPlaces(p, date)),
@@ -240,7 +243,7 @@ router.get("/packages", async (req, res) => {
 router.get("/packages/stats", async (req, res) => {
   res.set("Cache-Control", "private, no-store");
   const inventory = await canReadInventory(req);
-  const rows = await db.query.packagesTable.findMany();
+  const rows = await db.query.packagesTable.findMany({where: inventory ? undefined : flightOnSale()});
   const all = inventory ? rows : rows.filter(isListedPackage);
   return res.json({
     totalPackages: all.length,
@@ -283,6 +286,18 @@ router.get("/packages/:id", async (req, res) => {
 router.get("/package-dates", async (req, res) => {
   const { openOnly, packageId } = req.query as Record<string, string>;
   const conditions = [];
+  if (req.query.inventory === "true") {
+    if (!await canReadInventory(req)) return res.status(403).json({error:"Package management access required."});
+    res.set("Cache-Control","private, no-store");
+    const {outbound,returnDate,forPackage} = req.query;
+    if(typeof outbound!=="string" || typeof returnDate!=="string" || !isValidIsoDate(outbound) || !isValidIsoDate(returnDate))
+      return res.status(400).json({error:"Check travel dates."});
+    const d=packageDatesTable;
+    const rows=await db.select().from(d).where(and(eq(d.outbound,outbound),eq(d.returnDate,returnDate),
+      or(isNull(d.packageId),typeof forPackage==="string" && forPackage ? eq(d.packageId,forPackage):undefined))).orderBy(d.airline,d.id);
+    const places=await scheduleAvailability(db,rows,"existing-booking");
+    return res.json({dates:rows.map(row=>places({isActive:true,capacity:0,currentBookings:0,status:"active"},row))});
+  }
 
   if (packageId) {
     res.set("Cache-Control", "private, no-store");
@@ -291,7 +306,7 @@ router.get("/package-dates", async (req, res) => {
     if (!pkg || (!isListedPackage(pkg) && !(await canReadInventory(req)))) {
       return res.status(404).json({ error: "Package not found" });
     }
-    conditions.push(eq(packageDatesTable.packageId, packageId));
+    if (openOnly !== "true" || !pkg.flightRequired) conditions.push(eq(packageDatesTable.packageId, packageId));
     if (openOnly === "true") conditions.push(packageFlightScope(pkg));
   } else {
     conditions.push(isNull(packageDatesTable.packageId));
@@ -314,7 +329,7 @@ router.get("/package-dates", async (req, res) => {
 router.post("/package-dates", requireAdmin as any, async (req, res) => {
   const {
     packageId, outbound, outboundRoute, returnDate, returnRoute,
-    airline, islamicDate, islamicReturnDate, capacity, status,
+    airline, flightNumber, islamicDate, islamicReturnDate, capacity, status,
   } = req.body ?? {};
 
   if (!isValidIsoDate(outbound)) {
@@ -339,7 +354,7 @@ router.post("/package-dates", requireAdmin as any, async (req, res) => {
     }
     const pkg = await db.query.packagesTable.findFirst({
       where: eq(packagesTable.id, packageId),
-      columns: { id: true, name: true, departureDate: true, returnDate: true },
+      columns: { id: true, name: true, departureDate: true, returnDate: true, flightRequired:true, flightScheduleIds:true },
     });
     if (!pkg) return res.status(404).json({ error: "Package not found" });
     if (!matchesTripWindow(pkg, { outbound, returnDate }))
@@ -347,7 +362,7 @@ router.post("/package-dates", requireAdmin as any, async (req, res) => {
     resolvedPackageId = pkg.id;
   }
 
-  const [newDate] = await db.insert(packageDatesTable).values({
+  const values = {
     id: randomUUID(),
     packageId: resolvedPackageId,
     outbound,
@@ -355,12 +370,25 @@ router.post("/package-dates", requireAdmin as any, async (req, res) => {
     returnDate,
     returnRoute: returnRoute ?? null,
     airline: airline ?? null,
+    flightNumber: typeof flightNumber === "string" ? flightNumber.trim().toUpperCase().slice(0,24) : null,
     islamicDate: islamicDate ?? null,
     islamicReturnDate: islamicReturnDate ?? null,
     ...(capacityVal.value !== undefined ? { capacity: capacityVal.value } : {}),
     status: status ?? "open",
-  }).returning();
+  };
+  if ([airline, outboundRoute, returnRoute, flightNumber].some(v=>v!=null && typeof v!=="string"))
+    return res.status(400).json({error:"Use text for the airline, number and routes."});
+  const newDate = await db.transaction(async tx=>{
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"schedule:"+outbound}))`);
+    const d=packageDatesTable;
+    const existing=await tx.select().from(d).where(and(eq(d.outbound,outbound),eq(d.returnDate,returnDate),eq(d.status,"open")));
+    if (existing.some(row=>row.packageId===resolvedPackageId && sameFlight(row,values))) return null;
+    const [saved]=await tx.insert(d).values(values).returning();
+    return saved;
+  });
+  if (!newDate) return res.status(409).json({error:"That flight already exists. Use the saved flight or a different flight number."});
 
+  invalidatePublicCatalogue();
   return res.status(201).json(newDate);
 });
 
@@ -372,7 +400,7 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
 
   const {
     packageId, outbound, outboundRoute, returnDate, returnRoute,
-    airline, islamicDate, islamicReturnDate, capacity, status,
+    airline, flightNumber, islamicDate, islamicReturnDate, capacity, status,
   } = req.body ?? {};
 
   if (outbound !== undefined && !isValidIsoDate(outbound)) {
@@ -381,6 +409,8 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
   if (returnDate !== undefined && !isValidIsoDate(returnDate)) {
     return res.status(400).json({ error: "returnDate must be a valid YYYY-MM-DD date" });
   }
+  if ([airline, outboundRoute, returnRoute, flightNumber].some(v=>v!=null && typeof v!=="string"))
+    return res.status(400).json({error:"Use text for the airline, number and routes."});
   const nextOutbound = outbound ?? existing.outbound;
   const nextReturnDate = returnDate ?? existing.returnDate;
   if (nextReturnDate < nextOutbound) {
@@ -414,6 +444,7 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
   if (returnDate !== undefined) updates.returnDate = returnDate;
   if (returnRoute !== undefined) updates.returnRoute = returnRoute;
   if (airline !== undefined) updates.airline = airline;
+  if (typeof flightNumber === "string") updates.flightNumber = flightNumber.trim().toUpperCase().slice(0,24) || null;
   if (islamicDate !== undefined) updates.islamicDate = islamicDate;
   if (islamicReturnDate !== undefined) updates.islamicReturnDate = islamicReturnDate;
   if (status !== undefined) updates.status = status;
@@ -426,11 +457,18 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
   }
 
   const result = await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"schedule:"+nextOutbound}))`);
     const [current] = await tx.select().from(packageDatesTable)
       .where(eq(packageDatesTable.id, req.params.id)).for("update");
     if (!current) return { status: 404, body: { error: "Flight schedule not found" } };
+    if (current.outbound !== existing.outbound || current.returnDate !== existing.returnDate)
+      return { status:409, body:{error:"Schedule changed. Refresh before editing."} };
     const next = { ...current, ...updates };
-    if (next.outbound !== current.outbound || next.returnDate !== current.returnDate || next.packageId !== current.packageId) {
+    const changed = ["outbound","returnDate","packageId","airline","outboundRoute","returnRoute","flightNumber"].some(k => next[k] !== (current as any)[k]);
+    if (changed) {
+      const [attached] = await tx.select({id:packagesTable.id}).from(packagesTable)
+        .where(sql`${current.id} = any(${packagesTable.flightScheduleIds})`).limit(1);
+      if (attached) return { status:409, body:{ error:"This flight is attached to a package. Create a separate schedule for a different itinerary." } };
       const [booked] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
         .where(eq(bookingsTable.packageDateId, current.id)).limit(1);
       if (booked) return { status: 409, body: { error: "This flight has bookings. Add a new schedule instead of changing its dates or package." } };
@@ -441,16 +479,37 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
           return { status: 400, body: { error: "Departure and return must match this dated package." } };
       }
     }
+    if (next.status==="open" && (changed || current.status!=="open")) {
+      const d = packageDatesTable;
+      const peers = await tx.select().from(d).where(and(eq(d.outbound,next.outbound),eq(d.returnDate,next.returnDate),eq(d.status,"open")));
+      if (peers.some(row=>row.id!==current.id && row.packageId===next.packageId && sameFlight(row,next)))
+        return {status:409,body:{error:"That flight is already open. Use distinct flight numbers for separate departures."}};
+    }
+    if (updates.capacity !== undefined) {
+      const [stats] = await tx.select({ seats:sql<number>`sum(${bookingsTable.pilgrimCount})` }).from(bookingsTable)
+        .where(and(eq(bookingsTable.packageDateId,current.id),eq(bookingsTable.isArchived,false),sql`${bookingsTable.status} <> 'cancelled'`));
+      if (updates.capacity == null || Number(stats.seats) > updates.capacity)
+        return { status:409, body:{ error:"Enter a seat limit that covers all existing reservations." } };
+    }
     const [updated] = await tx.update(packageDatesTable).set(updates)
       .where(eq(packageDatesTable.id, current.id)).returning();
     return { status: 200, body: updated };
   });
+  invalidatePublicCatalogue();
   return res.status(result.status).json(result.body);
 });
 
 router.delete("/package-dates/:id", requireAdmin as any, async (req, res) => {
   try {
-    await db.delete(packageDatesTable).where(eq(packageDatesTable.id, req.params.id));
+    const deleted = await db.transaction(async tx => {
+      await tx.select({id:packageDatesTable.id}).from(packageDatesTable).where(eq(packageDatesTable.id,req.params.id)).for("update");
+      const [attached] = await tx.select({id:packagesTable.id}).from(packagesTable)
+        .where(sql`${req.params.id} = any(${packagesTable.flightScheduleIds})`).limit(1);
+      if (attached) return false;
+      await tx.delete(packageDatesTable).where(eq(packageDatesTable.id, req.params.id));
+      return true;
+    });
+    if (!deleted) return res.status(409).json({ error: "Detach this flight from its packages before deleting it." });
     return res.status(204).send();
   } catch (err: any) {
     const pgCode = err?.cause?.code ?? err?.code;
@@ -510,7 +569,7 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
   if (!overridesVal.ok) return res.status(400).json({ error: overridesVal.error });
 
   const cap = capacityVal.value ?? maxCapacityVal.value ?? 0;
-  const [pkg] = await db.insert(packagesTable).values({
+  const values = {
     id: randomUUID(), name: name.trim(), type, category: category ?? "standard", season, year,
     description, price: String(priceVal.value), depositAmount: String(depositAmountVal.value ?? 0),
     depositAllowed: depositAllowed ?? false, minimumDeposit: minimumDepositVal.value !== undefined ? String(minimumDepositVal.value) : null,
@@ -527,7 +586,18 @@ router.post("/packages", requireAdmin as any, async (req, res) => {
     countdownExpiry: countdownExpiry ?? null,
     countdownAction: countdownAction ?? "disable",
     pricingOverrides: overridesVal.value,
-  }).returning();
+  };
+  let pkg;
+  try {
+    pkg = await db.transaction(async tx => {
+      const fields = await saveFlightPlan(tx, req.body, values);
+      const [created] = await tx.insert(packagesTable).values({ ...values, ...fields }).returning();
+      return created;
+    });
+  } catch (error) {
+    if (error instanceof FlightPlanError) return res.status(400).json({ error: error.message });
+    throw error;
+  }
   invalidatePublicCatalogue();
   return res.status(201).json(toPackageResponse(pkg));
 });
@@ -627,14 +697,28 @@ router.put("/packages/:id", requireAdmin as any, async (req, res) => {
       (expectedActive !== undefined && typeof expectedActive !== "boolean")) {
     return res.status(400).json({ error: "Invalid previous publication state" });
   }
-  const [pkg] = await db.update(packagesTable)
-    .set(updates)
-    .where(and(
-      eq(packagesTable.id, req.params.id),
-      expectedStatus === undefined ? undefined : eq(packagesTable.status, expectedStatus),
-      expectedActive === undefined ? undefined : eq(packagesTable.isActive, expectedActive),
-    ))
-    .returning();
+  let pkg;
+  try {
+    pkg = await db.transaction(async tx => {
+      const [old] = await tx.select().from(packagesTable).where(eq(packagesTable.id, req.params.id)).for("update");
+      if (!old || (expectedStatus !== undefined && old.status !== expectedStatus) ||
+          (expectedActive !== undefined && old.isActive !== expectedActive)) return undefined;
+      const next = { ...old, ...updates };
+      if (req.body.expectedFlightIds !== undefined &&
+          JSON.stringify(old.flightScheduleIds) !== JSON.stringify(req.body.expectedFlightIds))
+        throw new FlightPlanError("Another editor changed the flights. Refresh this package.");
+      const planChange = ["flightRequired","flightScheduleIds","newFlights","type","departureDate","returnDate","inclusions","airlines"]
+        .some(key => key in req.body);
+      if (planChange || (next.status === "active" && next.isActive && (old.flightScheduleIds != null || old.flightRequired))) {
+        Object.assign(updates, await saveFlightPlan(tx, req.body, next, old));
+      }
+      const [saved] = await tx.update(packagesTable).set(updates).where(eq(packagesTable.id,old.id)).returning();
+      return saved;
+    });
+  } catch (error) {
+    if (error instanceof FlightPlanError) return res.status(400).json({ error: error.message });
+    throw error;
+  }
   if (!pkg && (expectedStatus !== undefined || expectedActive !== undefined)) {
     return res.status(409).json({ error: "Package publication changed. Refresh before saving again." });
   }

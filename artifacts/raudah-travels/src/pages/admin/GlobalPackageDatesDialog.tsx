@@ -23,6 +23,9 @@ type DateForm = {
   returnDate: string;
   returnRoute: string;
   airline: string;
+  capacity: string;
+  status: string;
+  flightNumber: string;
   islamicDate: string;
   islamicReturnDate: string;
 };
@@ -32,7 +35,7 @@ const emptyForm: DateForm = {
   outboundRoute: "KANO-JEDDAH",
   returnDate: "",
   returnRoute: "JEDDAH-KANO",
-  airline: "flyadeal",
+  airline: "", capacity: "", flightNumber: "", status: "open",
   islamicDate: "",
   islamicReturnDate: "",
 };
@@ -64,6 +67,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
     void qc.invalidateQueries({ queryKey: ["/api/packages"] });
     void qc.invalidateQueries({ queryKey: ["packages-for-booking"] });
     void qc.invalidateQueries({ queryKey: ["packages-active"] });
+    void qc.invalidateQueries({ queryKey: ["flight-options"] });
     void qc.invalidateQueries({ queryKey: ["pkg-stats"] });
   };
 
@@ -86,6 +90,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
       returnDate: form.returnDate,
       returnRoute: form.returnRoute || "",
       airline: form.airline || "",
+      capacity: Number(form.capacity), flightNumber: form.flightNumber, status: form.status,
       islamicDate: form.islamicDate || "",
       islamicReturnDate: form.islamicReturnDate || "",
     };
@@ -145,7 +150,7 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
               <Plane className="w-5 h-5 text-[#2D3199]" /> Global Flight Schedules
               <span className="bg-amber-100 text-amber-700 text-xs px-2 py-0.5 rounded-full font-bold ml-2">Beta</span>
             </DialogTitle>
-            <p className="text-sm text-[#64748B] mt-1">Flexible Umrah packages share these flights. For packages named by departure date, match both travel dates.</p>
+            <p className="text-sm text-[#64748B] mt-1">Save a flight here, then attach it to each eligible package. Seats are shared across linked packages.</p>
           </div>
           {!form && (
             <button onClick={() => setForm(emptyForm)} className="flex items-center gap-2 px-4 py-2 bg-[#2D3199] hover:bg-[#1f2277] text-white rounded-xl font-bold transition-colors">
@@ -198,24 +203,24 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                   <Input type="date" value={form.returnDate} min={form.outbound || undefined} onChange={e => setForm({ ...form, returnDate: e.target.value })} required className="rounded-xl h-10" />
                 </div>
 
-                {(form.outboundRoute !== "KANO-JEDDAH" || form.returnRoute !== "JEDDAH-KANO") && 
-                 (form.outboundRoute !== "ABUJA-MADINAH" || form.returnRoute !== "MADINAH-ABUJA") && (
-                  <>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-bold text-slate-500 uppercase">Outbound Route</Label>
-                      <Input placeholder="e.g. LAGOS-JEDDAH" value={form.outboundRoute} onChange={e => setForm({ ...form, outboundRoute: e.target.value })} className="rounded-xl h-10" />
+                      <Input placeholder="e.g. LAGOS-JEDDAH" required value={form.outboundRoute} onChange={e => setForm({ ...form, outboundRoute: e.target.value })} className="rounded-xl h-10" />
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-bold text-slate-500 uppercase">Return Route</Label>
-                      <Input placeholder="e.g. JEDDAH-LAGOS" value={form.returnRoute} onChange={e => setForm({ ...form, returnRoute: e.target.value })} className="rounded-xl h-10" />
+                      <Input placeholder="e.g. JEDDAH-LAGOS" required value={form.returnRoute} onChange={e => setForm({ ...form, returnRoute: e.target.value })} className="rounded-xl h-10" />
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-bold text-slate-500 uppercase">Airline</Label>
-                      <Input placeholder="e.g. EGYPTAIR" value={form.airline} onChange={e => setForm({ ...form, airline: e.target.value })} className="rounded-xl h-10" />
+                      <Input placeholder="e.g. EGYPTAIR" required value={form.airline} onChange={e => setForm({ ...form, airline: e.target.value })} className="rounded-xl h-10" />
                     </div>
-                  </>
-                )}
-
+                <label className="space-y-1.5 text-xs font-bold">Flight number
+                  <Input maxLength={24} value={form.flightNumber} onChange={e=>setForm({...form,flightNumber:e.target.value})}/>
+                </label>
+                <label className="space-y-1.5 text-xs font-bold">Confirmed seats
+                  <Input type="number" required min="0" max="100000" value={form.capacity} onChange={e=>setForm({...form,capacity:e.target.value})}/>
+                </label>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-500 uppercase">Islamic Outbound (opt)</Label>
                   <Input placeholder="e.g. 1 Muharram" value={form.islamicDate} onChange={e => setForm({ ...form, islamicDate: e.target.value })} className="rounded-xl h-10" />
@@ -225,6 +230,11 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                   <Input placeholder="e.g. 15 Muharram" value={form.islamicReturnDate} onChange={e => setForm({ ...form, islamicReturnDate: e.target.value })} className="rounded-xl h-10" />
                 </div>
 
+                <label className="flex items-center gap-2 text-sm font-semibold">
+                  <input className="size-4 accent-[#2D3199]" type="checkbox" checked={form.status==="open"}
+                    onChange={e=>setForm({...form,status:e.target.checked?"open":"closed"})}/>
+                  Open for new bookings
+                </label>
                 <div className="flex items-end md:col-start-4">
                   <Button type="submit" className="w-full h-10 rounded-xl bg-[#FF3B00] hover:bg-[#e03500] font-bold shadow-md shadow-[#FF3B00]/20" disabled={createDate.isPending || updateDate.isPending}>
                     {createDate.isPending || updateDate.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Save Schedule"}
@@ -267,7 +277,10 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                         {d.islamicReturnDate && <div className="text-[10px] text-amber-600 bg-amber-50 inline-block px-1.5 rounded mt-0.5">{d.islamicReturnDate}</div>}
                       </td>
                       <td data-field="Airline" className="px-5 py-3 font-semibold text-[#334155]">
-                        {d.airline || '-'}
+                        {d.airline || '-'} {d.flightNumber}
+                        <div className="text-xs font-medium text-slate-600">
+                          {d.status==="open" ? "Open" : "Closed"} · {d.capacity ?? "No limit set"} {d.capacity!=null ? "seats" : ""}
+                        </div>
                       </td>
                       <td data-field="Actions" className="px-5 py-3">
                         <div className="flex justify-end gap-2">
@@ -277,7 +290,9 @@ export function GlobalPackageDatesDialog({ open, onClose }: { open: boolean; onC
                             outboundRoute: d.outboundRoute || "",
                             returnDate: d.returnDate || "",
                             returnRoute: d.returnRoute || "",
-                            airline: d.airline || "",
+                            airline: d.airline || "", status: d.status || "open",
+                            capacity: String((d as {capacity?:number}).capacity ?? ""),
+                            flightNumber: (d as {flightNumber?:string}).flightNumber || "",
                             islamicDate: d.islamicDate || "",
                             islamicReturnDate: d.islamicReturnDate || ""
                           })} className="p-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-600 transition-colors">

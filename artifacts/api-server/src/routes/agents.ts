@@ -718,18 +718,22 @@ router.post("/agent/register-client", async (req, res) => {
     if (!current) throw new AgentRegistrationError("Your agency is unavailable. Refresh and check your access.", 403);
     return current.agency;
   }
-  async function checkDeparture(tx: Transaction, type: string) {
-    if (packageDateId && !await departureAvailable(tx, packageId, type, packageDateId))
+  async function checkDeparture(tx: Transaction, pkg: typeof packagesTable.$inferSelect) {
+    if (pkg.flightRequired && !packageDateId)
+      throw new AgentRegistrationError("Choose a confirmed flight before booking.", 409);
+    if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId))
       throw new AgentRegistrationError(unavailableDeparture, 400);
   }
   async function validateParent(tx: Transaction) {
     if (!parentBookingId) return;
-    const [parent] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
+    const [parent] = await tx.select({ id: bookingsTable.id, flight: bookingsTable.packageDateId }).from(bookingsTable)
       .where(and(eq(bookingsTable.id, parentBookingId), eq(bookingsTable.agentId, agent!.id),
         eq(bookingsTable.packageId, packageId), isNull(bookingsTable.parentBookingId),
         eq(bookingsTable.isArchived, false), sql`${bookingsTable.status} <> 'cancelled'`))
       .for("update");
     if (!parent) throw new AgentRegistrationError("Select an active main booking for this agent and package", 400);
+    if ((pilgrimType === "child" || pilgrimType === "infant") && parent.flight !== (packageDateId || null))
+      throw new AgentRegistrationError("Select the main traveller's flight for this child.",409);
   }
 
   // ── Wallet Payment Flow (atomic, race-condition-proof) ─────────────────
@@ -765,7 +769,7 @@ router.post("/agent/register-client", async (req, res) => {
           throw new AgentRegistrationError("Package registration is closed", 400);
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
           throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
-        await checkDeparture(tx, pkg.type);
+        await checkDeparture(tx, pkg);
         let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
         const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
           where: and(
@@ -976,7 +980,7 @@ router.post("/agent/register-client", async (req, res) => {
         throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
       }
 
-      await checkDeparture(tx, pkg.type);
+      await checkDeparture(tx, pkg);
       // SECURITY: Calculate price inside transaction for atomicity with discount
       let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({

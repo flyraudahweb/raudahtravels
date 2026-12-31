@@ -5682,6 +5682,31 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
   });
 
+  it("requires explicit airline choice for same-day WhatsApp departures", async () => {
+    const a=randomUUID(), b=randomUUID(), c=randomUUID();
+    for(const [id, airline, number] of [[a,"EgyptAir","MS880"],[b,"Ethiopian Airlines","ET101"],[c,"Other airline","XX999"]]) {
+      await dbModule.pool.query(
+        `INSERT INTO package_dates(id,outbound,return_date,airline,flight_number,capacity,outbound_route,return_route)
+         VALUES ($1,'2090-01-19','2090-02-02',$2,$3,20,'KANO-JEDDAH','JEDDAH-KANO')`,[id,airline,number]);
+    }
+    await dbModule.pool.query(
+      `UPDATE packages SET departure_date='2090-01-19', return_date='2090-02-02', flight_required=true,
+       flight_schedule_ids=ARRAY[$1,$2]::text[] WHERE id=$3`,[a,b,packageIds[0]]);
+    const sender="2348077112277";
+    const last=()=>String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    for(const text of ["Hi","Example Traveller","08077112277","Umrah Tier 1"]) await waTurn(sender,text);
+    expect(last()).toContain("EgyptAir");
+    expect(last()).toContain("ET101");
+    expect(last()).not.toContain("Other airline");
+    expect(last()).not.toContain("Let staff assign");
+    await waTurn(sender,"0");
+    expect(last()).toContain("Choose your airline");
+    await waTurn(sender,"19 January");
+    expect(last()).toContain("Several flights");
+    await waTurn(sender,"1");
+    expect(last()).toContain("Flight schedule selected");
+  });
+
   it("keeps unrelated flights off WhatsApp and distinguishes sold out from pending", async () => {
     await dbModule.pool.query(
       "UPDATE packages SET name='Umrah Tier 1 - 19th January', departure_date='2090-01-19', return_date='2090-02-02' WHERE id=$1",

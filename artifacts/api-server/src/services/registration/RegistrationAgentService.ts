@@ -4793,6 +4793,7 @@ async function handleSpecialRequestInput(
 interface OpenFlightDateRow {
   placesLeft?: number;
   placesScope?: string;
+  flightNumber?: string | null;
   id: string;
   outbound: string;
   returnDate: string;
@@ -4837,7 +4838,7 @@ function formatFlightScheduleLine(d: OpenFlightDateRow): string {
     formatTravelWindow(d.outbound, d.returnDate) ||
     `${d.outbound} – ${d.returnDate}`;
   const route = formatFlightRoute(d.outboundRoute);
-  const airline = d.airline?.trim() || null;
+  const airline = [d.airline?.trim(), d.flightNumber].filter(Boolean).join(" ");
   const places = d.placesLeft == null ? null :
     `${d.placesLeft} ${d.placesScope} ${d.placesLeft === 1 ? "place" : "places"} left`;
   return [windowLabel, route, airline, places].filter(Boolean).join(" · ");
@@ -4864,12 +4865,14 @@ function formatFlightButtonLabel(d: OpenFlightDateRow): string {
   const dep = formatShortTravelDate(d.outbound)?.replace(/\s+\d{4}$/, "") || d.outbound;
   const ret = formatShortTravelDate(d.returnDate)?.replace(/\s+\d{4}$/, "") || d.returnDate;
   const route = formatFlightRoute(d.outboundRoute);
+  if (d.airline && d.flightNumber) return `${d.flightNumber} · ${d.airline} · ${route || dep}`.slice(0, 44);
+  if (d.airline) return `${dep} · ${d.airline} · ${route || ret}`.slice(0,44);
   const base = route ? `✈️ ${dep}–${ret} · ${route}` : `✈️ ${dep}–${ret}`;
   return base.length > 44 ? `${base.slice(0, 41)}...` : base;
 }
 
 async function getAvailableFlightDates(packageId: string | null | undefined, minPlaces = 1): Promise<{
-  pkg: { id: string; name: string; type: string; price: string; departureDate: string; returnDate: string; inclusions: string[] } | null;
+  pkg: { id: string; name: string; type: string; price: string; departureDate: string; returnDate: string; inclusions: string[]; flightRequired: boolean } | null;
   dates: OpenFlightDateRow[];
   groupFull?: boolean;
 }> {
@@ -4879,7 +4882,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, packageId),
     columns: { id: true, name: true, type: true, price: true, capacity: true, currentBookings: true, isActive: true, status: true,
-      countdownEnabled: true, countdownExpiry: true, departureDate: true, returnDate: true, inclusions: true },
+      countdownEnabled: true, countdownExpiry: true, departureDate: true, returnDate: true, inclusions: true, flightScheduleIds: true, flightRequired: true },
   });
   if (!pkg || !isPublishedPackage(pkg) || isRegistrationClosed(pkg)) return { pkg: null, dates: [] };
 
@@ -4893,6 +4896,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
       outboundRoute: packageDatesTable.outboundRoute,
       returnRoute: packageDatesTable.returnRoute,
       airline: packageDatesTable.airline,
+      flightNumber: packageDatesTable.flightNumber,
       islamicDate: packageDatesTable.islamicDate,
       islamicReturnDate: packageDatesTable.islamicReturnDate,
     })
@@ -4913,7 +4917,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
 
   const withPlaces = await scheduleAvailability(db, rows);
   const dates = rows.map(row => withPlaces(pkg, row)).filter(d => !("placesLeft" in d) || Number(d.placesLeft) >= minPlaces);
-  return { pkg, dates, groupFull: rows.length > 0 && !dates.length };
+  return { pkg, dates, groupFull: (pkg.flightRequired || rows.length > 0) && !dates.length };
 }
 
 const GROUP_FULL_PATCH = {
@@ -4964,6 +4968,7 @@ function buildFlightDatePickerPayload(params: {
   session: AiRegistrationSession;
   pkgName: string;
   dates: OpenFlightDateRow[];
+  required: boolean;
   page: number;
   selectedDateId?: string;
   bulkTag: string;
@@ -4980,7 +4985,7 @@ function buildFlightDatePickerPayload(params: {
     const marker = selectedDateId && d.id === selectedDateId ? " ✓" : "";
     return `${idx + 1}. ${formatFlightScheduleLine(d)}${marker}`;
   });
-  listLines.push("0. Let staff assign flight date");
+  if (!params.required) listLines.push("0. Let staff assign flight date");
 
   const navHints: string[] = [];
   const navButtons: Array<{ id: string; label: string }> = [];
@@ -5010,7 +5015,7 @@ function buildFlightDatePickerPayload(params: {
             label: formatFlightButtonLabel(d),
           })),
           ...navButtons,
-          { id: "fd_staff", label: "Let staff assign flight date" },
+          ...(params.required ? [] : [{ id: "fd_staff", label: "Let staff assign flight date" }]),
         ]
       : undefined;
 
@@ -5083,6 +5088,7 @@ async function renderFlightDatePicker(
   const built = buildFlightDatePickerPayload({
     session: updated,
     pkgName: pkg.name,
+    required: pkg.flightRequired,
     dates,
     page: safePage,
     selectedDateId: typeof rawData.packageDateId === "string" ? rawData.packageDateId : undefined,
@@ -5151,7 +5157,7 @@ async function handleFlightDateInput(
   if (FD_PREV_RE.test(trimmed)) {
     return renderFlightDatePicker(session, actor, undefined, Math.max(0, curPage - 1));
   }
-  if (FD_STAFF_RE.test(trimmed)) {
+  if (FD_STAFF_RE.test(trimmed) && !pkg.flightRequired) {
     const updated = await mergeCollectedData(session.id, {
       packageDateId: undefined,
       departureCity: undefined,
@@ -5177,8 +5183,8 @@ async function handleFlightDateInput(
     ? (data.flightDateMenu as unknown[]).filter((v): v is string => typeof v === "string" && v.length > 0)
     : [];
   if (departure) {
-    const matches = dates.filter(d => displayedIds.includes(d.id) && d.outbound.slice(0, 10).endsWith(departure));
-    if (matches.length !== 1) {
+    const matches = dates.filter(d => d.outbound.slice(0, 10).endsWith(departure));
+    if (matches.length !== 1 || !displayedIds.includes(matches[0].id)) {
       return renderFlightDatePicker(session, actor, matches.length
         ? "Several flights leave on that date. Reply with the number for your preferred city and airline."
         : "That departure isn't on this page. Please choose one of the dates below.", curPage);
@@ -5221,7 +5227,7 @@ async function handleFlightDateInput(
     return renderFlightDatePicker(
       session,
       actor,
-      "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
+      pkg.flightRequired ? "Choose your airline and route by number before continuing." : "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
       curPage,
     );
   }
@@ -7353,6 +7359,7 @@ async function buildReplyContent(
         const builtFlight = buildFlightDatePickerPayload({
           session,
           pkgName: pkg.name,
+          required: pkg.flightRequired,
           dates,
           page: safePage,
           selectedDateId: typeof data.packageDateId === "string" ? data.packageDateId : undefined,

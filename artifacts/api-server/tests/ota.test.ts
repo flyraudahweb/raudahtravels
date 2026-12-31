@@ -2531,6 +2531,98 @@ describe("package checkout consistency", () => {
     expect(await chat()).toBe(true);
   });
 
+  it("migrates historic flight offers safely and blocks unassigned checkout until reviewed", async () => {
+    const packageId = await packageWithCapacity(5,2090);
+    const result=await legacyRequest("/bookings","user",{packageId,fullName:"Sample Traveller"});
+    expect(result.status).toBe(201);
+    const [original]=await module.db.query.bookingsTable.findMany();
+    const migration=await readFile(path.resolve(process.cwd(),"../../lib/db/drizzle/0037_package_flights.sql"),"utf8");
+    await module.pool.query(migration);
+    const packages=async()=> (await (await legacyRequest("/packages?available=true",undefined,undefined,"GET")).json()).packages;
+    expect(await packages()).toHaveLength(0);
+    const {availablePackages}=await import("../src/services/registration/packages");
+    expect(await availablePackages()).toHaveLength(0);
+    expect((await legacyRequest("/payments/paystack/initialize","user",{bookingId:original.id})).status).toBe(409);
+    expect((await legacyRequest("/bookings","user",{packageId,fullName:"Another Traveller"})).status).toBe(409);
+    const add=await legacyRequest("/packages/"+packageId,"super",{flightRequired:true,newFlights:[
+      {airline:"EgyptAir",flightNumber:"MS880",capacity:30,outboundRoute:"Kano-Jeddah",returnRoute:"Jeddah-Kano"}
+    ]},"PUT");
+    expect(add.status).toBe(200);
+    await module.pool.query(migration);
+    expect(await packages()).toHaveLength(1);
+    expect(await availablePackages()).toHaveLength(1);
+    expect(await module.db.query.bookingsTable.findMany()).toEqual([original]);
+    expect(await module.db.query.paymentsTable.findMany()).toHaveLength(0);
+  });
+
+  it("publishes only attached flights and separates airlines on identical travel dates", async () => {
+    const details = {name:"Umrah Luxury",type:"umrah",price:3000000,capacity:300,description:"Trip",
+      departureDate:"2090-01-19",returnDate:"2090-02-02",inclusions:["Return Flights"],flightRequired:true};
+    const create = (extra:object) => legacyRequest("/packages","super",{...details,...extra});
+    expect((await create({})).status).toBe(400);
+    const draft=await create({isActive:false,status:"draft"});
+    expect(draft.status).toBe(201);
+    const leg={outboundRoute:"KANO-JEDDAH",returnRoute:"JEDDAH-KANO",capacity:2};
+    const first={...leg,airline:"EgyptAir",flightNumber:"MS880"};
+    const second={...leg,airline:"Ethiopian Airlines",flightNumber:"ET101"};
+    const a=await create({newFlights:[first,second]});
+    expect(a.status).toBe(201);
+    const luxury=await a.json();
+    const [egypt,ethiopian]=luxury.flightScheduleIds;
+    const economy=await (await create({name:"Economy",flightScheduleIds:[ethiopian]})).json();
+    const get=async (path:string)=>(await legacyRequest("/packages"+path,undefined,undefined,"GET")).json();
+    const offered=await get("/"+economy.id);
+    expect(offered.packageDates.map((f:any)=>f.id)).toEqual([ethiopian]);
+    expect(offered.airlines).toEqual(["Ethiopian Airlines"]);
+    expect((await get("?available=true")).packages).toHaveLength(2);
+    expect((await get("/"+luxury.id)).packageDates).toHaveLength(2);
+    expect((await create({newFlights:[first]})).status).toBe(400);
+    expect((await create({newFlights:[{...first,flightNumber:""}]})).status).toBe(400);
+    const open = await (await legacyRequest("/package-dates?packageId="+economy.id+"&openOnly=true",undefined,undefined,"GET")).json();
+    expect(open.dates.map((d:any)=>d.id)).toEqual([ethiopian]);
+    expect((await create({returnDate:"2090-02-03",flightScheduleIds:[egypt]})).status).toBe(400);
+    const reserve=(id:string,flight?:string)=>legacyRequest("/bookings","user",{packageId:id,packageDateId:flight,fullName:"Sample Traveller",checkoutId:randomUUID()});
+    expect((await reserve(economy.id)).status).toBe(409);
+    expect((await reserve(economy.id,egypt)).status).toBe(409);
+    expect((await reserve(luxury.id,ethiopian)).status).toBe(201);
+    expect((await reserve(economy.id,ethiopian)).status).toBe(201);
+    expect((await get("?available=true")).packages.map((x:any)=>x.id)).toEqual([luxury.id]);
+    expect((await get("/"+economy.id)).isRegistrationClosed).toBe(true);
+    expect((await legacyRequest("/package-dates/"+egypt,"super",undefined,"DELETE")).status).toBe(409);
+  });
+
+  it("allocates hundreds of held travellers in one action without splitting groups or double assigning", async () => {
+    const packageId=await packageWithCapacity(250,2090);
+    const flight=randomUUID();
+    await module.db.insert(module.packageDatesTable).values({id:flight,capacity:200,outbound:"2090-01-01",returnDate:"2090-01-06",
+      outboundRoute:"KANO-JEDDAH",returnRoute:"JEDDAH-KANO",airline:"EgyptAir"});
+    await module.db.update(module.packagesTable).set({flightRequired:true,flightScheduleIds:[flight]}).where(eq(module.packagesTable.id,packageId));
+    const base={packageId,fullName:"Example",totalPrice:"200000",amountPaid:"200000",status:"confirmed" as const,departureCity:"Kano"};
+    const families=Array.from({length:200},()=>({...base,id:randomUUID()}));
+    await module.db.insert(module.bookingsTable).values([...families,{...base,id:randomUUID(),parentBookingId:families[0].id}]);
+    const path="/admin/bookings/flight-allocation/"+packageId;
+    expect((await legacyRequest(path,"user",undefined,"GET")).status).toBe(403);
+    const preview=async ()=>(await legacyRequest(path,"super",undefined,"GET")).json();
+    const {groups}=await preview();
+    expect(groups).toHaveLength(200);
+    const assign=(g:any[])=>legacyRequest(path,"super",{flight,groups:g});
+    expect((await assign(groups)).status).toBe(409);
+    expect((await preview()).groups).toHaveLength(200);
+    const selected=groups.filter((g:any)=>g.id!==families[199].id);
+    expect((await assign([{...selected[0],members:[]}])).status).toBe(400);
+    const responses=await Promise.all([assign(selected),assign(selected)]);
+    expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+    expect((await preview()).groups).toHaveLength(1);
+    const saved=await module.db.query.bookingsTable.findMany();
+    expect(saved.filter(b=>b.packageDateId===flight)).toHaveLength(200);
+    const clear = await legacyRequest("/admin/bookings/"+families[0].id+"/upgrade-package","super",{
+      newPackageId:packageId, newPackageDateId:null,
+    });
+    expect(clear.status).toBe(409);
+    expect((await preview()).groups).toHaveLength(1);
+    expect(saved.every(b=>Number(b.amountPaid)===200000 && b.status==="confirmed")).toBe(true);
+  });
+
   it("keeps both tiers bookable on their own dates when only a different shared flight exists", async () => {
     const wrong = randomUUID();
     await module.db.insert(module.packageDatesTable).values({

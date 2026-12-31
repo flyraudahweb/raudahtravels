@@ -1,3 +1,4 @@
+import { flightOnSale } from "./services/registration/packageFlights";
 import { apiError } from "./middlewares/apiError";
 import { workers } from "./services/workerActivity";
 import { servePublicSite } from "./services/publicSite";
@@ -209,7 +210,7 @@ if (process.env.NODE_ENV === "production") {
     try {
       return await db.query.packagesTable.findMany({
         columns:{id:true,type:true,name:true,description:true,status:true,isActive:true,countdownEnabled:true,countdownExpiry:true},
-        where:and(eq(packagesTable.status,"active"),eq(packagesTable.isActive,true)),
+        where:and(eq(packagesTable.status,"active"),eq(packagesTable.isActive,true),flightOnSale()),
         orderBy:packagesTable.id,
       });
     } catch(error) {

@@ -86,10 +86,20 @@ def response(case, path, package, query=""):
         }.get(path)
         if result is not None:
             return result
+    if case == "publication" and path == "/api/package-dates":
+        return dict(dates=[dict(id=air,airline=air,flightNumber=number,status="open",capacity=30,placesLeft=20,
+                    outboundRoute="KANO-JEDDAH",returnRoute="JEDDAH-KANO")
+                    for air,number in [("EgyptAir","MS880"),("Ethiopian Airlines","ET101")]])
+    if case == "publication" and path == "/api/admin/bookings/flight-allocation/group-qa":
+        return dict(flights=[dict(id="f", airline="EgyptAir", outboundRoute="KANO-JEDDAH",
+                    returnRoute="JEDDAH-KANO", placesLeft=2)],
+                    groups=[dict(id=str(i),reference="Group "+str(i),city="kano",seats=1,members=[str(i)]) for i in range(3)])
     if case == "publication" and path == "/api/packages":
         return dict(packages=[
             dict(package, name="10th January Luxury", inclusions=["3-Star Hotel Makkah"]),
             dict(package, name="Agency draft", id="draft", status="draft", isActive=False),
+            dict(package, name="Confirmed departure", id="group-qa", flightRequired=True,
+                packageDates=[dict(id="f",airline="EgyptAir",outboundRoute="KANO-JEDDAH")]),
             dict(package, name="Old offer", id="old", status="archived", isActive=False),
         ], total=3)
     if case == "profiles" and path == "/api/admin/bookings/qa/available-flights":
@@ -206,6 +216,21 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.keyboard.press("Escape")
         page.get_by_role("button", name="Edit 10th January Luxury").click()
         expect(publish).to_be_checked()
+        expect(page.get_by_text("Attach at least one",exact=False)).to_be_visible()
+        page.get_by_role("checkbox",name="EgyptAir",exact=False).check()
+        expect(page.get_by_text("1 attached",exact=True)).to_be_visible()
+        page.get_by_role("button",name="Add a flight").click()
+        expect(page.get_by_label("Confirmed seats")).to_be_visible()
+        snap("airlines")
+        page.keyboard.press("Escape")
+        page.get_by_role("button",name="Assign flights",exact=True).click()
+        modal=page.get_by_role("dialog",name="Assign flights")
+        modal.get_by_role("combobox").select_option("f")
+        modal.get_by_text("Select groups that fit").click()
+        expect(modal).to_contain_text("2 groups · 2 of 2 seats selected")
+        modal.get_by_text("Review assignment").click()
+        expect(modal.get_by_text("Confirm assignment")).to_be_enabled()
+        snap("assignment")
         page.keyboard.press("Escape")
         page.get_by_role("button", name="Archived", exact=False).first.click()
         expect(page.get_by_title("Restore as draft")).to_be_visible()

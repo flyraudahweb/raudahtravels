@@ -84,7 +84,12 @@ export default function PackageDetail() {
       </div>
     );
 
-  const spacesAvailable = pkg.maxCapacity > 0 ? pkg.maxCapacity - pkg.currentBookings : Infinity;
+  const flights = (pkg.packageDates ?? []) as (NonNullable<typeof pkg.packageDates>[number] & {
+    flightNumber?: string | null; placesLeft?: number | null;
+  })[];
+  const flightSeats = flights.length && flights.every(f => f.placesLeft != null)
+    ? flights.reduce((sum,f)=>sum+Math.max(0,f.placesLeft!),0) : Infinity;
+  const spacesAvailable = Math.min(flightSeats, pkg.maxCapacity > 0 ? pkg.maxCapacity - pkg.currentBookings : Infinity);
   const closed = pkg.isRegistrationClosed || spacesAvailable <= 0;
   const bookingHref = packageBookingHref(pkg.id, !!isSignedIn);
 
@@ -184,8 +189,17 @@ export default function PackageDetail() {
                 <h2 className="text-2xl font-bold text-slate-900 mb-5">
                   Schedule
                 </h2>
-                {!pkg.packageDates?.length && pkg.inclusions.some(item => /\bflights?\b/i.test(item)) && (
-                  <p className="mb-3 text-sm font-semibold text-primary">Flight details pending. These are your package dates.</p>
+                {flights.filter(f=>f.airline).map(f=>(
+                  <div key={f.id} className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-5 py-4 text-sm">
+                    <div className="min-w-0 break-words">
+                      <strong className="text-[#1C1F66]">{f.airline} {f.flightNumber}</strong>
+                      <p className="mt-1 text-slate-700">{[f.outboundRoute,f.returnRoute].filter(Boolean).join(" · ")}</p>
+                    </div>
+                    {f.placesLeft!=null && <span className="font-semibold text-[#2D3199]">{f.placesLeft===0 ? "Sold out" : `${f.placesLeft} ${f.placesLeft===1?"seat":"seats"} left`}</span>}
+                  </div>
+                ))}
+                {!flights.length && ((pkg as {flightRequired?:boolean}).flightRequired || pkg.inclusions.some(item => /\bflights?\b/i.test(item))) && (
+                  <p className="mb-3 text-sm font-semibold text-primary">Flight reservations are currently closed for these dates.</p>
                 )}
                 <div className="flex flex-col md:flex-row gap-6">
                   <Card className="flex-1 bg-muted/50 border-none">

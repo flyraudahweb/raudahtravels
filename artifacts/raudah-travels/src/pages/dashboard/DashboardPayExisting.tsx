@@ -83,7 +83,8 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
   const totalPrice = booking ? Number(booking.totalPrice) : 0;
   const amountPaid = booking ? Number(booking.amountPaid) : 0;
   const amountDue = totalPrice - amountPaid;
-  const canPay = paystackEnabled && amountDue > 0 && (booking?.status === "pending" || booking?.status === "confirmed");
+  const needsAssignment = !saved?.packageDate && !!(booking?.package as {flightRequired?:boolean}|undefined)?.flightRequired;
+  const canPay = !needsAssignment && paystackEnabled && amountDue > 0 && (booking?.status === "pending" || booking?.status === "confirmed");
 
   useEffect(() => {
     if (!user?.id || !booking?.packageId || (!paymentVerified && amountDue > 0)) return;
@@ -274,7 +275,8 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-primary truncate">{(booking as any).package?.name ?? "Package"}</h3>
               <p className="text-sm break-words">{[saved?.fullName, saved?.reference].filter(Boolean).join(" · ")}</p>
-              {!saved?.packageDate && booking.package?.inclusions?.some(item => /\bflights?\b/i.test(item)) && (
+              {needsAssignment && <p role="status" className="text-sm font-semibold text-primary">Contact Raudah to confirm your flight before paying.</p>}
+              {!needsAssignment && !saved?.packageDate && booking.package?.inclusions?.some(item => /\bflights?\b/i.test(item)) && (
                 <p className="text-sm font-semibold text-primary">Flight details pending</p>
               )}
               {saved?.packageDate?.outboundRoute && <p className="text-sm">{saved.packageDate.outboundRoute}</p>}

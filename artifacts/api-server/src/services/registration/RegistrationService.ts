@@ -119,7 +119,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
     }
     let parentRoom: string | null = null;
     if (input.parentBookingId) {
-      const [parent] = await tx.select({ room: bookingsTable.roomPreference }).from(bookingsTable)
+      const [parent] = await tx.select({ room: bookingsTable.roomPreference, flight: bookingsTable.packageDateId }).from(bookingsTable)
         .where(and(eq(bookingsTable.id, input.parentBookingId), eq(bookingsTable.packageId, input.packageId),
           agentIdValue ? eq(bookingsTable.agentId, agentIdValue) : isNull(bookingsTable.agentId),
           input.registeredByStaffId ? eq(bookingsTable.registeredByStaffId, input.registeredByStaffId)
@@ -127,7 +127,10 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
           isNull(bookingsTable.parentBookingId), eq(bookingsTable.isArchived, false), sql`${bookingsTable.status} <> 'cancelled'`))
         .for("update");
       if (!parent) throw new RegistrationError("Select an active main booking for the same package and registrant", 400);
-      if (input.pilgrimType === "child" || input.pilgrimType === "infant") parentRoom = parent.room;
+      if (input.pilgrimType === "child" || input.pilgrimType === "infant") {
+        if (parent.flight !== (input.packageDateId || null)) throw new RegistrationError("Select the main traveller's flight for this child.",409);
+        parentRoom = parent.room;
+      }
     }
     let agentRecord: typeof agentsTable.$inferSelect | undefined;
     if (agentIdValue) {
@@ -157,6 +160,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       throw new RegistrationError("Package is fully booked — no more capacity available", 409);
     }
 
+    if (pkgRow.flight_required && !input.packageDateId)
+      throw new RegistrationError("Choose a confirmed flight before booking.", 409);
     if (input.packageDateId && !await departureAvailable(tx, input.packageId, pkgRow.type, input.packageDateId))
       throw new RegistrationError(unavailableDeparture, 400);
     let price = await assistedPrice(tx, pkgRow.price, pkgRow.pricing_overrides, input.pilgrimType);

@@ -76,7 +76,7 @@ export function detectPilgrimType(dob?: string, today = new Date().toISOString()
 }
 
 type FlightDate = { id: string; placesLeft?: number; outbound?: string; returnDate?: string | null; outboundRoute?: string | null; status?: string };
-type ScheduledPackage<T> = { type: string; packageDates?: T[] | null };
+type ScheduledPackage<T> = { type: string; flightRequired?: boolean; packageDates?: T[] | null };
 const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
 export const departureToday = () => calendar.format(new Date());
 
@@ -91,7 +91,7 @@ export function bookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<T>,
   const available = dates.filter(d => d.id && d.placesLeft !== 0 && (d.status === undefined || d.status === "open") &&
     validDay(d.outbound) && d.outbound >= today &&
     (d.returnDate == null || (validDay(d.returnDate) && d.returnDate >= d.outbound)));
-  const required = dates.length > 0;
+  const required = !!pkg?.flightRequired || dates.length > 0;
   return {
     available, required,
     unavailableCities: [...new Set(dates.filter(d => d.outboundRoute && validDay(d.outbound)).map(flightOrigin))]
@@ -119,7 +119,7 @@ export function useBookingSchedule<T extends FlightDate>(pkg?: ScheduledPackage<
 }
 
 export function flightOrigin(date: FlightDate) {
-  return date.outboundRoute?.split("-")[0].trim() || "Other departures";
+  return date.outboundRoute?.split(/\s*[-–→]\s*/)[0].trim() || "Other departures";
 }
 
 export function batchDetailsIssue(travellers: Record<string, any>[], config: FieldCfgFn) {
@@ -154,7 +154,7 @@ export function registrationDepartureCity(
 ) {
   if (!selectedId) return previous?.trim() || undefined;
   const route = dates?.find(date => date.id === selectedId)?.outboundRoute;
-  return route?.split("-")[0]?.trim() || undefined;
+  return route?.split(/\s*[-–→]\s*/)[0]?.trim() || undefined;
 }
 
 // Never carry payment proofs, amounts or verification flags from old drafts

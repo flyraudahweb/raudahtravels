@@ -1,3 +1,4 @@
+import { FlightPlan, AllocateFlights, needsAir, emptyLeg, type FlightPackage } from "./PackageFlights";
 import { hotelRatingConflict } from "@/lib/publicPackage";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,6 +45,8 @@ function invalidatePackageRelatedQueries(qc: ReturnType<typeof useQueryClient>) 
   void qc.invalidateQueries({ queryKey: ["packages-for-booking"] });
   void qc.invalidateQueries({ queryKey: ["packages-active"] });
   void qc.invalidateQueries({ queryKey: ["pkg-stats"] });
+  void qc.invalidateQueries({ queryKey: ["flight-options"] });
+  void qc.invalidateQueries({ queryKey: ["/api/package-dates"] });
   void qc.invalidateQueries({ queryKey: ["pkg-pilgrims"] });
 }
 
@@ -85,7 +88,7 @@ function PackageWriter({form,id,apply}:{form:PackageForm;id?:string;apply:(value
   </div>
 }
 
-function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose: () => void; initial?: TravelPackage }) {
+function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose: () => void; initial?: FlightPackage }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const createPackage = useCreatePackage();
@@ -93,6 +96,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
   const submitLockRef = useRef(false);
   const wasPublished = initial?.status === "active" && initial.isActive;
   const [published, setPublished] = useState(wasPublished);
+  const [plan,setPlan]=useState({ids:initial?.flightScheduleIds ?? [],added:[] as ReturnType<typeof emptyLeg>[]});
   const [form, setForm] = useState<PackageForm>(initial ? {
     name: initial.name, type: initial.type, description: initial.description,
     price: String(initial.price), depositAmount: String(initial.depositAmount),
@@ -118,12 +122,17 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
   const set = (k: keyof PackageForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }));
 
+  const required = needsAir(form.type);
+  const missing = required && published && !plan.ids.length && !plan.added.length;
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLockRef.current || createPackage.isPending || updatePackage.isPending) return;
+    if (missing || submitLockRef.current || createPackage.isPending || updatePackage.isPending) return;
     submitLockRef.current = true;
     const data = {
       name: form.name, type: form.type, description: form.description,
+      flightRequired: required, flightScheduleIds: required ? plan.ids : [],
+      expectedFlightIds: initial?.flightScheduleIds,
+      newFlights: required ? plan.added.map(row=>({...row,capacity:Number(row.capacity)})) : [],
       price: Number(form.price), depositAmount: Number(form.depositAmount),
       durationDays: Number(form.durationDays), departureDate: form.departureDate,
       returnDate: form.returnDate, maxCapacity: Number(form.maxCapacity),
@@ -231,6 +240,8 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
               <Input type="date" value={form.returnDate} onChange={set("returnDate")} required className="mt-1.5 rounded-xl" />
             </div>
             <div className="sm:col-span-2">
+              {required && <div className="mb-4"><FlightPlan start={form.departureDate} end={form.returnDate}
+                plan={plan} change={setPlan} initial={initial} missing={missing}/></div>}
               <Label className="text-sm font-bold text-[#334155]">Description</Label>
               <Textarea value={form.description} onChange={set("description")} rows={3} required className="mt-1.5 rounded-xl" />
               <PackageWriter form={form} id={initial?.id} apply={description=>setForm(prev=>({...prev,description}))}/>
@@ -354,7 +365,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
 
           <div className="flex gap-3 justify-end pt-2">
             <Button type="button" variant="outline" onClick={onClose} className="rounded-xl">Cancel</Button>
-            <Button type="submit" className="bg-[#2D3199] hover:bg-[#25297F] rounded-xl font-bold" disabled={isPending}>
+            <Button type="submit" className="bg-[#2D3199] hover:bg-[#25297F] rounded-xl font-bold" disabled={isPending || missing}>
               {isPending ? "Saving..." : initial ? "Update Package" : "Create Package"}
             </Button>
           </div>
@@ -798,6 +809,7 @@ export default function AdminPackages() {
   const actionLockRef = useRef(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [datesOpen, setDatesOpen] = useState(false);
+  const [allocate,setAllocate]=useState<TravelPackage>();
   const [editing, setEditing] = useState<TravelPackage | null>(null);
   const [statsFor, setStatsFor] = useState<TravelPackage | null>(null);
   const [tab, setTab] = useState<"active" | "archived">("active");
@@ -861,6 +873,7 @@ export default function AdminPackages() {
       </div>
 
       {createOpen && <PackageFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />}
+      {allocate && <AllocateFlights pkg={allocate} close={()=>setAllocate(undefined)}/>}
       <GlobalPackageDatesDialog open={datesOpen} onClose={() => setDatesOpen(false)} />
       {editing && <PackageFormDialog open={!!editing} onClose={() => setEditing(null)} initial={editing} />}
       {statsFor && <PackageStatsDialog pkg={statsFor} onClose={() => setStatsFor(null)} />}
@@ -953,9 +966,9 @@ export default function AdminPackages() {
                         </div>
 
                         <h3 className="font-black text-[#0F172A] text-base mb-2">{pkg.name}</h3>
-                        {!isArchived && pkg.type === "umrah" && !pkg.packageDates?.length && (
+                        {!isArchived && needsAir(pkg.type) && !pkg.packageDates?.length && (
                           <p className="mb-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
-                            No matching flight schedule. Check departure and return dates before promoting this package.
+                            No matching flight schedule. Sales paused. Edit this package to attach a flight.
                           </p>
                         )}
                         {hotelRatingConflict(pkg) && (
@@ -992,6 +1005,12 @@ export default function AdminPackages() {
                           </div>
                         )}
 
+                        {!isArchived && needsAir(pkg.type) && !!pkg.packageDates?.length && (
+                          <div className="mb-3 flex flex-wrap items-center gap-2">
+                            {pkg.packageDates.map(f=><span key={f.id} className="rounded-lg bg-indigo-50 px-2 py-1 text-xs font-semibold text-[#1C1F66]">{f.airline} {f.outboundRoute}</span>)}
+                            <button onClick={()=>setAllocate(pkg)} className="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-[#2D3199]">Assign flights</button>
+                          </div>
+                        )}
                         {/* Inclusions preview */}
                         {pkg.inclusions.length > 0 && (
                           <div className="flex items-center gap-2 flex-wrap mt-3">
