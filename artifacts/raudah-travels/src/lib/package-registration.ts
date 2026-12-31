@@ -76,6 +76,15 @@ export function detectPilgrimType(dob?: string, today = new Date().toISOString()
 }
 
 type FlightDate = { id: string; placesLeft?: number; outbound?: string; returnDate?: string | null; outboundRoute?: string | null; status?: string };
+// Older saved bookings may have no airline even after staff open new sales.
+export function needsFlightReview(booking?: {
+  package?: {type: string; flightRequired?: boolean} | null;
+  packageDate?: {airline?:string|null} | null;
+  flightReviewRequired?:boolean;
+} | null) {
+  return booking?.flightReviewRequired ?? (!!booking?.package?.flightRequired && !booking.packageDate?.airline?.trim());
+}
+
 type ScheduledPackage<T> = { type: string; flightRequired?: boolean; packageDates?: T[] | null };
 const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
 export const departureToday = () => calendar.format(new Date());

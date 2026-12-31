@@ -124,7 +124,12 @@ function moneyKobo(value: unknown) {
 
 const getProfileByClerkId = activeBookingProfile;
 
-function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user?: any, packageDate?: any) {
+function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user?: any, assignedFlight?: any) {
+  const flightReviewRequired = !!pkg?.flightRequired && (!assignedFlight?.airline?.trim() ||
+    (assignedFlight.packageId != null && assignedFlight.packageId !== pkg.id) ||
+    assignedFlight.outbound !== pkg.departureDate || assignedFlight.returnDate !== pkg.returnDate);
+  // Keep the assignment ID for staff, but never replace package dates with an unrelated flight.
+  const packageDate = flightReviewRequired ? null : assignedFlight;
   const cd = (b.customData && typeof b.customData === "object" ? b.customData : null) as Record<string, unknown> | null;
   const registrationNumber = typeof cd?.registrationNumber === "number" ? cd.registrationNumber : null;
   const registrationOrdinal = typeof cd?.registrationOrdinal === "string" ? cd.registrationOrdinal : null;
@@ -147,6 +152,7 @@ function toBookingResponse(b: typeof bookingsTable.$inferSelect, pkg?: any, user
     reference: b.reference,
     registrationNumber,
     registrationOrdinal,
+    flightReviewRequired,
     repeatRegistration: Boolean(cd?.repeatRegistration || (registrationNumber && registrationNumber >= 2)),
     userId: b.userId,
     packageId: b.packageId,

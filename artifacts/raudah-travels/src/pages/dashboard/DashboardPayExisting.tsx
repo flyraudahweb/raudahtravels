@@ -1,8 +1,9 @@
+import { needsFlightReview } from "@/lib/package-registration";
 import LoadError from "./LoadError";
 import { BookingSlipDownload } from "./BookingSlipDownload";
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useRoute, useLocation, useSearch } from "wouter";
+import { Link, useRoute, useLocation, useSearch } from "wouter";
 import { useGetBooking } from "@workspace/api-client-react";
 import { useUser } from "@clerk/react";
 import { Card, CardContent } from "@/components/ui/card";
@@ -77,13 +78,13 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
 
   const saved = booking as (typeof booking & {
     reference?: string; fullName?: string;
-    packageDate?: { outbound?: string; outboundRoute?: string };
+    packageDate?: { outbound?: string; outboundRoute?: string; airline?: string };
   });
   const departure = saved?.packageDate?.outbound || booking?.package?.departureDate;
   const totalPrice = booking ? Number(booking.totalPrice) : 0;
   const amountPaid = booking ? Number(booking.amountPaid) : 0;
   const amountDue = totalPrice - amountPaid;
-  const needsAssignment = !saved?.packageDate && !!(booking?.package as {flightRequired?:boolean}|undefined)?.flightRequired;
+  const needsAssignment = needsFlightReview(booking);
   const canPay = !needsAssignment && paystackEnabled && amountDue > 0 && (booking?.status === "pending" || booking?.status === "confirmed");
 
   useEffect(() => {
@@ -264,8 +265,8 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
       </div>
 
       <div className="raudah-gradient rounded-3xl p-6">
-        <h1 className="text-2xl font-bold text-white">Complete Payment</h1>
-        <p className="text-white/90 text-sm mt-1">Pay your outstanding balance securely through Paystack.</p>
+        <h1 className="text-2xl font-bold text-white">{needsAssignment ? "Airline confirmation needed" : "Complete Payment"}</h1>
+        <p className="text-white/90 text-sm mt-1">{needsAssignment ? "Your booking is saved. Please confirm your airline with Raudah before paying." : "Pay your outstanding balance securely through Paystack."}</p>
       </div>
 
       {/* Booking summary */}
@@ -275,11 +276,11 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-primary truncate">{(booking as any).package?.name ?? "Package"}</h3>
               <p className="text-sm break-words">{[saved?.fullName, saved?.reference].filter(Boolean).join(" · ")}</p>
-              {needsAssignment && <p role="status" className="text-sm font-semibold text-primary">Contact Raudah to confirm your flight before paying.</p>}
+              {!needsAssignment && saved?.packageDate?.airline && <p className="text-sm font-semibold text-primary">{saved.packageDate.airline}</p>}
               {!needsAssignment && !saved?.packageDate && booking.package?.inclusions?.some(item => /\bflights?\b/i.test(item)) && (
                 <p className="text-sm font-semibold text-primary">Flight details pending</p>
               )}
-              {saved?.packageDate?.outboundRoute && <p className="text-sm">{saved.packageDate.outboundRoute}</p>}
+              {!needsAssignment && saved?.packageDate?.outboundRoute && <p className="text-sm">{saved.packageDate.outboundRoute}</p>}
               <div className="flex flex-wrap gap-3 text-sm text-muted-foreground mt-1">
                 <span className="flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />
                   {departure
@@ -312,6 +313,13 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
         </CardContent>
       </Card>
 
+      {needsAssignment ? (
+        <div className="space-y-3 rounded-2xl border border-indigo-100 bg-indigo-50 p-4 text-[#1C1F66]">
+          <h2 className="font-bold">How to continue</h2>
+          <p className="text-sm">Share your booking reference with support. Once staff confirm the airline, return here to pay your balance.</p>
+          <Link className="inline-flex min-h-11 items-center rounded-xl bg-[#2D3199] px-4 text-sm font-semibold text-white" href="/dashboard/support">Contact support</Link>
+        </div>
+      ) : <>
       <div className="flex items-start gap-3 rounded-xl border border-accent/30 bg-accent/5 p-4">
         <CreditCard className="mt-0.5 h-5 w-5 shrink-0 text-accent" />
         <div>
@@ -329,6 +337,7 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
       >
         {processing ? "Processing…" : loadingPaymentConfig || isFetching ? "Loading…" : `Pay Online · ₦${amountDue.toLocaleString()}`}
       </Button>
+      </>}
     </div>
   );
 }

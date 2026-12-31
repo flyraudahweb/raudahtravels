@@ -1,3 +1,4 @@
+import { flightReviewRequired } from "../registration/packageFlights";
 import { packageSid } from "../channels/packageTemplates";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
@@ -317,6 +318,7 @@ const emailLease = sql`(${bookings.customData}->>'holdEmailAfter')`;
 
 function unpaidEligibility() {
   return and(
+    sql`not ${flightReviewRequired()}`,
     eq(bookings.status, "pending"),
     eq(bookings.isArchived, false),
     isNull(bookings.parentBookingId),

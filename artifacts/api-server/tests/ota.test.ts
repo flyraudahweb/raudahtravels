@@ -2542,6 +2542,10 @@ describe("package checkout consistency", () => {
     expect(await packages()).toHaveLength(0);
     const {availablePackages}=await import("../src/services/registration/packages");
     expect(await availablePackages()).toHaveLength(0);
+    const detail=async()=> (await legacyRequest("/packages/"+packageId,undefined,undefined,"GET")).json();
+    expect(await detail()).toMatchObject({isRegistrationClosed:true,packageDates:[]});
+    const bookingDetails=async()=> (await legacyRequest("/bookings/"+original.id,"user",undefined,"GET")).json();
+    expect((await bookingDetails()).flightReviewRequired).toBe(true);
     expect((await legacyRequest("/payments/paystack/initialize","user",{bookingId:original.id})).status).toBe(409);
     expect((await legacyRequest("/bookings","user",{packageId,fullName:"Another Traveller"})).status).toBe(409);
     const add=await legacyRequest("/packages/"+packageId,"super",{flightRequired:true,newFlights:[
@@ -2552,6 +2556,19 @@ describe("package checkout consistency", () => {
     expect(await packages()).toHaveLength(1);
     expect(await availablePackages()).toHaveLength(1);
     expect(await module.db.query.bookingsTable.findMany()).toEqual([original]);
+    const {awaitingFlight} = await import("../src/services/registration/packageFlights");
+    const [flight] = (await detail()).packageDates;
+    await module.db.update(module.bookingsTable).set({packageDateId:flight.id}).where(eq(module.bookingsTable.id,original.id));
+    await module.db.update(module.packageDatesTable).set({status:"closed"}).where(eq(module.packageDatesTable.id,flight.id));
+    expect(await awaitingFlight(module.db,original)).toBe(false);
+    expect((await bookingDetails()).flightReviewRequired).toBe(false);
+    await module.db.update(module.packageDatesTable).set({outbound:"2089-12-21"}).where(eq(module.packageDatesTable.id,flight.id));
+    expect(await awaitingFlight(module.db,original)).toBe(true);
+    expect(await bookingDetails()).toMatchObject({
+      flightReviewRequired:true, packageDateId:flight.id, packageDate:null,
+      package:{departureDate:flight.outbound,returnDate:flight.returnDate},
+    });
+    expect((await legacyRequest("/payments/paystack/initialize","user",{bookingId:original.id})).status).toBe(409);
     expect(await module.db.query.paymentsTable.findMany()).toHaveLength(0);
   });
 

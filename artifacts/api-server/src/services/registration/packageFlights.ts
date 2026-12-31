@@ -317,17 +317,29 @@ export async function saveFlightPlan(
   };
 }
 
-// A flight that is full or closed for further sales can still carry a passenger already booked on it.
+// A closed or full departure still carries its existing passengers. Preserve
+// valid pre-migration assignments even if the package is not open for new sales.
+export function flightReviewRequired() {
+  return sql<boolean>`exists (
+    select 1 from packages fp
+    where fp.id = ${b.packageId} and fp.flight_required
+      and not exists (
+        select 1 from package_dates fd
+        where fd.id = ${b.packageDateId}
+          and (fd.package_id is null or fd.package_id = fp.id)
+          and fd.outbound::text = fp.departure_date
+          and fd.return_date::text = fp.return_date
+          and trim(fd.airline) <> ''
+      )
+  )`;
+}
+
 export async function awaitingFlight(
   tx: Pick<typeof db, "select">,
-  booking: { packageId: string; packageDateId: string | null },
+  booking: { id: string },
 ) {
-  if (booking.packageDateId) return false;
-  const [pkg] = await tx
-    .select({ required: p.flightRequired })
-    .from(p)
-    .where(eq(p.id, booking.packageId));
-  return !!pkg?.required;
+  const [row] = await tx.select({blocked:flightReviewRequired()}).from(b).where(eq(b.id,booking.id));
+  return !row || row.blocked;
 }
 
 // Filter before pagination so an unavailable package cannot displace another offer.

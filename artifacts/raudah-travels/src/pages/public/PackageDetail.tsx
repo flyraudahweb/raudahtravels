@@ -90,7 +90,9 @@ export default function PackageDetail() {
   const flightSeats = flights.length && flights.every(f => f.placesLeft != null)
     ? flights.reduce((sum,f)=>sum+Math.max(0,f.placesLeft!),0) : Infinity;
   const spacesAvailable = Math.min(flightSeats, pkg.maxCapacity > 0 ? pkg.maxCapacity - pkg.currentBookings : Infinity);
-  const closed = pkg.isRegistrationClosed || spacesAvailable <= 0;
+  const missingAirline = !!(pkg as {flightRequired?:boolean}).flightRequired &&
+    !flights.some(f=>f.airline?.trim());
+  const closed = missingAirline || pkg.isRegistrationClosed || spacesAvailable <= 0;
   const bookingHref = packageBookingHref(pkg.id, !!isSignedIn);
 
   return (
@@ -198,7 +200,7 @@ export default function PackageDetail() {
                     {f.placesScope==="departure" && f.placesLeft!=null && <span className="font-semibold text-[#2D3199]">{f.placesLeft===0 ? "Sold out" : `${f.placesLeft} ${f.placesLeft===1?"seat":"seats"} left`}</span>}
                   </div>
                 ))}
-                {!flights.length && ((pkg as {flightRequired?:boolean}).flightRequired || pkg.inclusions.some(item => /\bflights?\b/i.test(item))) && (
+                {(missingAirline || (!flights.length && pkg.inclusions.some(item => /\bflights?\b/i.test(item)))) && (
                   <p className="mb-3 text-sm font-semibold text-primary">Flight reservations are currently closed for these dates.</p>
                 )}
                 <div className="flex flex-col md:flex-row gap-6">
@@ -281,13 +283,14 @@ export default function PackageDetail() {
                         {pkg.durationDays} Days
                       </span>
                     </div>
+                    {missingAirline ? <p className="text-sm font-semibold text-[#1C1F66]">Flight reservations are closed. Please check back later or choose another package.</p> :
                     <div className="py-3 border-b border-border">
                       <PackageAvailability
                         maxCapacity={pkg.maxCapacity}
                         currentBookings={pkg.currentBookings}
                         className="bg-transparent border-none p-0"
                       />
-                    </div>
+                    </div>}
                   </div>
 
                   {!closed ? (

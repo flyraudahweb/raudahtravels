@@ -1,3 +1,4 @@
+import { needsFlightReview } from "@/lib/package-registration";
 import { PackageTravelDates } from "@/components/FlightSchedulePicker";
 import LoadError from "./LoadError";
 import { useState, useMemo } from "react";
@@ -306,11 +307,15 @@ export default function DashboardBookings() {
                 {/* Action footer */}
                 {(booking.status === "pending" || booking.status === "confirmed") && balance > 0 && (
                   <div className="px-5 pb-4">
-                    <Link href={`/dashboard/bookings/${booking.id}/pay`}>
+                    {needsFlightReview(booking) ? (
+                      <Link href="/dashboard/support" className="block rounded-xl bg-indigo-50 p-3 text-center text-sm font-semibold text-[#2D3199]">
+                        Contact support to confirm your airline
+                      </Link>
+                    ) : <Link href={`/dashboard/bookings/${booking.id}/pay`}>
                       <button className="flex items-center justify-center gap-2 w-full bg-[#FF3B00] hover:bg-[#D63200] text-white py-2.5 rounded-xl font-bold text-sm transition-colors">
                         <CreditCard className="w-4 h-4" /> Complete Payment — ₦{balance.toLocaleString()}
                       </button>
-                    </Link>
+                    </Link>}
                   </div>
                 )}
                 {(booking.status === "confirmed" || booking.status === "completed") && (
@@ -401,10 +406,15 @@ export default function DashboardBookings() {
                   </div>
                 </div>
 
-                {!b.packageDate && !b.packageDateId && ["confirmed", "pending"].includes(b.status) && (
+                {needsFlightReview(b) && ["confirmed", "pending"].includes(b.status) && (
+                  <Link href="/dashboard/support" onClick={closeDetail} className="block rounded-xl bg-indigo-50 p-3 text-sm font-semibold text-[#2D3199]">
+                    Contact support to confirm your airline
+                  </Link>
+                )}
+                {!needsFlightReview(b) && !b.packageDate && !b.packageDateId && ["confirmed", "pending"].includes(b.status) && (
                   <PackageTravelDates trip={b.package} />
                 )}
-                {b.packageDate && (
+                {!needsFlightReview(b) && b.packageDate && (
                   <div className="rounded-xl border border-[#DCE3F0] p-4 space-y-2">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] flex items-center gap-1.5">
                       <Plane className="w-3.5 h-3.5 text-[#2D3199]" /> Flight Schedule
@@ -475,7 +485,7 @@ export default function DashboardBookings() {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {balance > 0 && (b.status === "pending" || b.status === "confirmed") && (
+                  {!needsFlightReview(b) && balance > 0 && (b.status === "pending" || b.status === "confirmed") && (
                     <Link href={`/dashboard/bookings/${b.id}/pay`} onClick={closeDetail} className="flex-1">
                       <button type="button" className="w-full flex items-center justify-center gap-1.5 bg-[#FF3B00] hover:bg-[#D63200] text-white py-2.5 px-3 rounded-xl font-bold text-xs transition-colors">
                         <CreditCard className="w-3.5 h-3.5" /> Pay Balance

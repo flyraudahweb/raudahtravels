@@ -1,3 +1,4 @@
+import { needsFlightReview } from "@/lib/package-registration";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowRight, CalendarDays, IdCard, QrCode, UserRound } from "lucide-react";
@@ -18,7 +19,7 @@ type Trip = Booking & {
   passportStatus?: string;
   ticketDocumentUrl?: string;
   packageDateId?: string;
-  packageDate?: { outbound?: string; returnDate?: string };
+  packageDate?: { outbound?: string; returnDate?: string; airline?: string | null };
 };
 
 const steps = ["Booking", "Payment", "Passport", "Visa", "Ticket", "Final check"].map(label => ({ label }));
@@ -102,12 +103,13 @@ function TripStatus({ journey }: { journey: Journey }) {
   const current = remaining > 0 ? 1 : !verified ? 2 : visa?.status !== "approved" ? 3 : !ticket ? 4 : 5;
   const date = departure(trip);
   const days = date && Math.round((date - today) / 86400000);
-  const next = remaining > 0 ? "Pay balance · " + money(remaining)
+  const reviewFlight = remaining > 0 && needsFlightReview(trip);
+  const next = reviewFlight ? "Contact support to confirm your airline" : remaining > 0 ? "Pay balance · " + money(remaining)
     : trip.passportStatus === "issue_flagged" ? "Contact support about your passport"
     : visa?.status === "rejected" ? "Review visa decision"
     : !verified ? "Review travel documents"
     : current === 3 ? "Check visa status" : current === 4 ? "Check ticket status" : "Review travel documents";
-  const href = remaining > 0 ? "/dashboard/bookings/" + encodeURIComponent(trip.id) + "/pay"
+  const href = reviewFlight ? "/dashboard/support" : remaining > 0 ? "/dashboard/bookings/" + encodeURIComponent(trip.id) + "/pay"
     : trip.passportStatus === "issue_flagged" ? "/dashboard/support"
     : !verified && visa?.status !== "rejected" ? "/dashboard/documents" : "/dashboard/visa";
   return (

@@ -5491,11 +5491,20 @@ describe("real PostgreSQL + Express E2E layer", () => {
         `INSERT INTO ai_registration_messages(id, session_id, direction, type, body, channel_message_id) VALUES ($1,$2,'inbound','text','hello',$1)`,
         [randomUUID(), session]);
     }
+    const requireAirline = (required:boolean) => dbModule.pool.query(
+      "UPDATE packages SET flight_required=$1 WHERE id=$2",[required,holdPkgId]);
+    await requireAirline(true);
+    expect((await sendUnpaidBookingReminders()).reminded).toBe(0);
+    expect(mail).not.toHaveBeenCalled();
+    await requireAirline(false);
     const rem1 = await sendUnpaidBookingReminders();
     expect(rem1.reminded).toBe(2);
     const {prepareReminder} = await import("../src/services/payments/packageHolds");
     const pending = (await dbModule.pool.query("SELECT payload FROM ai_registration_jobs WHERE channel_user_id='2348099997777' AND dedupe_key LIKE 'unpaid_reminder:%' AND status='pending'")).rows[0].payload;
     expect(pending.holdReminder.binding).toBe(staffProfileId);
+    await requireAirline(true);
+    expect(await prepareReminder(dbModule.db, "whatsapp","2348099997777", pending)).toBe(false);
+    await requireAirline(false);
     await dbModule.pool.query("UPDATE ai_channel_links SET profile_id=$1 WHERE channel_user_id='2348099997777'",[adminProfileId]);
     expect(await prepareReminder(dbModule.db, "whatsapp","2348099997777", pending)).toBe(false);
     await dbModule.pool.query("UPDATE ai_channel_links SET profile_id=$1 WHERE channel_user_id='2348099997777'",[staffProfileId]);
@@ -5680,6 +5689,27 @@ describe("real PostgreSQL + Express E2E layer", () => {
       await dbModule.pool.query("SELECT title FROM notifications WHERE user_id = $1", [onlineUserId])
     ).rows;
     expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
+  });
+
+  it("reopens airline selection when a deferred WhatsApp booking now requires a flight",async()=>{
+    const id=randomUUID(), pkg=packageIds[0], sender="2348077112287";
+    await dbModule.pool.query(`INSERT INTO package_dates(id,package_id,outbound,return_date,airline)
+      VALUES ($1,$2,'2090-01-19','2090-02-02','Example Air')`,[id,pkg]);
+    const reply=()=>String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    for(const text of ["Hi","Example Traveller","08077112287","Umrah Tier 1","0"]) await waTurn(sender,text);
+    expect(reply()).toContain("Step 4 of 4");
+    mocks.extract.mockResolvedValueOnce({ok:true,provider:"gemini",fallbackTriggered:false,data:{
+      isAcceptableQuality:true,rejectionReason:"",firstName:"Example",lastName:"Traveller",
+      documentNumber:"H77889901",nationality:"NIGERIAN",dateOfBirth:"1994-05-15",sex:"F",
+      dateOfIssue:"2024-03-01",dateOfExpiry:"2032-03-01",
+    }});
+    await waTurn(sender,"","image",regressionJpg(103));
+    await dbModule.pool.query(`UPDATE packages SET departure_date='2090-01-19',return_date='2090-02-02',
+      flight_required=true,flight_schedule_ids=ARRAY[$1]::text[] WHERE id=$2`,[id,pkg]);
+    await waTurn(sender,"confirm");
+    expect(reply()).toContain("Example Air");
+    expect(reply()).not.toContain("Let staff assign");
+    expect((await dbModule.pool.query("SELECT id FROM ai_registration_submissions WHERE snapshot->>'fullName' = 'Example Traveller'")).rowCount).toBe(0);
   });
 
   it("offers package airlines in WhatsApp without ticket counts or routes",async()=>{

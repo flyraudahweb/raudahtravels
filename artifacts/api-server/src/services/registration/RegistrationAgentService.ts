@@ -2914,12 +2914,14 @@ async function processInboundTurn(msg: InboundMessage): Promise<AgentTurnResult>
         const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
         return { session: saved, deduped: false, reply: built.reply };
       }
-      if (curData.packageDateId || !curData.packageDateSkipped) {
-        const { dates, groupFull } = await getAvailableFlightDates(curData.packageId, requestedPlaces(curData));
+      // A saved chat may have deferred the airline before it became mandatory.
+      {
+        const { pkg, dates, groupFull } = await getAvailableFlightDates(curData.packageId, requestedPlaces(curData));
         if (groupFull || (curData.umrahPartySize && curData.packageDateId && dates.length === 0)) {
           return reopenGroupPackages(current, actor);
         }
-        if (curData.packageDateId && !dates.some((d) => d.id === curData.packageDateId)) {
+        if (!pkg) return reopenGroupPackages(current, actor);
+        if ((pkg.flightRequired || curData.packageDateId) && !dates.some((d) => d.id === curData.packageDateId)) {
           const cleared = await mergeCollectedData(current.id, {
             packageDateId: undefined,
             departureCity: undefined,
@@ -5227,7 +5229,7 @@ async function handleFlightDateInput(
     return renderFlightDatePicker(
       session,
       actor,
-      pkg.flightRequired ? "Choose your airline and route by number before continuing." : "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
+      pkg.flightRequired ? "Choose your airline by number before continuing." : "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
       curPage,
     );
   }
@@ -7344,7 +7346,6 @@ async function buildReplyContent(
     const needsFlightCheck =
       Boolean(data.awaitingFlightDate) ||
       (!data.packageDateId &&
-        !data.packageDateSkipped &&
         !data.awaitingSpecialRequest &&
         !data.awaitingAgentSelect &&
         !data.awaitingBulkCount &&
@@ -7352,7 +7353,7 @@ async function buildReplyContent(
 
     if (needsFlightCheck) {
       const { pkg, dates } = await getAvailableFlightDates(data.packageId, requestedPlaces(data));
-      if (pkg && dates.length > 0) {
+      if (pkg && dates.length > 0 && (pkg.flightRequired || !data.packageDateSkipped || data.awaitingFlightDate)) {
         const totalPages = Math.max(1, Math.ceil(dates.length / FLIGHT_DATE_PAGE_SIZE));
         const requestedPage = Number.isInteger(Number(data.flightDatePage)) ? Number(data.flightDatePage) : 0;
         const safePage = Math.max(0, Math.min(totalPages - 1, requestedPage));
@@ -7624,7 +7625,9 @@ async function buildReplyContent(
         ? formatTravelWindow(flightInfo.pkg.departureDate, flightInfo.pkg.returnDate)
         : null;
       const pendingFlight = flightInfo.pkg?.inclusions?.some(item => /\bflights?\b/i.test(item));
-      const flightScheduleLine = selectedFlight
+      const flightScheduleLine = flightInfo.pkg?.flightRequired && !selectedFlight && !flightInfo.dates.length
+        ? "Flights for this package are unavailable. Send 'edit package' to choose another trip."
+        : selectedFlight
         ? `• Flight Schedule: ${formatFlightScheduleLine(selectedFlight)}`
         : typeof data.packageDateId === "string" && data.packageDateId.trim()
           ? "• Flight Schedule: ⚠️ Selected departure is no longer available — send 'edit flight' to pick another"

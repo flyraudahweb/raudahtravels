@@ -17,6 +17,7 @@ CASES = {
     "visas": "DashboardVisa · linked card",
     "resume": "BookingWizard · account-specific saved checkout and expiry",
     "registration": "BookingWizard · steps and crop",
+    "heldairline": "Bookings with an unconfirmed airline",
     "balance": "DashboardPayExisting · inline payment",
     "return": "DashboardPayExisting · payment return",
 }
@@ -35,6 +36,8 @@ def response(case, req, path, calls, package):
                 profilePhotoUrl="/api/files/passports/blocked.jpg")
     if case == "balance":
         trip.update(packageDate=None, package=dict(package, inclusions=["Return Flights"]))
+    if case == "heldairline":
+        trip.update(packageDate=None,flightReviewRequired=True,package=dict(package,flightRequired=True))
     trips = [] if case == "newcomer" else [trip]
     if case == "pass":
         trips.append({**trip, "id": "another", "reference": "QA-000", "fullName": "Test Traveller",
@@ -356,6 +359,18 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             expect(page.get_by_role("link", name="Download booking slip")).to_have_attribute("href", "/api/payments/receipts/test-only/slip.pdf")
             assert calls.count(("POST", "/api/bookings")) == 1
             assert calls.count(("POST", INIT)) == calls.count(("POST", VERIFY)) == 1
+        return
+    if case == "heldairline":
+        visit("/dashboard/bookings", "main h1")
+        expect(page.get_by_role("link",name="Contact support to confirm your airline").first).to_have_attribute("href","/dashboard/support")
+        expect(page.locator('a[href$="/sample/pay"]')).to_have_count(0)
+        visit(PAY, "main h1")
+        expect(page.get_by_role("heading", name="Airline confirmation needed", exact=True)).to_be_visible()
+        expect(page.get_by_text("Complete Payment",exact=True)).to_have_count(0)
+        expect(page.get_by_role("link",name="Contact support",exact=True).first).to_have_attribute("href","/dashboard/support")
+        expect(page.get_by_role("button",name=re.compile("Pay Online"))).to_have_count(0)
+        assert ("POST",INIT) not in calls
+        snap("airline-review")
         return
     if case == "balance":
         visit(PAY, "main h1")

@@ -10,6 +10,7 @@
    - Use **Add another airline** only when customers may choose between carriers for the same trip. Packages with identical travel dates can have different airlines. Each airline uses the same package place limit. No aircraft seat count, route or flight number is needed. These entries describe intended travel. They do not issue airline tickets or guarantee airline inventory. Older detailed schedules keep any recorded limits.
    - For existing reservations use **Admin → Packages → Assign flights**. Select the airline, check the references and choose whole groups. Review and confirm up to 500 groups per batch. Repeat for other airlines. A conflicting assignment, changed group or insufficient capacity rejects the entire batch.
    - For one family use **Admin → Pilgrims → main pilgrim → Assign flight**. Neither action changes prices or payments.
+   - If a flight package has no available airline, it stays out of customer menus and its direct page closes sales. For an existing unpaid reservation, use **Assign flights** before requesting payment. Payment reminders and new checkout links wait until the assigned airline and package dates match.
 4. Publish and verify the signed-out list, detail page, price, city or airline search and messaging menus. For closed sales, check the countdown on the detail page. Do not submit a live payment as a test.
 5. Uncheck **Publish package** to withdraw an offer. Restoring an archive creates a draft. A concurrent publication change may require refreshing and reopening the editor. Existing booking history is retained.
 
