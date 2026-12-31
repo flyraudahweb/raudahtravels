@@ -155,7 +155,7 @@ function formatSpecialAddonContextLine(addon: SpecialRequestAddonConfig): string
 function buildContextPrompt(ctx: LiveCompanyContext): string {
   const pkgLines = ctx.packages.length
     ? ctx.packages.map((p) => `- ${p.name}${p.type ? ` (${p.type.toUpperCase()})` : ""}: ${formatNaira(p.price)}`).join("\n")
-    : "- Packages are currently being updated (contact our office or tap 'Let staff choose package').";
+    : "- Packages are currently being updated (send /human for help).";
   const addonLines = ctx.specialRequestAddons.length
     ? ctx.specialRequestAddons.map(formatSpecialAddonContextLine).join("\n")
     : "- Pilgrims can add optional notes (wheelchair, dietary, medical needs) during registration.";

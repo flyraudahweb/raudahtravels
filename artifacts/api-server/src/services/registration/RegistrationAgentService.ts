@@ -848,7 +848,7 @@ function buildHelpGuideText(actor: ResolvedChannelActor, channel: AiChannel): st
     "How to register a pilgrim:",
     "1. Send a clear photo of the passport data page (we auto-read the name & passport details!) — or type their full name.",
     "2. Enter the contact phone number.",
-    "3. Choose a package (or select 'Let staff choose').",
+    "3. Choose a package by number or name.",
     actor.canDirectBook
       ? "4. Send the passport photo if prompted. Review the summary and choose 'Confirm & Book Now' (instant booking) or 'Submit for Review'."
       : "4. Send the passport photo if prompted. Review the summary and tap 'Yes, submit'.",
@@ -1944,7 +1944,7 @@ async function processInboundTurn(msg: InboundMessage): Promise<AgentTurnResult>
     const d = (session.collectedData as Record<string, any>) || {};
     const selectedPkg = d.packageId
       ? d.packageId === "staff_assign"
-        ? "Let staff choose"
+        ? "Awaiting package review"
         : (await availablePackages()).find((p) => p.id === d.packageId)?.name || String(d.packageId)
       : "Not selected yet";
     const statusSpecial = await getEligibleSpecialAddons(typeof d.packageId === "string" ? d.packageId : null);
@@ -4970,7 +4970,6 @@ function buildFlightDatePickerPayload(params: {
   session: AiRegistrationSession;
   pkgName: string;
   dates: OpenFlightDateRow[];
-  required: boolean;
   page: number;
   selectedDateId?: string;
   bulkTag: string;
@@ -4987,7 +4986,6 @@ function buildFlightDatePickerPayload(params: {
     const marker = selectedDateId && d.id === selectedDateId ? " ✓" : "";
     return `${idx + 1}. ${formatFlightScheduleLine(d)}${marker}`;
   });
-  if (!params.required) listLines.push("0. Let staff assign flight date");
 
   const navHints: string[] = [];
   const navButtons: Array<{ id: string; label: string }> = [];
@@ -5017,7 +5015,6 @@ function buildFlightDatePickerPayload(params: {
             label: formatFlightButtonLabel(d),
           })),
           ...navButtons,
-          ...(params.required ? [] : [{ id: "fd_staff", label: "Let staff assign flight date" }]),
         ]
       : undefined;
 
@@ -5090,7 +5087,6 @@ async function renderFlightDatePicker(
   const built = buildFlightDatePickerPayload({
     session: updated,
     pkgName: pkg.name,
-    required: pkg.flightRequired,
     dates,
     page: safePage,
     selectedDateId: typeof rawData.packageDateId === "string" ? rawData.packageDateId : undefined,
@@ -5159,6 +5155,7 @@ async function handleFlightDateInput(
   if (FD_PREV_RE.test(trimmed)) {
     return renderFlightDatePicker(session, actor, undefined, Math.max(0, curPage - 1));
   }
+  // Older optional-flight menus may still send 0 or fd_staff. Never skip a required flight.
   if (FD_STAFF_RE.test(trimmed) && !pkg.flightRequired) {
     const updated = await mergeCollectedData(session.id, {
       packageDateId: undefined,
@@ -5229,7 +5226,7 @@ async function handleFlightDateInput(
     return renderFlightDatePicker(
       session,
       actor,
-      pkg.flightRequired ? "Choose your airline by number before continuing." : "Please reply with a flight schedule number from the list (e.g. 1), or 0 to let staff assign.",
+      pkg.flightRequired ? "Choose your airline by number before continuing." : "Reply with a flight schedule number from the list (e.g. 1).",
       curPage,
     );
   }
@@ -7360,7 +7357,6 @@ async function buildReplyContent(
         const builtFlight = buildFlightDatePickerPayload({
           session,
           pkgName: pkg.name,
-          required: pkg.flightRequired,
           dates,
           page: safePage,
           selectedDateId: typeof data.packageDateId === "string" ? data.packageDateId : undefined,
@@ -7483,13 +7479,13 @@ async function buildReplyContent(
         return places && places > 1 && item.unitPrice !== undefined
           ? `${offer} each\n   ${formatBookingAmount(item.unitPrice * places)} for ${places}` : offer;
       });
-      listLines.push("0. Let staff choose package");
 
       const navHints: string[] = [];
       const quickChoices: QuickChoice[] = options.map((p, idx) => ({
         key: String(idx + 1),
         action: p.id,
       }));
+      // Keep replies to previously delivered menus working without displaying a new deferral option.
       quickChoices.push({ key: "0", action: "staff" });
 
       const navButtons: Array<{ id: string; label: string }> = [];
@@ -7509,13 +7505,20 @@ async function buildReplyContent(
         actor.actorRole === "staff" && data.agentId
           ? `Agency: ${agentLabel(String(data.agentName || "Selected Agency"), typeof data.agentCode === "string" ? data.agentCode : undefined)}`
           : "";
+      if (!options.length) {
+        const label = places ? "matching Umrah package" : "package";
+        return {
+          reply: { text: `${feedbackPrefix}No ${label} is available right now. Send /human for help.` },
+          quickChoices: [],
+          hadFeedback,
+        };
+      }
       const promptLines = [
         places
           ? `${feedbackPrefix}Umrah for ${places} ${places === 1 ? "pilgrim" : "pilgrims"}${pageTag}`
-          : `${feedbackPrefix}Step 3 of 4${bulkTag}${pageTag} — Choose a package by number (or let our staff assign one):`,
+          : `${feedbackPrefix}Step 3 of 4${bulkTag}${pageTag} — Choose a package by number or name:`,
         ...(agencyLine ? [agencyLine] : []),
-        ...(places && !options.length ? ["No matching Umrah package is available right now. Send /human for help."] : []),
-        ...(places && options.length ? ["Reply with a package number or name."] : []),
+        ...(places ? ["Reply with a package number or name."] : []),
         "",
         ...listLines,
         ...(places && places > 1 ? ["", "Group totals use adult rates before extras. Each place is held and paid for separately."] : []),
@@ -7531,13 +7534,9 @@ async function buildReplyContent(
                 label: `${item.pkg.name.slice(0, 22)} (${item.shortPrice})`,
               })),
               ...navButtons,
-              { id: "staff", label: "Let staff choose package" },
             ]
           : options.length <= 2 && totalPages === 1
-            ? [
-                ...options.map((p) => ({ id: p.id, label: p.name.slice(0, 20) })),
-                { id: "staff", label: "Let staff choose" },
-              ]
+            ? options.map((p) => ({ id: p.id, label: p.name.slice(0, 20) }))
             : undefined;
 
       return {
@@ -8003,7 +8002,7 @@ async function handleTextAnswer(
       return mergeCollectedData(session.id, {
         lastFeedback: matches.length > 1
           ? "Several packages match. Please reply with the number of the one you want."
-          : "Please reply with a package number from the list (e.g. 1), the package name, or 0 to let staff choose.",
+          : "Please reply with a package number from the list (e.g. 1) or the package name.",
       });
     }
 

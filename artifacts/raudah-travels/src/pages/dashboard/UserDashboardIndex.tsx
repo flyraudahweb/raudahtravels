@@ -111,7 +111,7 @@ export default function UserDashboardIndex() {
       <nav aria-label="Pilgrim services" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           {href:"/packages", label:"Book Package", icon:BookOpen, tone:"bg-[#C42D00] text-white"},
-          {href:statsValues.totalAmountDue ? "/dashboard/bookings" : "/dashboard/payments", label:statsValues.totalAmountDue ? "Pay Balance" : "Payments", icon:CreditCard, tone:"bg-[#2D3199] text-white"},
+          {href:statsValues.totalAmountDue ? "/dashboard/bookings" : "/dashboard/payments", label:statsValues.totalAmountDue ? "Review balance" : "Payments", icon:CreditCard, tone:"bg-[#2D3199] text-white"},
           {href:"/dashboard/visa", label:"Visa & Tickets", icon:ShieldCheck, tone:"bg-[#1C1F66] text-white"},
           {href:"/dashboard/support", label:"Get Support", icon:MessageCircle, tone:"bg-[#EEF0FF] text-[#1C1F66] border border-[#DCE3F0]"},
         ].map(({href,label,icon:Icon,tone}) => (

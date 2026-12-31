@@ -1,3 +1,4 @@
+import { flightReviewRequired } from "./packageFlights";
 import { and, eq, desc } from "drizzle-orm";
 import { aiRegistrationSessionsTable as sessions, aiRegistrationSubmissionsTable as submissions,
   bookingsTable as bookings, visaApplicationsTable as visas } from "@workspace/db";
@@ -9,7 +10,7 @@ export async function journeyProgress(db: DbExecutor, bookingId: string, chat?: 
     chat: sessions.channelUserId, sessionId: sessions.id, snapshot: submissions.snapshot,
     ref: bookings.reference, status: bookings.status, paid: bookings.amountPaid, price: bookings.totalPrice,
     ticket: bookings.ticketDocumentUrl, visa: visas.status, visaFile: visas.visaDocumentUrl,
-    ticketFile: visas.ticketDocumentUrl,
+    ticketFile: visas.ticketDocumentUrl, reviewFlight: flightReviewRequired(),
   }).from(bookings)
     .innerJoin(sessions, eq(sessions.id, bookings.aiSessionId))
     .innerJoin(submissions, and(eq(submissions.bookingId, bookings.id), eq(submissions.sessionId, sessions.id)))
@@ -28,6 +29,7 @@ export async function journeyProgress(db: DbExecutor, bookingId: string, chat?: 
     : row.visa === "submitted" ? "Submitted"
     : row.visa === "processing" ? "Processing" : "Awaiting submission";
   const next = row.visa === "rejected" ? "Contact Raudah for guidance on your application."
+    : !paid && row.reviewFlight ? "Send /human to confirm your airline with Raudah before paying."
     : !paid ? "Complete payment to continue."
     : visaReady && ticket ? "Review your documents with Raudah before departure."
     : "We’ll update you here when your documents change.";

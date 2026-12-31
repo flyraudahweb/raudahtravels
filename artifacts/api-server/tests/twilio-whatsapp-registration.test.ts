@@ -2844,6 +2844,19 @@ describe("real PostgreSQL + Express E2E layer", () => {
       expect(approvePaystackRes.status).toBe(200);
       const approvePaystackBody = await approvePaystackRes.json();
       const paystackRef = approvePaystackBody.paymentCheckout?.reference;
+      // Tracking an unpaid booking must give the same next step as checkout and reminders.
+      const { journeyProgress } = await import("../src/services/registration/journeyProgress");
+      const progress = async () => (await journeyProgress(dbModule.db, approvePaystackBody.booking.id, wa2))?.text;
+      const setRequired = (value: boolean) => dbModule.pool.query(
+        "UPDATE packages SET flight_required=$1 WHERE id=(SELECT package_id FROM bookings WHERE id=$2)",
+        [value, approvePaystackBody.booking.id],
+      );
+      expect(await progress()).toContain("Complete payment to continue.");
+      await setRequired(true);
+      const heldProgress = await progress();
+      expect(heldProgress).toContain("confirm your airline");
+      expect(heldProgress).not.toContain("Complete payment");
+      await setRequired(false);
       expect(paystackRef).toBeTruthy();
       expect(initSeq).toBe(1);
 
@@ -6000,6 +6013,9 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const pageShown = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(pageShown).toContain("1. 1 Jul 2027");
     expect(pageShown).toContain("Pinned Air One");
+    expect(pageShown).not.toMatch(/let (?:our )?staff|^0\./im);
+    await waTurn(waPinUser, "999");
+    expect(String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text)).not.toMatch(/let (?:our )?staff|^0\./im);
 
     await dbModule.pool.query("UPDATE package_dates SET status = 'closed' WHERE id = $1", [pinD1]);
     mocks.twilioSend.mockClear();
@@ -6016,6 +6032,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const backToPkg = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
     expect(backToPkg).toContain("Step 3 of 4");
     expect(backToPkg).toContain("Umrah Tier 1");
+    expect(backToPkg).not.toMatch(/let (?:our )?staff|^0\./im);
+    expect(mocks.twilioSend.mock.calls.at(-1)?.[1]?.buttons ?? []).not.toContainEqual(expect.objectContaining({id:"staff"}));
 
     await waTurn(waPinUser, "1"); // Re-enter awaitingFlightDate
     mocks.twilioSend.mockClear();
@@ -6095,6 +6113,8 @@ describe("real PostgreSQL + Express E2E layer", () => {
     const tgLongPicker = mocks.telegramSend.mock.calls.at(-1)?.[1];
     expect(String(tgLongPicker?.text || "")).toContain("Choose a Flight Schedule");
     expect(String(tgLongPicker?.text || "")).toContain("LongId Express");
+    expect(tgLongPicker.text).not.toMatch(/let (?:our )?staff|^0\./im);
+    expect(tgLongPicker.buttons).not.toContainEqual(expect.objectContaining({id:"fd_staff"}));
     const longBtn = (tgLongPicker?.buttons ?? []).find((b: any) => String(b.label || "").includes("20 Jul"));
     expect(longBtn).toBeDefined();
     expect(String(longBtn.id)).toMatch(/^fd_long:[0-9a-f]{32}$/);

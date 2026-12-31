@@ -361,6 +361,10 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
             assert calls.count(("POST", INIT)) == calls.count(("POST", VERIFY)) == 1
         return
     if case == "heldairline":
+        visit("/dashboard", "main h1")
+        expect(page.get_by_role("link", name="Review balance", exact=True)).to_have_attribute("href", "/dashboard/bookings")
+        expect(page.get_by_role("link", name="Contact support to confirm your airline").first).to_have_attribute("href", "/dashboard/support")
+        expect(page.locator('a[href$="/sample/pay"]')).to_have_count(0)
         visit("/dashboard/bookings", "main h1")
         expect(page.get_by_role("link",name="Contact support to confirm your airline").first).to_have_attribute("href","/dashboard/support")
         expect(page.locator('a[href$="/sample/pay"]')).to_have_count(0)
