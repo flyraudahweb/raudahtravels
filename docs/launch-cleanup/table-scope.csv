@@ -1,0 +1,71 @@
+table,scope,rule
+profiles,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+agents,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+agent_applications,ARCHIVE,Private history only. Start with zero live records
+agent_clients,ARCHIVE,Private history only. Start with zero live records
+staff_permissions,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+staff_support_specialties,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+login_sessions,EXPIRE,Keep out of live system. Never reactivate historical sessions or codes
+admin_otp_requests,EXPIRE,Keep out of live system. Never reactivate historical sessions or codes
+ai_channel_links,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+ai_channel_link_codes,EXPIRE,Keep out of live system. Never reactivate historical sessions or codes
+bank_accounts,ARCHIVE,Private history only. Start with zero live records
+site_settings,RECONFIGURE,Start with clean settings and independently reinstall required configuration
+booking_form_fields,RECONFIGURE,Start with clean settings and independently reinstall required configuration
+visa_providers,ARCHIVE,Private history only. Start with zero live records
+chat_channels,RECONFIGURE,Start with clean settings and independently reinstall required configuration
+ota_api_keys,RECONFIGURE,Start with clean settings and independently reinstall required configuration
+ehajj_connections,RECONFIGURE,Start with clean settings and independently reinstall required configuration
+ehajj_grants,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+ehajj_registrations,ARCHIVE,Private history only. Start with zero live records
+document_departments,STRUCTURE,Carry only empty department shells needed for membership permissions
+document_department_members,IDENTITY,Retain exact account IDs and roles and access grants including restrictions
+document_library_items,ARCHIVE,Private history only. Start with zero live records
+document_library_versions,ARCHIVE,Private history only. Start with zero live records
+document_library_shares,ARCHIVE,Private history only. Start with zero live records
+document_library_stars,ARCHIVE,Private history only. Start with zero live records
+document_library_activity,ARCHIVE,Private history only. Start with zero live records
+backup_history,ARCHIVE,Private history only. Start with zero live records
+user_activity,ARCHIVE,Private history only. Start with zero live records
+agent_wallets,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+wallet_transactions,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+paystack_settlements,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+commission_payment_audit_logs,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ai_registration_audit,ARCHIVE,Private history only. Start with zero live records
+contact_messages,ARCHIVE,Private history only. Start with zero live records
+support_tickets,ARCHIVE,Private history only. Start with zero live records
+support_messages,ARCHIVE,Private history only. Start with zero live records
+staff_messages,ARCHIVE,Private history only. Start with zero live records
+notifications,ARCHIVE,Private history only. Start with zero live records
+package_followups,ARCHIVE,Private history only. Start with zero live records
+agent_package_discounts,ARCHIVE,Private history only. Start with zero live records
+package_dates,ARCHIVE,Private history only. Start with zero live records
+package_accommodations,ARCHIVE,Private history only. Start with zero live records
+documents,ARCHIVE,Private history only. Start with zero live records
+wallet_approvals,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+commissions,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+commission_records,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+commission_payments,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+commission_payment_allocations,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ai_registration_sessions,ARCHIVE,Private history only. Start with zero live records
+ai_registration_submissions,ARCHIVE,Private history only. Start with zero live records
+ai_registration_messages,ARCHIVE,Private history only. Start with zero live records
+ai_registration_jobs,ARCHIVE,Private history only. Start with zero live records
+ota_payment_jobs,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_payment_credentials,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_prebook_claims,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_duffel_events,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_events,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_followups,ARCHIVE,Private history only. Start with zero live records
+legacy_upload_grants,EXPIRE,Keep out of live system. Never reactivate historical sessions or codes
+packages,ARCHIVE,Private history only. Start with zero live records
+bookings,ARCHIVE,Private history only. Start with zero live records
+payments,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+booking_amendment_requests,ARCHIVE,Private history only. Start with zero live records
+visa_applications,ARCHIVE,Private history only. Start with zero live records
+ground_staff_checks,ARCHIVE,Private history only. Start with zero live records
+package_notices,ARCHIVE,Private history only. Start with zero live records
+ota_bookings,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+ota_reservation_desk,ARCHIVE,Private history only. Start with zero live records
+flight_bookings,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls
+hotel_bookings,FINANCE,Archive all rows and reconcile before cutover. Never replay transactions or provider calls

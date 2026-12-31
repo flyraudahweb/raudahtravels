@@ -1,0 +1,71 @@
+table,default,review_rule
+profiles,PROTECT,All roles including blocked suspended and incomplete profiles. Preserve Clerk links and profile fields.
+agents,PROTECT,Preserve IDs codes status ownership and commission rules.
+agent_applications,PROTECT,Keep all onboarding records and approvals.
+agent_clients,PROTECT,Keep client records even without a login. Resolve links to booking-only travellers.
+staff_permissions,PROTECT,Keep staff grants and grantors.
+staff_support_specialties,PROTECT,Preserve support assignments.
+login_sessions,PROTECT,Keep session history. Never restore old sessions into live service.
+admin_otp_requests,PROTECT,No cleanup via this project. Do not reactivate or expose one-time codes.
+ai_channel_links,PROTECT,Keep WhatsApp and Telegram identity bindings and access scopes.
+ai_channel_link_codes,PROTECT,Keep normal expiry. Never reactivate codes during recovery.
+bank_accounts,PROTECT,Keep bank settings private.
+site_settings,PROTECT,Keep encrypted settings. Check for embedded IDs and archive storage pointers before cutover.
+booking_form_fields,PROTECT,Retain registration configuration.
+visa_providers,PROTECT,Retain providers.
+chat_channels,PROTECT,Retain routing configuration.
+ota_api_keys,PROTECT,Retain scoped credentials. No preview of secrets.
+ehajj_connections,PROTECT,Keep encrypted standalone provider configuration.
+ehajj_grants,PROTECT,Preserve EHajj permissions.
+ehajj_registrations,PROTECT,Independent provider submissions and drafts. Never resubmit them.
+document_departments,PROTECT,Keep library hierarchy.
+document_department_members,PROTECT,Keep all memberships and access.
+document_library_items,PROTECT,Preserve library documents and R2 objects. Flag copies of test material for separate owner review.
+document_library_versions,PROTECT,Keep versions and referenced files.
+document_library_shares,PROTECT,Keep share rules. Flag links to test material.
+document_library_stars,PROTECT,Retain user preferences.
+document_library_activity,PROTECT,Retain library audit history.
+backup_history,PROTECT,Keep operation history. Never treat history as a recovery copy.
+user_activity,PROTECT,Preserve audit history. Check for test data visible in activity feeds.
+agent_wallets,PROTECT,Preserve wallet identity and exact balance. Flag suspected simulated credit for separate finance decision before launch.
+wallet_transactions,PROTECT,Preserve ledger and unique references. Never refund or reverse on cleanup.
+paystack_settlements,PROTECT,Preserve mode transaction and reference uniqueness even after test details leave the site. Check logical links and reporting.
+commission_payment_audit_logs,PROTECT,Keep audit evidence. Stop on implicit link updates or exposure of retired details.
+ai_registration_audit,PROTECT,Keep audit evidence. Resolve protected references before removing sessions.
+contact_messages,REVIEW,Keep unrelated enquiries. Classify only known test contacts.
+support_tickets,REVIEW,Only wholly simulated cases with no live issue.
+support_messages,REVIEW,Only inside approved test tickets. Keep mixed threads.
+staff_messages,REVIEW,Preserve real communications. Check attachments and embedded references.
+notifications,REVIEW,Match exact test events and links. Retain account notices.
+package_followups,REVIEW,Keep genuine leads including those without package IDs. Suppress test callbacks only.
+agent_package_discounts,REVIEW,Only scoped rules for retired packages. No change to agent defaults.
+package_dates,REVIEW,Protect all shared dates by default. Review package-specific departures attached to retired packages.
+package_accommodations,REVIEW,Only exclusive to a retired package. Retain assets used elsewhere.
+documents,REVIEW,Only exclusive to retired tests. Protect user-only files and shared object keys.
+wallet_approvals,REVIEW,Block open approvals. Inspect spent and revoked links with finance before archiving.
+commissions,REVIEW,Only cleared simulated commissions. Reconcile with records before any change.
+commission_records,REVIEW,Separate offline and online records. Check original reference and payouts including null links.
+commission_payments,REVIEW,Block real pending or mixed payouts. Require finance evidence.
+commission_payment_allocations,REVIEW,Resolve all sides of each allocation as one unit with finance.
+ai_registration_sessions,REVIEW,Only fully retired test conversations. Retain channel bindings.
+ai_registration_submissions,REVIEW,Inspect drafts and completed registrations. Protect active cases.
+ai_registration_messages,REVIEW,Check media and duplicate-delivery keys. Preserve mixed history.
+ai_registration_jobs,REVIEW,Drain or quarantine approved test jobs. Preserve deduplication and live work.
+ota_payment_jobs,REVIEW,No active or uncertain operations. Confirm no supplier charge is possible.
+ota_payment_credentials,REVIEW,Only terminal test reservations. Never expose encrypted payment details in preview.
+ota_prebook_claims,REVIEW,Preserve in-flight and replay safeguards. Resolve expired claims individually.
+ota_duffel_events,REVIEW,Keep live and deduplication history. No supplier event replay.
+ota_events,REVIEW,Retain genuine and reconciliation events. Inspect metadata.
+ota_followups,REVIEW,Preserve genuine flight and hotel leads.
+legacy_upload_grants,REVIEW,Migration 0018. Check existence and ownership. Never revive obsolete access.
+packages,CANDIDATE,All approved test packages including archived. Keep active and draft inventory by default. Block if retained bookings depend on it.
+bookings,CANDIDATE,Approved test families only including archived and cancelled. Report unlinked travellers separately.
+payments,CANDIDATE,Only reconciled test payments. Inspect all methods including offline and archived.
+booking_amendment_requests,CANDIDATE,Only amendments exclusively tied to retired bookings.
+visa_applications,CANDIDATE,Only simulated applications and status records. Issued or provider-linked requires review.
+ground_staff_checks,CANDIDATE,Check cascades and remove only approved test tasks.
+package_notices,CANDIDATE,Migration 0035. Quarantine notices on retired bookings. Test that nothing is resent.
+ota_bookings,CANDIDATE,Confirmed sandbox flights and hotels only. Check every previous payment reference and supplier result.
+ota_reservation_desk,CANDIDATE,Only exclusively simulated reservations. Keep unresolved or assigned real cases.
+flight_bookings,CANDIDATE,Legacy inventory. Independently prove test provenance and no live reservation.
+hotel_bookings,CANDIDATE,Legacy inventory. Independently prove test provenance and no live reservation.

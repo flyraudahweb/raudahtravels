@@ -175,11 +175,19 @@ try {
       }
     }
     console.log(files.length, "ordered migrations loaded");
-    await c.query(
-      await readFile(join(root, "ops/rehearsal-fixtures.sql"), "utf8"),
-    );
     return schema(c);
   });
+  const reset = process.argv.includes("--accounts-only");
+  if (reset) {
+    await open("postgres", c => c.query("CREATE DATABASE candidate TEMPLATE clean"));
+  }
+  await open("clean", async c => c.query(
+    await readFile(join(root, "ops/rehearsal-fixtures.sql"), "utf8"),
+  ));
+  if (reset) {
+    const { rehearseAccounts } = await import("./launch-reset/rehearsal.mjs");
+    await open("clean", source => open("candidate", target => rehearseAccounts(source, target)));
+  }
   compare("ORM -> clean", orm, clean);
   if (process.argv.includes("--compare")) {
     const live = await readCatalog();
