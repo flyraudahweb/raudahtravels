@@ -2572,6 +2572,40 @@ describe("package checkout consistency", () => {
     expect(await module.db.query.paymentsTable.findMany()).toHaveLength(0);
   });
 
+  it("keeps custom departure cities paired with their carrier, independently of the package dates", async () => {
+    const id=await packageWithCapacity(8,2090);
+    const update=(packageAirlines:unknown[],expectedFlightIds?:string[]) =>
+      legacyRequest("/packages/"+id,"super",{packageAirlines,expectedFlightIds},"PUT");
+    const from=(departureCity:string)=>({airline:"EgyptAir",departureCity});
+    const saved=await update([from("Kano"),from("Abuja"),from("Port   Harcourt")]);
+    expect(saved.status).toBe(200);
+    const pkg=await saved.json();
+    expect(pkg.departureCities.sort()).toEqual(["Abuja","Kano","Port Harcourt"]);
+    expect(pkg.airlines).toEqual(["EgyptAir"]);
+    expect(pkg.packageDates).toHaveLength(3);
+    expect(pkg.packageDates.map((d:any)=>d.outboundRoute).sort()).toEqual(pkg.departureCities);
+    expect(pkg.packageDates.every((d:any)=>d.capacity===null && d.outbound===pkg.departureDate &&
+      d.returnDate===pkg.returnDate && d.placesLeft===8)).toBe(true);
+    for(const rows of [[from("Kano"),from(" kano ")],[from("Kano-Abuja")],["EgyptAir",from("Kano")],[from("123")]]){
+      expect((await update(rows)).status).toBe(400);
+    }
+    const legacy=await update(["EgyptAir"],pkg.flightScheduleIds);
+    expect((await legacy.json()).flightScheduleIds.sort()).toEqual([...pkg.flightScheduleIds].sort());
+    const change=await update([from("Abuja"),from("Yola")]);
+    const edited=await change.json();
+    expect(edited.departureCities.sort()).toEqual(["Abuja","Yola"]);
+    expect(edited.flightScheduleIds).toContain(pkg.packageDates.find((d:any)=>d.outboundRoute==="Abuja").id);
+    expect((await update([from("Kano")],pkg.flightScheduleIds)).status).toBe(400);
+    expect((await (await update([from("")])).json()).departureCities).toEqual([]);
+    const final=await (await update([from("Abuja"),from("Kano")])).json();
+    const selected=final.packageDates.find((d:any)=>d.outboundRoute==="Kano");
+    const booking=await legacyRequest("/bookings","user",{packageId:id,packageDateId:selected.id,
+      departureCity:"Abuja",fullName:"Example Traveller",checkoutId:randomUUID()});
+    expect(booking.status).toBe(201);
+    expect((await booking.json()).departureCity).toBe("Kano");
+    expect((await update([from("Abuja")])).status).toBe(400);
+  });
+
   it("ties airline-only choices to existing package dates with no invented flight seats", async () => {
     const id=await packageWithCapacity(2,2090);
     const update=(body:object)=>legacyRequest("/packages/"+id,"super",body,"PUT");

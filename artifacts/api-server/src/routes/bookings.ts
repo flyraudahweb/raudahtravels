@@ -1,7 +1,7 @@
 import { packageFlightScope } from "../services/registration/departure";
 import { enrolled, accountPhone } from "../lib/accountPhone";
 import { notifyJourney } from "../services/registration/journeyProgress";
-import { canRestoreSeats, departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { canRestoreSeats, availableFlight, unavailableDeparture } from "../services/registration/departure";
 import { childFareNgn } from "../services/registration/pricing";
 import { normalizePassport } from "../services/registration/normalizers";
 import { passportValidity } from "../services/registration/passportValidity";
@@ -394,11 +394,11 @@ router.post("/bookings", async (req, res) => {
 
       const travelToday = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" }).format(new Date());
       let departure = pkg.departureDate;
+      let departureCity = person.departureCity;
       if (packageDateId) {
-        if (!await departureAvailable(tx, packageId, pkg.type, packageDateId, pilgrimCount + children.length))
-          throw new PackageBookingError(unavailableDeparture);
-        const [flight] = await tx.select({ outbound: packageDatesTable.outbound })
-          .from(packageDatesTable).where(eq(packageDatesTable.id, packageDateId));
+        const flight = await availableFlight(tx, packageId, pkg.type, packageDateId, pilgrimCount + children.length);
+        if (!flight) throw new PackageBookingError(unavailableDeparture);
+        departureCity = flight.city ?? departureCity;
         departure = flight.outbound;
       } else {
         if (pkg.flightRequired) throw new PackageBookingError("Choose a confirmed flight before booking.");
@@ -457,7 +457,7 @@ router.post("/bookings", async (req, res) => {
 
       const reference = () => "RDH-" + randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
       const status = total === 0 ? "confirmed" : "pending";
-      const common = { roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status, amountPaid: "0" } as const;
+      const common = { departureCity, roomPreference: assignedRoom, userId: profile.id, packageId, packageDateId, status, amountPaid: "0" } as const;
       const [booking] = await tx.insert(bookingsTable).values({
         ...person, ...common, id: randomUUID(), reference: reference(), checkoutKey,
         capacityHoldExpiresAt: total > 0 ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,

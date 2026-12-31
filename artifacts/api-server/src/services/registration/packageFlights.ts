@@ -24,10 +24,30 @@ const route = z
       parts[0].toLowerCase() !== parts.at(-1)?.toLowerCase()
     );
   });
+const carrier = z.string().trim().min(2).max(80).regex(/\p{L}/u);
+// A plain carrier keeps all existing routes from older editors. An explicit
+// city identifies one departure without inventing a destination or capacity.
+const origin = (route?: string | null) =>
+  route?.split(/\s*[-–→>]+\s*/)[0]?.trim() ?? "";
 const plan = z.object({
   flightRequired: z.boolean().optional(),
   packageAirlines: z
-    .array(z.string().trim().min(2).max(80).regex(/\p{L}/u))
+    .array(
+      z.union([
+        carrier,
+        z
+          .object({
+            airline: carrier,
+            departureCity: z
+              .string()
+              .trim()
+              .max(60)
+              .regex(/^(?:\p{L}[\p{L}\p{M} .'’]*\p{L})?$/u)
+              .transform((city) => city.replace(/ +/g, " ")),
+          })
+          .strict(),
+      ]),
+    )
     .max(50)
     .optional(),
   flightScheduleIds: z.array(z.string().min(1).max(128)).max(50).optional(),
@@ -84,7 +104,7 @@ export async function saveFlightPlan(
   const input = plan.safeParse(body);
   if (!input.success)
     throw new FlightPlanError(
-      "Check each airline name and any supplied schedule details.",
+      "Check the airline and departure city. Use a city name such as Kano, without a route or flight number.",
     );
   const { flightRequired, flightScheduleIds, newFlights } = input.data;
   const published = pkg.isActive && pkg.status === "active";
@@ -101,28 +121,46 @@ export async function saveFlightPlan(
     (old?.flightScheduleIds != null ? old.flightRequired : air || mentions);
   let ids = flightScheduleIds ?? old?.flightScheduleIds ?? [];
   const names = input.data.packageAirlines;
-  const additions: string[] = [];
+  const additions: { airline: string; city: string }[] = [];
   if (names) {
     if (flightScheduleIds || newFlights.length)
       throw new FlightPlanError("Use either airlines or detailed schedules.");
-    const wanted = new Set(names.map(normal));
-    if (wanted.size !== names.length)
-      throw new FlightPlanError("Enter each airline only once.");
-    // Keep every existing matching ID, including distinct legacy routes and their limits.
-    // Never infer a shared aircraft or reuse an unrelated flight from its dates.
+    const wanted = names.map((row) =>
+      typeof row === "string"
+        ? { airline: row, city: undefined }
+        : { airline: row.airline, city: row.departureCity },
+    );
+    if (
+      wanted.some((f, i) =>
+        wanted
+          .slice(0, i)
+          .some(
+            (other) =>
+              normal(other.airline) === normal(f.airline) &&
+              (!f.city || !other.city || normal(f.city) === normal(other.city)),
+          ),
+      )
+    )
+      throw new FlightPlanError(
+        "Choose a different departure city for each flight on the same airline.",
+      );
     const current = ids.length
       ? await tx.select().from(d).where(inArray(d.id, ids))
       : [];
+    const matches = (f: typeof d.$inferSelect, row: (typeof wanted)[number]) =>
+      normal(f.airline) === normal(row.airline) &&
+      (row.city === undefined ||
+        normal(origin(f.outboundRoute)) === normal(row.city));
     const kept = current.filter(
       (f) =>
         f.outbound === pkg.departureDate &&
         f.returnDate === pkg.returnDate &&
-        wanted.has(normal(f.airline)),
+        wanted.some((row) => matches(f, row)),
     );
     ids = kept.map((f) => f.id);
-    for (const name of names) {
-      if (!kept.some((f) => normal(f.airline) === normal(name)))
-        additions.push(name);
+    for (const row of wanted) {
+      if (!kept.some((f) => matches(f, row)))
+        additions.push({ airline: row.airline, city: row.city || "" });
     }
   }
   const adding = newFlights.length + additions.length;
@@ -255,13 +293,13 @@ export async function saveFlightPlan(
     seen.push(row);
     return row;
   });
-  const simple = additions.map((airline) => ({
+  const simple = additions.map(({ airline, city }) => ({
     id: randomUUID(),
     packageId: pkg.id,
     airline,
     outbound: pkg.departureDate,
     returnDate: pkg.returnDate,
-    outboundRoute: null,
+    outboundRoute: city || null,
     returnRoute: null,
     capacity: null,
   }));
@@ -301,14 +339,13 @@ export async function saveFlightPlan(
     flightRequired: true,
     flightScheduleIds: all.map((f) => f.id),
     airlines: [...new Set(all.map((f) => f.airline!))],
-    ...(all.some((f) => f.outboundRoute)
+    ...(all.some((f) => f.outboundRoute) ||
+    names?.some((f) => typeof f !== "string")
       ? {
           departureCities: [
             ...new Set(
               all.flatMap((f) =>
-                f.outboundRoute
-                  ? [f.outboundRoute.split(/\s*[-–→]\s*/)[0]]
-                  : [],
+                f.outboundRoute ? [origin(f.outboundRoute)] : [],
               ),
             ),
           ],
@@ -338,7 +375,10 @@ export async function awaitingFlight(
   tx: Pick<typeof db, "select">,
   booking: { id: string },
 ) {
-  const [row] = await tx.select({blocked:flightReviewRequired()}).from(b).where(eq(b.id,booking.id));
+  const [row] = await tx
+    .select({ blocked: flightReviewRequired() })
+    .from(b)
+    .where(eq(b.id, booking.id));
   return !row || row.blocked;
 }
 

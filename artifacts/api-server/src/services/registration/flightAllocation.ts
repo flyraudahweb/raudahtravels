@@ -9,7 +9,7 @@ import {
 } from "@workspace/db";
 import { z } from "zod";
 import {
-  departureAvailable,
+  availableFlight,
   packageFlightScope,
   unavailableDeparture,
 } from "./departure";
@@ -187,26 +187,27 @@ export async function allocateFlight(
       .where(eq(p.id, packageId))
       .for("update");
     const seats = input.groups.reduce((sum, g) => sum + g.seats, 0);
-    if (
-      !pkg?.flightRequired ||
-      pkg.status === "archived" ||
-      !(await departureAvailable(tx, packageId, pkg.type, input.flight, seats))
-    )
+    const flight =
+      pkg?.flightRequired &&
+      pkg.status !== "archived" &&
+      (await availableFlight(tx, packageId, pkg.type, input.flight, seats));
+    if (!flight)
       throw new FlightPlanError(
         "Check remaining seats and dates. " + unavailableDeparture,
       );
-    const [flight] = await tx.select().from(d).where(eq(d.id, input.flight));
-    const origin = flight.outboundRoute
-      ?.split(/\s*[-–→]\s*/)[0]
-      .trim()
-      .toLowerCase();
+    const { city } = flight;
+    const origin = city?.toLowerCase();
     if (origin && input.groups.some((g) => g.city && g.city !== origin))
       throw new FlightPlanError(
         "Choose groups departing from the selected city.",
       );
     const updated = await tx
       .update(b)
-      .set({ packageDateId: input.flight, updatedAt: new Date() })
+      .set({
+        packageDateId: input.flight,
+        departureCity: city,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(b.packageId, packageId),

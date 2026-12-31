@@ -1,7 +1,7 @@
 import { duplicateTransfer, duplicateMessage } from "../payments/financeReview";
 import { accountPhone, rolloutStart } from "../../lib/accountPhone";
 import { agentCommission } from "../commissions/rates";
-import { departureAvailable, unavailableDeparture } from "./departure";
+import { availableFlight, unavailableDeparture } from "./departure";
 import { assistedPrice } from "./pricing";
 import { registrationDb as db, registrationTransaction } from "./database";
 import {
@@ -162,7 +162,8 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
 
     if (pkgRow.flight_required && !input.packageDateId)
       throw new RegistrationError("Choose a confirmed flight before booking.", 409);
-    if (input.packageDateId && !await departureAvailable(tx, input.packageId, pkgRow.type, input.packageDateId))
+    const flight = input.packageDateId ? await availableFlight(tx, input.packageId, pkgRow.type, input.packageDateId) : undefined;
+    if (flight === false)
       throw new RegistrationError(unavailableDeparture, 400);
     let price = await assistedPrice(tx, pkgRow.price, pkgRow.pricing_overrides, input.pilgrimType);
     let commissionAmount = 0;
@@ -364,7 +365,7 @@ export async function createBooking(input: CreateBookingInput): Promise<{ bookin
       country: nullify(input.country) as string | undefined,
       city: nullify(input.city) as string | undefined,
       address: nullify(input.address) as string | undefined,
-      departureCity: nullify(input.departureCity) as string | undefined,
+      departureCity: flight?.city ?? nullify(input.departureCity) as string | undefined,
       roomPreference: assignedRoom && parentRoom && !input.specialRequestAddonIds?.length ? parentRoom : assignedRoom,
       specialRequests: nullify(input.specialRequests) as string | undefined,
       specialRequestAddons: resolvedSpecialRequests.addons,

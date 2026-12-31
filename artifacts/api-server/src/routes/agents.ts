@@ -1,6 +1,6 @@
 import { accountPhone, rolloutStart } from "../lib/accountPhone";
 import { agentCommission, commissionRateError } from "../services/commissions/rates";
-import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { availableFlight, unavailableDeparture } from "../services/registration/departure";
 import { assistedPrice, detectPilgrimTypeFromDob } from "../services/registration/pricing";
 import { changeAgentStatus } from "../services/agentStatus";
 import { activeBookingProfile, hasStaffGrant } from "../lib/bookingAccess";
@@ -721,8 +721,9 @@ router.post("/agent/register-client", async (req, res) => {
   async function checkDeparture(tx: Transaction, pkg: typeof packagesTable.$inferSelect) {
     if (pkg.flightRequired && !packageDateId)
       throw new AgentRegistrationError("Choose a confirmed flight before booking.", 409);
-    if (packageDateId && !await departureAvailable(tx, packageId, pkg.type, packageDateId))
-      throw new AgentRegistrationError(unavailableDeparture, 400);
+    const flight = packageDateId ? await availableFlight(tx, packageId, pkg.type, packageDateId) : undefined;
+    if (flight === false) throw new AgentRegistrationError(unavailableDeparture, 400);
+    return flight?.city ?? nullify(departureCity);
   }
   async function validateParent(tx: Transaction) {
     if (!parentBookingId) return;
@@ -769,7 +770,7 @@ router.post("/agent/register-client", async (req, res) => {
           throw new AgentRegistrationError("Package registration is closed", 400);
         if (pkg.capacity && pkg.currentBookings >= pkg.capacity)
           throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
-        await checkDeparture(tx, pkg);
+        const origin = await checkDeparture(tx, pkg);
         let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
         const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
           where: and(
@@ -848,7 +849,7 @@ router.post("/agent/register-client", async (req, res) => {
           maritalStatus: nullify(maritalStatus), levelOfStudy: nullify(levelOfStudy),
           occupation: nullify(occupation), address: nullify(address), city: nullify(city),
           country: nullify(country), roomPreference: assignedRoom,
-          departureCity: nullify(departureCity), specialRequests: nullify(specialRequests),
+          departureCity: origin, specialRequests: nullify(specialRequests),
           specialRequestAddons: resolvedSpecialRequests.addons,
           specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),
           partner: nullify(partner), underCover: nullify(underCover), observation: nullify(observation),
@@ -980,7 +981,7 @@ router.post("/agent/register-client", async (req, res) => {
         throw new AgentRegistrationError("Package is fully booked — no more capacity available", 409);
       }
 
-      await checkDeparture(tx, pkg);
+      const origin = await checkDeparture(tx, pkg);
       // SECURITY: Calculate price inside transaction for atomicity with discount
       let price = await assistedPrice(tx, pkg.price, pkg.pricingOverrides, resolvedPilgrimType);
       const agentDiscount = await tx.query.agentPackageDiscountsTable.findFirst({
@@ -1072,7 +1073,7 @@ router.post("/agent/register-client", async (req, res) => {
         city: nullify(city),
         country: nullify(country),
         roomPreference: assignedRoom,
-        departureCity: nullify(departureCity),
+        departureCity: origin,
         specialRequests: nullify(specialRequests),
         specialRequestAddons: resolvedSpecialRequests.addons,
         specialRequestTotal: (resolvedSpecialRequests.perPilgrimTotalKobo / 100).toFixed(2),

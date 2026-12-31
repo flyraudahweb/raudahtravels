@@ -13,7 +13,7 @@ import { createBooking, RegistrationError } from "../services/registration/Regis
 import { childFareNgn, validateChildInfantPricingSetting } from "../services/registration/pricing";
 import { lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
 import { scheduleAvailability } from "../services/registration/scheduleAvailability";
-import { packageFlightScope, departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { packageFlightScope, availableFlight, unavailableDeparture } from "../services/registration/departure";
 import { CONFIG_KEY, getRegistrationConfig, registrationConfigSchema, secretFields, encryptSetting, redactConfig } from "../services/registration/config";
 import { OTA_WALLET_FUNDING_KEY } from "../services/ota/walletFunding";
 import { assertRegistrationReady } from "../services/registration/readiness";
@@ -975,9 +975,10 @@ router.put("/admin/bookings/:id", async (req, res) => {
             (m) => !m.isArchived && m.status !== "cancelled" && m.packageDateId !== updates.packageDateId,
           );
           const groupSeats = groupMembers.reduce((sum, m) => sum + m.pilgrimCount, 0);
-          if (typeof updates.packageDateId !== "string" || !await departureAvailable(tx, current.packageId, pkg.type, updates.packageDateId, groupSeats)) {
-            throw new PackageUpgradeError(unavailableDeparture, 409);
-          }
+          const flight = typeof updates.packageDateId === "string" &&
+            await availableFlight(tx, current.packageId, pkg.type, updates.packageDateId, groupSeats);
+          if (!flight) throw new PackageUpgradeError(unavailableDeparture, 409);
+          updates.departureCity = flight.city ?? null;
         }
 
         if (hasSpecialRequestUpdate) {
@@ -1044,7 +1045,7 @@ router.put("/admin/bookings/:id", async (req, res) => {
         if (hasPackageDateChange && activeDependants.length > 0) {
           await tx
             .update(bookingsTable)
-            .set({ packageDateId: updates.packageDateId, updatedAt: updates.updatedAt })
+            .set({ packageDateId: updates.packageDateId, departureCity: updates.departureCity, updatedAt: updates.updatedAt })
             .where(inArray(bookingsTable.id, activeDependants.map((d) => d.id)));
         }
         if (updates.roomPreference) {
@@ -1208,11 +1209,13 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
 
       if (nextPackage.flightRequired && !selectedDate)
         throw new PackageUpgradeError("Select a confirmed flight for this package.");
+      let flightCity: string | null | undefined;
       if (selectedDate && (moving || group.some(t => t.packageDateId !== selectedDate))) {
         const seats = group.filter(t => !t.isArchived && t.status !== "cancelled" && t.packageDateId !== selectedDate)
           .reduce((sum, t) => sum + t.pilgrimCount, 0);
-        if (!await departureAvailable(tx, newPackageId, nextPackage.type, selectedDate, seats))
-          throw new PackageUpgradeError(unavailableDeparture);
+        const flight = await availableFlight(tx, newPackageId, nextPackage.type, selectedDate, seats);
+        if (!flight) throw new PackageUpgradeError(unavailableDeparture);
+        flightCity = flight.city ?? null;
       }
 
       const seatDelta = new Map<string, number>();
@@ -1372,7 +1375,7 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
           .set({ currentBookings: sql`greatest(0, ${packagesTable.currentBookings} + ${delta})` })
           .where(eq(packagesTable.id, packageId));
       }
-      const travel = { packageId: newPackageId, packageDateId: selectedDate, updatedAt: new Date() };
+      const travel = { packageId: newPackageId, packageDateId: selectedDate, departureCity: flightCity, updatedAt: new Date() };
       const balanceDue = changingPackage && amountPaid < nextPrice;
       if (children.length)
         await tx.update(bookingsTable).set(travel).where(inArray(bookingsTable.id, children.map(({ id }) => id)));

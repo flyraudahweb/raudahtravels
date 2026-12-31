@@ -57,7 +57,7 @@ export function packageFlightScope(pkg: Trip & {id: string; type: string}) {
 // Call after checking for an existing checkout, inside the booking transaction.
 // Serialize reservations across packages sharing a flight. Count after acquiring
 // the row lock so a waiting transaction sees the previous committed allocation.
-export async function departureAvailable(
+export async function availableFlight(
   tx: Pick<typeof db, "select">,
   packageId: string,
   packageType: string,
@@ -74,7 +74,15 @@ export async function departureAvailable(
     flightRequired: packagesTable.flightRequired, flightScheduleIds: packagesTable.flightScheduleIds,
   }).from(packagesTable).where(eq(packagesTable.id, packageId));
   if (!pkg || (!explicitFlights(pkg) && !flight.packageId && packageType !== "umrah") || !allowsFlight(pkg, flight)) return false;
-  return fitsDeparture(tx, dateId, flight.capacity, seats);
+  if (!await fitsDeparture(tx, dateId, flight.capacity, seats)) return false;
+  return {
+    outbound: flight.outbound,
+    city: flight.outboundRoute?.split(/\s*[-–→>]+\s*/)[0]?.trim() || undefined,
+  };
+}
+
+export async function departureAvailable(...args: Parameters<typeof availableFlight>) {
+  return Boolean(await availableFlight(...args));
 }
 
 async function fitsDeparture(tx: Pick<typeof db, "select">, dateId: string, capacity: number | null, seats: number) {

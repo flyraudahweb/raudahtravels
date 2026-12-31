@@ -21,16 +21,60 @@ export type FlightPackage = TravelPackage & {
 };
 export const needsAir = (type: string) =>
   type === "umrah" || type === "hajj" || type.includes("ticket");
-export function initialAirlines(pkg?: FlightPackage) {
-  const linked = pkg?.flightScheduleIds?.length ? pkg.airlines : undefined;
-  return linked?.length ? [...linked] : [""];
+type AirlineRow = {
+  airline: string;
+  city: string;
+  originalCity?: string;
+  detailed?: boolean;
+};
+const blank = () => ({ airline: "", city: "" });
+export function initialAirlines(pkg?: FlightPackage): AirlineRow[] {
+  if (!pkg?.flightScheduleIds?.length) return [blank()];
+  const rows =
+    pkg.packageDates?.filter((f) => pkg.flightScheduleIds?.includes(f.id)) ??
+    [];
+  // Closed or historic schedules can be absent from the open date list.
+  // Keep these using the legacy carrier-only update instead of dropping routes.
+  if (rows.length !== pkg.flightScheduleIds.length) {
+    return pkg.airlines?.length
+      ? pkg.airlines.map((airline) => ({ airline, city: "", detailed: true }))
+      : [blank()];
+  }
+  const unique = new Map<string, AirlineRow>();
+  for (const f of rows) {
+    const airline = f.airline || "";
+    const city = f.outboundRoute?.split(/\s*[-–→>]+\s*/)[0]?.trim() || "";
+    const key = JSON.stringify([airline, city]);
+    unique.set(key, {
+      airline,
+      city,
+      originalCity: city,
+      detailed: !!(
+        unique.get(key)?.detailed ||
+        f.returnRoute ||
+        (f.outboundRoute !== city && f.outboundRoute)
+      ),
+    });
+  }
+  return [...unique.values()];
 }
 
-export function airlineFields(pkg: FlightPackage | undefined, names: string[]) {
+export function airlineFields(
+  pkg: FlightPackage | undefined,
+  names: AirlineRow[],
+) {
   return {
     expectedFlightIds: pkg?.flightScheduleIds,
     expectedTravelDates: pkg ? [pkg.departureDate, pkg.returnDate] : undefined,
-    packageAirlines: names.map((n) => n.trim()).filter(Boolean),
+    packageAirlines: names
+      .filter((n) => n.airline.trim())
+      .map((row) => {
+        const airline = row.airline.trim();
+        const departureCity = row.city.trim();
+        return departureCity || row.originalCity
+          ? { airline, departureCity }
+          : airline;
+      }),
   };
 }
 
@@ -53,25 +97,22 @@ export function FlightPlan({
   names,
   change,
   missing,
+  cities,
 }: {
-  names: string[];
-  change: (names: string[]) => void;
+  cities: string[];
+  names: AirlineRow[];
+  change: (names: AirlineRow[]) => void;
   missing: boolean;
 }) {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label
-          htmlFor="package-airline-0"
-          className="text-sm font-bold text-[#334155]"
-        >
-          Airline
-        </label>
+        <span className="text-sm font-bold text-[#334155]">Departures</span>
         {names.length < 50 && (
           <button
             type="button"
             className="inline-flex items-center gap-1 text-xs font-bold text-[#2D3199] hover:underline"
-            onClick={() => change([...names, ""])}
+            onClick={() => change([...names, blank()])}
           >
             <Plus size={14} />
             Add another airline
@@ -92,27 +133,79 @@ export function FlightPlan({
           <option key={name} value={name} />
         ))}
       </datalist>
-      {names.map((name, i) => (
-        <div key={i} className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1">
-            <Plane
-              className="absolute left-3 top-3 text-[#2D3199]"
-              size={17}
-              aria-hidden
-            />
-            <Input
-              id={`package-airline-${i}`}
-              aria-label={i ? `Airline ${i + 1}` : "Airline"}
-              className="rounded-xl pl-10 h-11"
-              list="package-airlines"
-              placeholder="Choose or type an airline"
-              maxLength={80}
-              minLength={2}
-              value={name}
-              onChange={(e) =>
-                change(names.map((v, j) => (j === i ? e.target.value : v)))
-              }
-            />
+      <datalist id="departure-cities">
+        {[
+          ...new Set(
+            [
+              "Kano",
+              "Abuja",
+              "Lagos",
+              "Kaduna",
+              "Sokoto",
+              "Maiduguri",
+              "Ilorin",
+              "Port Harcourt",
+              ...cities,
+            ].filter(Boolean),
+          ),
+        ].map((city) => (
+          <option key={city} value={city} />
+        ))}
+      </datalist>
+      {names.map((row, i) => (
+        <div key={i} className="flex items-end gap-1">
+          <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">
+            <label className="min-w-0 text-xs font-semibold text-slate-700">
+              Airline
+              <span className="relative mt-1 block">
+                <Plane
+                  className="absolute left-3 top-3 text-[#2D3199]"
+                  size={17}
+                  aria-hidden
+                />
+                <Input
+                  id={`package-airline-${i}`}
+                  aria-label={i ? `Airline ${i + 1}` : "Airline"}
+                  className="rounded-xl pl-10 h-11 font-normal"
+                  list="package-airlines"
+                  placeholder="Choose or type an airline"
+                  maxLength={80}
+                  minLength={2}
+                  required={!!row.city.trim()}
+                  value={row.airline}
+                  onChange={(e) =>
+                    change(
+                      names.map((v, j) =>
+                        j === i ? { ...v, airline: e.target.value } : v,
+                      ),
+                    )
+                  }
+                />
+              </span>
+            </label>
+            <label className="min-w-0 text-xs font-semibold text-slate-700">
+              Departure city
+              <Input
+                aria-label={i ? `Departure city ${i + 1}` : "Departure city"}
+                list="departure-cities"
+                className="mt-1 h-11 rounded-xl font-normal"
+                placeholder={
+                  row.detailed ? "Existing routes" : "Choose or type a city"
+                }
+                autoComplete="off"
+                value={row.city}
+                readOnly={row.detailed}
+                maxLength={60}
+                minLength={2}
+                onChange={(e) =>
+                  change(
+                    names.map((v, j) =>
+                      j === i ? { ...v, city: e.target.value } : v,
+                    ),
+                  )
+                }
+              />
+            </label>
           </div>
           {names.length > 1 && (
             <button
@@ -142,12 +235,14 @@ export function FlightPlan({
 }
 
 export function EditAirlines({
+  cities,
   pkg,
   close,
   saved,
 }: {
   pkg: FlightPackage;
   close: () => void;
+  cities: string[];
   saved: () => void;
 }) {
   const [names, change] = useState(() => initialAirlines(pkg));
@@ -167,7 +262,7 @@ export function EditAirlines({
         if (!busy && !open) close();
       }}
     >
-      <DialogContent className="max-h-[88dvh] overflow-y-auto rounded-3xl sm:max-w-md">
+      <DialogContent className="max-h-[88dvh] overflow-y-auto rounded-3xl sm:max-w-xl">
         <DialogTitle>
           {pkg.flightScheduleIds?.length ? "Edit airline" : "Add airline"}
         </DialogTitle>
@@ -205,6 +300,7 @@ export function EditAirlines({
         >
           <fieldset disabled={busy}>
             <FlightPlan
+              cities={cities}
               names={names}
               change={(v) => {
                 change(v);

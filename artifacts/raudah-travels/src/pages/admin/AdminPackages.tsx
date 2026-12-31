@@ -88,7 +88,7 @@ function PackageWriter({form,id,apply}:{form:PackageForm;id?:string;apply:(value
   </div>
 }
 
-function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose: () => void; initial?: FlightPackage }) {
+function PackageFormDialog({ open, onClose, initial, cities }: { cities: string[]; open: boolean; onClose: () => void; initial?: FlightPackage }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const createPackage = useCreatePackage();
@@ -123,7 +123,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
     setForm(f => ({ ...f, [k]: e.target.value }));
 
   const required = needsAir(form.type);
-  const missing = required && published && !airlines.some(name=>name.trim());
+  const missing = required && published && !airlines.some(row=>row.airline.trim());
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (missing || submitLockRef.current || createPackage.isPending || updatePackage.isPending) return;
@@ -239,7 +239,7 @@ function PackageFormDialog({ open, onClose, initial }: { open: boolean; onClose:
               <Input type="date" value={form.returnDate} onChange={set("returnDate")} required className="mt-1.5 rounded-xl" />
             </div>
             <div className="sm:col-span-2">
-              {required && <div className="mb-4"><FlightPlan names={airlines} change={setAirlines} missing={missing}/></div>}
+              {required && <div className="mb-4"><FlightPlan cities={cities} names={airlines} change={setAirlines} missing={missing}/></div>}
               <Label className="text-sm font-bold text-[#334155]">Description</Label>
               <Textarea value={form.description} onChange={set("description")} rows={3} required className="mt-1.5 rounded-xl" />
               <PackageWriter form={form} id={initial?.id} apply={description=>setForm(prev=>({...prev,description}))}/>
@@ -814,6 +814,7 @@ export default function AdminPackages() {
   const [tab, setTab] = useState<"active" | "archived">("active");
 
   const allPackages = data?.packages || [];
+  const cities = allPackages.filter(p => p.status !== "archived").flatMap(p => p.departureCities ?? []);
   const packages = allPackages.filter(p => tab === "archived" ? p.status === "archived" : p.status !== "archived");
 
   const handleDelete = (id: string) => {
@@ -871,15 +872,15 @@ export default function AdminPackages() {
         </div>
       </div>
 
-      {createOpen && <PackageFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />}
-      {airlineEdit && <EditAirlines pkg={airlineEdit} close={()=>setAirlineEdit(undefined)} saved={()=>{
+      {createOpen && <PackageFormDialog cities={cities} open={createOpen} onClose={() => setCreateOpen(false)} />}
+      {airlineEdit && <EditAirlines cities={cities} pkg={airlineEdit} close={()=>setAirlineEdit(undefined)} saved={()=>{
         invalidatePackageRelatedQueries(qc);
         setAirlineEdit(undefined);
         toast({title:"Airline saved"});
       }}/>}
       {allocate && <AllocateFlights pkg={allocate} close={()=>setAllocate(undefined)}/>}
       <GlobalPackageDatesDialog packages={allPackages.filter(p=>p.status!=="archived" && needsAir(p.type))} edit={setAirlineEdit} open={datesOpen} onClose={() => setDatesOpen(false)} />
-      {editing && <PackageFormDialog open={!!editing} onClose={() => setEditing(null)} initial={editing} />}
+      {editing && <PackageFormDialog cities={cities} open={!!editing} onClose={() => setEditing(null)} initial={editing} />}
       {statsFor && <PackageStatsDialog pkg={statsFor} onClose={() => setStatsFor(null)} />}
 
       {/* Stats row */}
