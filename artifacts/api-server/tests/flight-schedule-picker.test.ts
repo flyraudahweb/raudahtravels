@@ -9,6 +9,9 @@ it("shows the package window without inventing a flight or a missing return", ()
   const trip = { departureDate: "2027-01-19", returnDate: "2027-02-02" };
   act(() => root.render(h(PackageTravelDates, { trip })));
   expect(document.body.textContent).toContain("19 Jan 2027 – 2 Feb 2027");
+  expect(document.body.textContent).not.toContain("Flight details pending");
+  act(() => root.render(h(PackageTravelDates, { trip: { ...trip, inclusions: ["Return Flights"] } })));
+  expect(document.body.textContent).toContain("Flight details pending");
   act(() => root.render(h(PackageTravelDates, { trip: { ...trip, returnDate: null } })));
   expect(document.body.textContent).toContain("Departure");
   expect(document.body.textContent).not.toContain("2 Feb");

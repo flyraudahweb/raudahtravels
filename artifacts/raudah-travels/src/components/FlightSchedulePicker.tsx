@@ -29,7 +29,7 @@ function calendarDate(value?: string | null) {
 }
 
 export function PackageTravelDates({ trip }: {
-  trip?: { departureDate?: string | null; returnDate?: string | null } | null;
+  trip?: { departureDate?: string | null; returnDate?: string | null; inclusions?: string[] | null } | null;
 }) {
   const start = calendarDate(trip?.departureDate);
   const end = calendarDate(trip?.returnDate);
@@ -39,6 +39,9 @@ export function PackageTravelDates({ trip }: {
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
       <span className="text-muted-foreground">{range ? "Package dates" : "Departure"}</span>
       <span className="font-medium">{dateLabel.format(start)}{range && ` – ${dateLabel.format(end)}`}</span>
+      {trip?.inclusions?.some(item => /\bflights?\b/i.test(item)) && (
+        <span className="basis-full text-xs font-semibold text-[#2D3199]">Flight details pending</span>
+      )}
     </div>
   );
 }

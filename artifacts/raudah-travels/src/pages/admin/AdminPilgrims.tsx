@@ -1,6 +1,6 @@
 import { RecordPanel } from "@/components/admin/RecordPanel";
 import { portraitCrop, portraitAspect, portraitUrl, preparePrintedPortraits } from "@/lib/portrait";
-import FlightSchedulePicker from "@/components/FlightSchedulePicker";
+import FlightSchedulePicker, { PackageTravelDates } from "@/components/FlightSchedulePicker";
 import { useBookingSchedule } from "@/lib/package-registration";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -99,6 +99,7 @@ type PilgrimRow = {
   country?: string | null;
   city?: string | null;
   isArchived?: boolean;
+  parentBookingId?: string | null;
   archiveReason?: string | null;
   address?: string | null;
   placeOfBirth?: string | null;
@@ -272,6 +273,8 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   const passportInputRef = useRef<HTMLInputElement>(null);
 
   // Package upgrade state
+  const packageRequest = useRef(0);
+  const [flightOnly, setFlightOnly] = useState(false);
   const [showPackageUpgrade, setShowPackageUpgrade] = useState(false);
   const [availablePackages, setAvailablePackages] = useState<any[]>([]);
   const [selectedNewPkg, setSelectedNewPkg] = useState<string>("");
@@ -480,15 +483,29 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
   };
 
   // ── Package upgrade helpers ──
-  const openPackageUpgrade = async () => {
-    setLoadingPkgs(true); setShowPackageUpgrade(true); setSelectedNewPkg(""); setSelectedNewDate("");
+  const openPackageUpgrade = async (assignOnly = false) => {
+    const request = ++packageRequest.current;
+    setFlightOnly(assignOnly);
+    setAvailablePackages([]);
+    setLoadingPkgs(true);
+    setShowPackageUpgrade(true);
+    setSelectedNewPkg(assignOnly ? pilgrim.package?.id || "" : "");
+    setSelectedNewDate("");
     try {
-      const res = await fetch("/api/packages", { credentials: "include" });
+      const path = assignOnly ? `/api/admin/bookings/${pilgrim.id}/available-flights` : "/api/packages";
+      const res = await fetch(path, { credentials: "include" });
       const data = await res.json();
-      const pkgs = (data.packages || data || []).filter((p: any) => p.status === "active" || p.isActive);
-      setAvailablePackages(pkgs);
-    } catch { toast({ title: "Failed to load packages", variant: "destructive" }); }
-    finally { setLoadingPkgs(false); }
+      if (request !== packageRequest.current) return;
+      if (!res.ok) throw new Error(data.error || "Unable to load package details.");
+      if (assignOnly && data.id !== pilgrim.package?.id) throw new Error("The package changed. Refresh the booking.");
+      setAvailablePackages(assignOnly ? [data] : (data.packages || data || []).filter((p: any) => p.status === "active" || p.isActive));
+    } catch (error) {
+      if (request !== packageRequest.current) return;
+      setShowPackageUpgrade(false);
+      toast({ title: error instanceof Error ? error.message : "Failed to load packages", variant: "destructive" });
+    } finally {
+      if (request === packageRequest.current) setLoadingPkgs(false);
+    }
   };
 
   // Use the dates embedded in the selected package. A late response from a
@@ -500,19 +517,22 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
     setSelectedNewDate("");
   };
 
-  const invalidUpgradeFlight = !!selectedNewDate && !upgradeSchedule.valid(selectedNewDate);
+  const invalidUpgradeFlight = flightOnly
+    ? !selectedNewDate || !upgradeSchedule.valid(selectedNewDate)
+    : !!selectedNewDate && !upgradeSchedule.valid(selectedNewDate);
   const handleUpgradeConfirm = async () => {
     if (!selectedNewPkg || isUpgrading || invalidUpgradeFlight) return;
     setIsUpgrading(true);
     try {
       const res = await fetch(`/api/admin/bookings/${pilgrim.id}/upgrade-package`, {
         method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
-        body: JSON.stringify({ newPackageId: selectedNewPkg, newPackageDateId: selectedNewDate || null }),
+        body: JSON.stringify({ newPackageId: selectedNewPkg, newPackageDateId: selectedNewDate || null, ...(flightOnly && { assignFlightOnly: true }) }),
       });
       if (!res.ok) { const err = await res.json().catch(() => ({ error: "Failed" })); throw new Error(err.error || "Failed to change package"); }
       const result = await res.json();
       const diff = result.priceDifference;
-      if (diff > 0) toast({ title: `Package upgraded! ₦${diff.toLocaleString()} extra payment pending.` });
+      if (flightOnly) toast({ title: "Flight assigned", description: "Package and payment are unchanged." });
+      else if (diff > 0) toast({ title: `Package upgraded! ₦${diff.toLocaleString()} extra payment pending.` });
       else if (diff < 0) toast({ title: `Package changed. Total price reduced by ₦${Math.abs(diff).toLocaleString()}.` });
       else toast({ title: "Package dates updated successfully" });
       qc.invalidateQueries({ queryKey: ["admin-pilgrims"] });
@@ -898,8 +918,14 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
                   </button>
                 )}
 
-                {/* Change Package button */}
-                <button onClick={openPackageUpgrade}
+                {!pilgrim.packageDate && !pilgrim.parentBookingId && !pilgrim.isArchived &&
+                  pilgrim.package && pilgrim.package.type !== "visa_only" && ["pending", "confirmed"].includes(pilgrim.status) && (
+                  <button onClick={() => openPackageUpgrade(true)}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-[#F8F9FF] border border-[#2D3199] text-[#2D3199] text-sm font-bold rounded-2xl">
+                    <Plane className="w-4 h-4" /> Assign flight
+                  </button>
+                )}
+                <button onClick={() => openPackageUpgrade()}
                   className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-[#2D3199] hover:bg-[#1C1F66] text-white text-sm font-bold rounded-2xl transition-colors shadow-sm">
                   <ArrowLeftRight className="w-4 h-4" /> Change / Upgrade Package
                 </button>
@@ -1338,10 +1364,11 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
       </Dialog>
 
       {/* ── Package Upgrade Dialog ── */}
-      <Dialog open={showPackageUpgrade} onOpenChange={setShowPackageUpgrade}>
+      <Dialog open={showPackageUpgrade} onOpenChange={open => { if (!isUpgrading) setShowPackageUpgrade(open); }}>
         <DialogContent aria-describedby={undefined} className="sm:max-w-2xl max-h-[85vh] overflow-hidden rounded-3xl p-0 flex flex-col">
           <DialogTitle className="px-6 pt-6 pb-4 border-b border-[#F1F5F9] font-black text-[#0F172A] flex items-center gap-2">
-            <ArrowLeftRight className="w-5 h-5 text-[#2D3199]" /> Change / Upgrade Package
+            {flightOnly ? <><Plane className="w-5 h-5 text-[#2D3199]" /> Assign flight</> :
+              <><ArrowLeftRight className="w-5 h-5 text-[#2D3199]" /> Change / Upgrade Package</>}
           </DialogTitle>
           <div className="px-6 py-2 bg-[#F8F9FF] border-b border-[#E2E8F0]">
             <p className="text-xs text-[#64748B]">Current: <strong className="text-[#0F172A]">{pilgrim.package?.name}</strong> · ₦{pilgrim.totalPrice.toLocaleString()}</p>
@@ -1349,6 +1376,14 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
           <div className="flex-1 overflow-y-auto p-6 space-y-3">
             {loadingPkgs ? (
               <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-[#2D3199]" /></div>
+            ) : flightOnly ? (
+              <div className="space-y-3">
+                <PackageTravelDates trip={availablePackages[0]} />
+                <p className="text-sm text-slate-600">{upgradeSchedule.available.length
+                  ? "This assigns the flight to the booking group. The package price stays the same."
+                  : upgradeSchedule.required ? "No seats are available on the matching flights."
+                  : "No matching flight yet. Add a flight with the correct dates in Packages → Flight Schedules."}</p>
+              </div>
             ) : availablePackages.length === 0 ? (
               <p className="text-sm text-[#94A3B8] text-center py-8">No packages available</p>
             ) : (
@@ -1385,16 +1420,16 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             )}
 
             {/* Date selection for selected package */}
-            {selectedNewPkg && (upgradeSchedule.required || selectedNewDate) && (
+            {selectedNewPkg && (!flightOnly || upgradeSchedule.available.length > 0) && (upgradeSchedule.required || selectedNewDate) && (
               <div className="mt-4 rounded-2xl border border-[#E2E8F0] bg-[#F8F9FF] p-4">
                 <FlightSchedulePicker key={selectedNewPkg} dates={upgradeSchedule.available} unavailableCities={upgradeSchedule.unavailableCities} value={selectedNewDate}
-                  onChange={setSelectedNewDate} optional />
-                {!selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
+                  onChange={setSelectedNewDate} optional={!flightOnly} />
+                {!flightOnly && !selectedNewDate && <p className="mt-2 text-xs text-slate-600">Leave blank to change packages without assigning a flight.</p>}
               </div>
             )}
 
             {/* Price difference warning */}
-            {selectedNewPkg && (() => {
+            {!flightOnly && selectedNewPkg && (() => {
               const newPkg = availablePackages.find((p: any) => p.id === selectedNewPkg);
               if (!newPkg) return null;
               const diff = Number(newPkg.price) - pilgrim.totalPrice;
@@ -1428,12 +1463,12 @@ function PilgrimDetailDialog({ pilgrim, onClose }: { pilgrim: PilgrimRow; onClos
             })()}
           </div>
           <div className="px-6 pb-5 pt-3 border-t border-[#F1F5F9] flex gap-3">
-            <button onClick={() => setShowPackageUpgrade(false)}
+            <button disabled={isUpgrading} onClick={() => setShowPackageUpgrade(false)}
               className="flex-1 py-2.5 rounded-xl border border-[#DCE3F0] text-[#64748B] text-sm font-bold hover:bg-[#F8FAFC] transition-colors">Cancel</button>
             <button onClick={handleUpgradeConfirm}
-              disabled={!selectedNewPkg || isUpgrading || invalidUpgradeFlight || selectedNewPkg === pilgrim.package?.id}
+              disabled={!selectedNewPkg || isUpgrading || invalidUpgradeFlight || (!flightOnly && selectedNewPkg === pilgrim.package?.id)}
               className="flex-1 py-2.5 rounded-xl bg-[#2D3199] hover:bg-[#1C1F66] text-white text-sm font-bold transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
-              {isUpgrading ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</> : <><ArrowLeftRight className="w-4 h-4" /> Confirm Change</>}
+              {isUpgrading ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</> : <>{flightOnly ? "Confirm flight" : "Confirm Change"}</>}
             </button>
           </div>
         </DialogContent>

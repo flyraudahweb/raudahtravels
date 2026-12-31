@@ -10,7 +10,8 @@ import { createNotification } from "../utils/notify.js";
 import { createBooking, RegistrationError } from "../services/registration/RegistrationService";
 import { childFareNgn, validateChildInfantPricingSetting } from "../services/registration/pricing";
 import { lookupPassportRegistrationHistory } from "../services/registration/DuplicateDetectionService";
-import { departureAvailable, unavailableDeparture } from "../services/registration/departure";
+import { scheduleAvailability } from "../services/registration/scheduleAvailability";
+import { packageFlightScope, departureAvailable, unavailableDeparture } from "../services/registration/departure";
 import { CONFIG_KEY, getRegistrationConfig, registrationConfigSchema, secretFields, encryptSetting, redactConfig } from "../services/registration/config";
 import { OTA_WALLET_FUNDING_KEY } from "../services/ota/walletFunding";
 import { assertRegistrationReady } from "../services/registration/readiness";
@@ -942,6 +943,7 @@ router.put("/admin/bookings/:id", async (req, res) => {
 
     const hasPackageDateChange =
       "packageDateId" in updates && updates.packageDateId !== booking.packageDateId;
+    if (!hasPackageDateChange) delete updates.packageDateId;
 
     let updated: typeof bookingsTable.$inferSelect;
     if (hasSpecialRequestUpdate || hasPackageDateChange) {
@@ -949,6 +951,8 @@ router.put("/admin/bookings/:id", async (req, res) => {
         const [current] = await tx.select().from(bookingsTable)
           .where(eq(bookingsTable.id, bookingId)).for("update");
         if (!current) throw new PackageUpgradeError("Booking not found", 404);
+        if (hasPackageDateChange && (current.packageId !== booking.packageId || current.packageDateId !== booking.packageDateId))
+          throw new PackageUpgradeError("The booking changed. Refresh before assigning a flight.");
         const dependants = await tx
           .select()
           .from(bookingsTable)
@@ -1099,6 +1103,37 @@ class PackageUpgradeError extends Error {
   constructor(message: string, readonly status = 409) { super(message); }
 }
 
+// Reserved passengers already count against package capacity. Only the
+// flight's remaining seats matter when assigning their first schedule.
+router.get("/admin/bookings/:id/available-flights", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const booking = await db.query.bookingsTable.findFirst({ where: eq(bookingsTable.id, req.params.id) });
+  if (!booking) return res.status(404).json({ error: "Booking not found" });
+  if (booking.parentBookingId || booking.packageDateId || booking.isArchived || !["pending", "confirmed"].includes(booking.status))
+    return res.status(409).json({ error: "Refresh the main booking to check its current flight." });
+  const pkg = await db.query.packagesTable.findFirst({ where: eq(packagesTable.id, booking.packageId) });
+  if (!pkg) return res.status(404).json({ error: "Package not found" });
+  const dates = packageDatesTable;
+  const flights = await db.select().from(dates).where(and(
+    packageFlightScope(pkg), eq(dates.status, "open"),
+    sql`${dates.outbound} >= (now() AT TIME ZONE 'Africa/Lagos')::date`,
+    sql`${dates.returnDate} >= ${dates.outbound}`,
+  )).orderBy(dates.outbound);
+  const places = await scheduleAvailability(db, flights, "existing-booking");
+  const [children] = await db.select({
+    seats: sql<number>`coalesce(sum(${bookingsTable.pilgrimCount}), 0)`.mapWith(Number),
+  }).from(bookingsTable).where(and(packageDependants(booking),
+    eq(bookingsTable.isArchived, false), ne(bookingsTable.status, "cancelled")));
+  const requiredSeats = booking.pilgrimCount + children.seats;
+  return res.json({
+    id: pkg.id, type: pkg.type, departureDate: pkg.departureDate, returnDate: pkg.returnDate,
+    packageDates: flights.map(flight => {
+      const result = places(pkg, flight);
+      return "placesLeft" in result && Number(result.placesLeft) < requiredSeats ? { ...result, placesLeft: 0 } : result;
+    }),
+  });
+});
+
 router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
   const { userId: clerkUserId } = getAuth(req);
   if (!clerkUserId) return res.status(401).json({ error: "Unauthorized" });
@@ -1129,6 +1164,8 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
       const group = [booking, ...children];
       const changingPackage = booking.packageId !== newPackageId;
       const moving = group.some((traveller) => traveller.packageId !== newPackageId);
+      if (req.body.assignFlightOnly === true && (moving || !newPackageDateId || group.some(t => t.packageDateId)))
+        throw new PackageUpgradeError("The booking or flight changed. Refresh before assigning a flight.");
       if (moving && !await retireExpiredPackageCheckouts(tx, group.map(({ id }) => id)))
         throw new PackageUpgradeError("Resolve the open Paystack payment before changing packages.");
       const selectedDate = newPackageDateId === undefined
@@ -1356,7 +1393,12 @@ router.post("/admin/bookings/:id/upgrade-package", async (req, res) => {
     });
 
     const { saved, payment, priceDifference, commission, oldPackage, nextPackage, changed } = result;
-    if (changed) {
+    if (changed && req.body.assignFlightOnly === true) {
+      await db.insert(userActivityTable).values({
+        id: randomUUID(), userId: caller.id, eventType: "flight_assigned", bookingId,
+        metadata: { actorName: caller.fullName, actorRole: caller.role, packageId: newPackageId, packageDateId: newPackageDateId },
+      }).catch(() => {});
+    } else if (changed) {
       await db.insert(userActivityTable).values({
         id: randomUUID(), userId: caller.id, eventType: "package_changed", bookingId,
         metadata: { actorName: caller.fullName, actorRole: caller.role, targetName: saved.fullName,

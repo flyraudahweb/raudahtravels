@@ -48,7 +48,7 @@ export async function bookingSlipPdf(id: string, access: Access) {
     pkg: {
       name: packagesTable.name, type: packagesTable.type, category: packagesTable.category,
       departureDate: packagesTable.departureDate, returnDate: packagesTable.returnDate,
-      durationDays: packagesTable.durationDays, inclusions: packagesTable.inclusions, airlines: packagesTable.airlines,
+      durationDays: packagesTable.durationDays, inclusions: packagesTable.inclusions,
     },
     flight: {
       outbound: packageDatesTable.outbound, returnDate: packageDatesTable.returnDate,
@@ -85,7 +85,7 @@ export async function bookingSlipPdf(id: string, access: Access) {
     departure: formatShortTravelDate(summary.departureDate), returnDate: formatShortTravelDate(summary.returnDate),
     durationDays: summary.durationDays, roomType: summary.roomType,
     route: [row.flight?.route, row.flight?.back].filter(Boolean).join(" / "),
-    airline: row.flight?.airline || (row.pkg.airlines.length === 1 ? row.pkg.airlines[0] : null),
+    airline: row.flight?.airline || (summary.flightDetailsPending ? "Flight details pending" : null),
     packageIncludes: row.pkg.inclusions.filter(Boolean).join(" • "),
     upgrades: parseBookingSpecialRequestSnapshots(row.specialRequestAddons).map(a => a.name).join(" • "),
     verificationUrl: receiptVerificationUrl(id), contact,

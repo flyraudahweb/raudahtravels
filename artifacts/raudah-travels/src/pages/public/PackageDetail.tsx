@@ -184,6 +184,9 @@ export default function PackageDetail() {
                 <h2 className="text-2xl font-bold text-slate-900 mb-5">
                   Schedule
                 </h2>
+                {!pkg.packageDates?.length && pkg.inclusions.some(item => /\bflights?\b/i.test(item)) && (
+                  <p className="mb-3 text-sm font-semibold text-primary">Flight details pending. These are your package dates.</p>
+                )}
                 <div className="flex flex-col md:flex-row gap-6">
                   <Card className="flex-1 bg-muted/50 border-none">
                     <CardContent className="p-6 flex flex-col items-center text-center">

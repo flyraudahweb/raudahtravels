@@ -5078,6 +5078,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     });
     await waTurn(edgeWa, "", "image");
     await waTurn(edgeWa, "08037778899");
+    await dbModule.pool.query("UPDATE packages SET inclusions = ARRAY['Return Flights']");
     await waTurn(edgeWa, "1."); // dotted package pick
     await waTurn(edgeWa, "2."); // dotted Final Check button -> Special Request picker
     mocks.twilioSend.mockClear();
@@ -5092,6 +5093,7 @@ describe("real PostgreSQL + Express E2E layer", () => {
     expect(edgeFinal).toContain("Final Check");
     expect(edgeFinal).toMatch(/Package dates: \d+ \w+ \d{4} – \d+ \w+ \d{4}/);
     expect(edgeFinal).not.toContain("Flight Schedule:");
+    expect(edgeFinal).toContain("Flight details pending");
     expect(edgeFinal).toContain("Wheelchair Assistance (Included)");
     expect(edgeFinal).not.toContain("Price on request");
 
@@ -5678,6 +5680,27 @@ describe("real PostgreSQL + Express E2E layer", () => {
       await dbModule.pool.query("SELECT title FROM notifications WHERE user_id = $1", [onlineUserId])
     ).rows;
     expect(notifAfter.some((n: any) => String(n.title).includes("Booking Cancelled"))).toBe(true);
+  });
+
+  it("keeps unrelated flights off WhatsApp and distinguishes sold out from pending", async () => {
+    await dbModule.pool.query(
+      "UPDATE packages SET name='Umrah Tier 1 - 19th January', departure_date='2090-01-19', return_date='2090-02-02' WHERE id=$1",
+      [packageIds[0]],
+    );
+    await dbModule.pool.query(
+      `INSERT INTO package_dates (id, outbound, return_date, airline, status, capacity)
+       VALUES ($1, '2090-01-05', '2090-01-19', 'Wrong airline', 'open', 5),
+              ($2, '2090-01-19', '2090-02-02', 'Booked airline', 'open', 0)`,
+      [randomUUID(), randomUUID()],
+    );
+    const sender = "2348077112299";
+    await waTurn(sender, "Hi");
+    await waTurn(sender, "Example Traveller");
+    await waTurn(sender, "08077112299");
+    await waTurn(sender, "Umrah Tier 1 - 19th January");
+    const soldOut = String(mocks.twilioSend.mock.calls.at(-1)?.[1]?.text || "");
+    expect(soldOut).not.toContain("Wrong airline");
+    expect(soldOut).toContain("No listed departure has enough places");
   });
 
   it("supports Flight Schedule selection on WhatsApp & Telegram (pagination, sole confirmation, edit flight, stale guard, deep-link, and review approval)", async () => {

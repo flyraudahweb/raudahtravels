@@ -274,6 +274,9 @@ function PaymentPage({ bookingId, reference }: { bookingId: string; reference: s
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-primary truncate">{(booking as any).package?.name ?? "Package"}</h3>
               <p className="text-sm break-words">{[saved?.fullName, saved?.reference].filter(Boolean).join(" · ")}</p>
+              {!saved?.packageDate && booking.package?.inclusions?.some(item => /\bflights?\b/i.test(item)) && (
+                <p className="text-sm font-semibold text-primary">Flight details pending</p>
+              )}
               {saved?.packageDate?.outboundRoute && <p className="text-sm">{saved.packageDate.outboundRoute}</p>}
               <div className="flex flex-wrap gap-3 text-sm text-muted-foreground mt-1">
                 <span className="flex items-center gap-1"><CalendarDays className="w-3.5 h-3.5" />

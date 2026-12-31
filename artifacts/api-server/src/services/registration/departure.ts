@@ -1,5 +1,5 @@
 import { type db, packagesTable, packageDatesTable, bookingsTable as bookings } from "@workspace/db";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 // Package departures are date-only values for the Nigerian departure city.
 const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lagos" });
@@ -12,19 +12,23 @@ type Trip = { name: string; departureDate: string; returnDate: string };
 function fixedWindow(pkg: Trip) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(pkg.departureDate) || !/^\d{4}-\d{2}-\d{2}$/.test(pkg.returnDate)) return false;
   const [, month, day] = pkg.departureDate.split("-").map(Number);
-  const title = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\b/i.exec(pkg.name.trim());
-  return !!title && Number(title[1]) === day &&
-    title[2].toLowerCase() === "january february march april may june july august september october november december".split(" ")[month - 1];
+  const monthName = "january february march april may june july august september october november december".split(" ")[month - 1];
+  return Array.from(pkg.name.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\b/gi))
+    .some(([, d, m]) => Number(d) === day && m.toLowerCase() === monthName);
 }
 
-export function matchesSharedFlight(pkg: Trip, flight: { outbound: string; returnDate: string }) {
+// The same window applies to explicitly linked flights and the shared pool.
+// Undated offers retain the existing flexible choice of departures.
+export function matchesTripWindow(pkg: Trip, flight: { outbound: string; returnDate: string }) {
   return !fixedWindow(pkg) || (flight.outbound === pkg.departureDate && flight.returnDate === pkg.returnDate);
 }
 
-export function sharedFlightScope(pkg: Trip) {
-  return and(isNull(packageDatesTable.packageId), fixedWindow(pkg) ? and(
-    eq(packageDatesTable.outbound, pkg.departureDate), eq(packageDatesTable.returnDate, pkg.returnDate),
-  ) : undefined);
+export function packageFlightScope(pkg: Trip & {id: string; type: string}) {
+  const dates = packageDatesTable;
+  return and(
+    or(eq(dates.packageId, pkg.id), pkg.type === "umrah" ? isNull(dates.packageId) : undefined),
+    fixedWindow(pkg) ? and(eq(dates.outbound, pkg.departureDate), eq(dates.returnDate, pkg.returnDate)) : undefined,
+  );
 }
 
 // Call after checking for an existing checkout, inside the booking transaction.
@@ -42,12 +46,10 @@ export async function departureAvailable(
   if (!(flight && flight.status === "open" &&
     flight.outbound >= calendar.format(new Date()) && flight.returnDate >= flight.outbound &&
     (flight.packageId === packageId || (flight.packageId === null && packageType === "umrah")))) return false;
-  if (flight.packageId === null) {
-    const [pkg] = await tx.select({
-      name: packagesTable.name, departureDate: packagesTable.departureDate, returnDate: packagesTable.returnDate,
-    }).from(packagesTable).where(eq(packagesTable.id, packageId));
-    if (!pkg || !matchesSharedFlight(pkg, flight)) return false;
-  }
+  const [pkg] = await tx.select({
+    name: packagesTable.name, departureDate: packagesTable.departureDate, returnDate: packagesTable.returnDate,
+  }).from(packagesTable).where(eq(packagesTable.id, packageId));
+  if (!pkg || !matchesTripWindow(pkg, flight)) return false;
   return fitsDeparture(tx, dateId, flight.capacity, seats);
 }
 

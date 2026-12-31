@@ -15,6 +15,7 @@ export interface BookingPackageSummary {
   returnDate: string | null;
   durationDays: number | null;
   travelWindow: string | null;
+  flightDetailsPending?: boolean;
   roomType: string | null;
   compactInclusions: string | null;
 }
@@ -213,6 +214,7 @@ export function buildSummaryFromRecords(params: {
     returnDate,
     durationDays,
     travelWindow: formatTravelWindow(departureDate, returnDate, durationDays),
+    flightDetailsPending: !params.packageDate && !!params.pkg.inclusions?.some(item => /\bflights?\b/i.test(item)),
     roomType: formatRoomTypeLabel(
       params.roomPreference,
       params.pkg.type,
@@ -278,6 +280,7 @@ export function buildChatPackageInfoLines(
   if (summary.travelWindow) {
     lines.push(`• Travel Dates: ${summary.travelWindow}`);
   }
+  if (summary.flightDetailsPending) lines.push("• Flight details pending");
   if (summary.roomType) {
     lines.push(`• Room Type: ${summary.roomType}`);
   }

@@ -1,9 +1,9 @@
-import { matchesSharedFlight, sharedFlightScope } from "../services/registration/departure";
+import { matchesTripWindow, packageFlightScope } from "../services/registration/departure";
 import { isListedPackage, isRegistrationClosed } from "../lib/packagePublication";
 import { invalidatePublicCatalogue } from "../services/publicSite";
 import { scheduleAvailability } from "../services/registration/scheduleAvailability";
 import { Router, type Request, type Response, type NextFunction } from "express";
-import { db, packagesTable, packageDatesTable } from "@workspace/db";
+import { db, packagesTable, packageDatesTable, bookingsTable } from "@workspace/db";
 import { getAuth } from "@clerk/express";
 import { eq, and, sql, desc, asc, gte, inArray, isNull, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -221,9 +221,9 @@ router.get("/packages", async (req, res) => {
     }
 
     const mapped = packages.map((p) => {
-      const specific = specificByPackage.get(p.id) ?? [];
+      const specific = (specificByPackage.get(p.id) ?? []).filter(date => matchesTripWindow(p, date));
       const combined = p.type === "umrah"
-        ? [...specific, ...globalDates.filter(date => matchesSharedFlight(p, date))] : specific;
+        ? [...specific, ...globalDates.filter(date => matchesTripWindow(p, date))] : specific;
       return toPackageResponse({
         ...p,
         packageDates: sortOpenDates(combined).map(date => withPlaces(p, date)),
@@ -259,9 +259,7 @@ router.get("/packages/:id", async (req, res) => {
   if (!pkg || !isListedPackage(pkg)) return res.status(404).json({ error: "Package not found" });
 
   const today = lagosToday();
-  const scopeFilter = pkg.type === "umrah"
-    ? or(eq(packageDatesTable.packageId, pkg.id), sharedFlightScope(pkg))
-    : eq(packageDatesTable.packageId, pkg.id);
+  const scopeFilter = packageFlightScope(pkg);
 
   const openDates = await db.query.packageDatesTable.findMany({
     where: and(
@@ -294,6 +292,7 @@ router.get("/package-dates", async (req, res) => {
       return res.status(404).json({ error: "Package not found" });
     }
     conditions.push(eq(packageDatesTable.packageId, packageId));
+    if (openOnly === "true") conditions.push(packageFlightScope(pkg));
   } else {
     conditions.push(isNull(packageDatesTable.packageId));
   }
@@ -340,9 +339,11 @@ router.post("/package-dates", requireAdmin as any, async (req, res) => {
     }
     const pkg = await db.query.packagesTable.findFirst({
       where: eq(packagesTable.id, packageId),
-      columns: { id: true },
+      columns: { id: true, name: true, departureDate: true, returnDate: true },
     });
     if (!pkg) return res.status(404).json({ error: "Package not found" });
+    if (!matchesTripWindow(pkg, { outbound, returnDate }))
+      return res.status(400).json({ error: "Departure and return must match this dated package." });
     resolvedPackageId = pkg.id;
   }
 
@@ -424,13 +425,27 @@ router.put("/package-dates/:id", requireAdmin as any, async (req, res) => {
     return res.json(existing);
   }
 
-  const [updated] = await db.update(packageDatesTable)
-    .set(updates)
-    .where(eq(packageDatesTable.id, req.params.id))
-    .returning();
-
-  if (!updated) return res.status(404).json({ error: "Flight schedule not found" });
-  return res.json(updated);
+  const result = await db.transaction(async tx => {
+    const [current] = await tx.select().from(packageDatesTable)
+      .where(eq(packageDatesTable.id, req.params.id)).for("update");
+    if (!current) return { status: 404, body: { error: "Flight schedule not found" } };
+    const next = { ...current, ...updates };
+    if (next.outbound !== current.outbound || next.returnDate !== current.returnDate || next.packageId !== current.packageId) {
+      const [booked] = await tx.select({ id: bookingsTable.id }).from(bookingsTable)
+        .where(eq(bookingsTable.packageDateId, current.id)).limit(1);
+      if (booked) return { status: 409, body: { error: "This flight has bookings. Add a new schedule instead of changing its dates or package." } };
+      if (next.returnDate < next.outbound) return { status: 400, body: { error: "Return cannot precede departure." } };
+      if (next.packageId) {
+        const pkg = await tx.query.packagesTable.findFirst({ where: eq(packagesTable.id, next.packageId) });
+        if (!pkg || !matchesTripWindow(pkg, next))
+          return { status: 400, body: { error: "Departure and return must match this dated package." } };
+      }
+    }
+    const [updated] = await tx.update(packageDatesTable).set(updates)
+      .where(eq(packageDatesTable.id, current.id)).returning();
+    return { status: 200, body: updated };
+  });
+  return res.status(result.status).json(result.body);
 });
 
 router.delete("/package-dates/:id", requireAdmin as any, async (req, res) => {

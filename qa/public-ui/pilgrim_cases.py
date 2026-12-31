@@ -33,11 +33,15 @@ def response(case, req, path, calls, package):
                 nationality="Nigerian", status="confirmed", amountPaid=2200000, totalPrice=2400000,
                 packageDate=dict(outbound="2031-01-14", returnDate="2031-01-24"),
                 profilePhotoUrl="/api/files/passports/blocked.jpg")
+    if case == "balance":
+        trip.update(packageDate=None, package=dict(package, inclusions=["Return Flights"]))
     trips = [] if case == "newcomer" else [trip]
     if case == "pass":
         trips.append({**trip, "id": "another", "reference": "QA-000", "fullName": "Test Traveller",
                       "packageDate": dict(outbound="2031-03-12", returnDate="2031-03-21")})
     calls.append((method, path))
+    if case == "registration" and method == "GET" and path == "/api/packages/umrah-a":
+        return dict(package, inclusions=["Return Flights"], packageDates=[])
     if case == "signupcallback":
         if path == "/api/package-followups/config":
             return dict(enabled=True)
@@ -277,6 +281,7 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
         expect(page.get_by_text("Package Summary", exact=True)).to_be_visible()
         if not baseline:
             expect(page.get_by_text("10 Jan 2031 – 20 Jan 2031", exact=True)).to_be_visible()
+            expect(page.get_by_text("Flight details pending", exact=True)).to_be_visible()
         snap("package")
         if mobile and not baseline:
             total = page.get_by_role("link", name="View total")
@@ -354,6 +359,8 @@ def exercise(case, page, visit, snap, on_screen, calls, baseline, mobile, out):
         return
     if case == "balance":
         visit(PAY, "main h1")
+        if not baseline:
+            expect(page.get_by_text("Flight details pending", exact=True)).to_be_visible()
         snap("pay")
         button = page.get_by_role("button", name="Pay Online · ₦200,000")
         button.evaluate("e=>e.scrollIntoView({block:'center',behavior:'instant'})")

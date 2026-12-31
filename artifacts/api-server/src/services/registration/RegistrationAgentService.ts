@@ -1,4 +1,4 @@
-import { sharedFlightScope } from "./departure";
+import { packageFlightScope } from "./departure";
 import { isPublishedPackage, isRegistrationClosed } from "../../lib/packagePublication";
 import { addMonthsIso, passportValidity } from "./passportValidity";
 import { interpretCommand } from "./chatCommands";
@@ -2914,7 +2914,7 @@ async function processInboundTurn(msg: InboundMessage): Promise<AgentTurnResult>
         const saved = await persistQuickChoices(cleared, built.quickChoices, built.hadFeedback, built.displayedQuote, built.sessionPatch);
         return { session: saved, deduped: false, reply: built.reply };
       }
-      if (curData.packageDateId || (curData.umrahPartySize && !curData.packageDateSkipped)) {
+      if (curData.packageDateId || !curData.packageDateSkipped) {
         const { dates, groupFull } = await getAvailableFlightDates(curData.packageId, requestedPlaces(curData));
         if (groupFull || (curData.umrahPartySize && curData.packageDateId && dates.length === 0)) {
           return reopenGroupPackages(current, actor);
@@ -4869,7 +4869,7 @@ function formatFlightButtonLabel(d: OpenFlightDateRow): string {
 }
 
 async function getAvailableFlightDates(packageId: string | null | undefined, minPlaces = 1): Promise<{
-  pkg: { id: string; name: string; type: string; price: string; departureDate: string; returnDate: string } | null;
+  pkg: { id: string; name: string; type: string; price: string; departureDate: string; returnDate: string; inclusions: string[] } | null;
   dates: OpenFlightDateRow[];
   groupFull?: boolean;
 }> {
@@ -4879,12 +4879,11 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
   const pkg = await db.query.packagesTable.findFirst({
     where: eq(packagesTable.id, packageId),
     columns: { id: true, name: true, type: true, price: true, capacity: true, currentBookings: true, isActive: true, status: true,
-      countdownEnabled: true, countdownExpiry: true, departureDate: true, returnDate: true },
+      countdownEnabled: true, countdownExpiry: true, departureDate: true, returnDate: true, inclusions: true },
   });
   if (!pkg || !isPublishedPackage(pkg) || isRegistrationClosed(pkg)) return { pkg: null, dates: [] };
 
   const today = lagosTodayIso();
-  const isUmrah = String(pkg.type || "").toLowerCase() === "umrah";
   const rows = await db
     .select({
       id: packageDatesTable.id,
@@ -4903,9 +4902,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
         eq(packageDatesTable.status, "open"),
         sql`${packageDatesTable.outbound} >= ${today}`,
         sql`${packageDatesTable.returnDate} >= ${packageDatesTable.outbound}`,
-        isUmrah
-          ? or(eq(packageDatesTable.packageId, pkg.id), sharedFlightScope(pkg))
-          : eq(packageDatesTable.packageId, pkg.id),
+        packageFlightScope(pkg),
       ),
     )
     .orderBy(
@@ -4916,7 +4913,7 @@ async function getAvailableFlightDates(packageId: string | null | undefined, min
 
   const withPlaces = await scheduleAvailability(db, rows);
   const dates = rows.map(row => withPlaces(pkg, row)).filter(d => !("placesLeft" in d) || Number(d.placesLeft) >= minPlaces);
-  return { pkg, dates, groupFull: minPlaces > 1 && rows.length > 0 && !dates.length };
+  return { pkg, dates, groupFull: rows.length > 0 && !dates.length };
 }
 
 const GROUP_FULL_PATCH = {
@@ -4924,7 +4921,7 @@ const GROUP_FULL_PATCH = {
   awaitingFlightDate: undefined, flightDatePage: undefined, flightDateMenu: undefined,
   specialRequestAddonIds: undefined, displayedQuote: undefined, confirmed: false,
   packagePage: 0, quickChoices: undefined,
-  lastFeedback: "No listed departure has enough places for your group. Choose another package or send /human for help.",
+  lastFeedback: "No listed departure has enough places for this booking. Choose another package or send /human for help.",
 };
 
 async function reopenGroupPackages(session: AiRegistrationSession, actor: ResolvedChannelActor): Promise<AgentTurnResult> {
@@ -7061,7 +7058,6 @@ async function handleNormalUserSmartAutoApprove(
     }
   }
   if (!effectiveDepartureDate) {
-    const isUmrah = String(pkgRow.type || "").toLowerCase() === "umrah";
     const [earliestOpenDate] = await db
       .select({ outbound: packageDatesTable.outbound })
       .from(packageDatesTable)
@@ -7069,9 +7065,7 @@ async function handleNormalUserSmartAutoApprove(
         and(
           eq(packageDatesTable.status, "open"),
           sql`${packageDatesTable.outbound} > ${today}`,
-          isUmrah
-            ? or(eq(packageDatesTable.packageId, pkgRow.id), sharedFlightScope(pkgRow))
-            : eq(packageDatesTable.packageId, pkgRow.id),
+          packageFlightScope(pkgRow),
         ),
       )
       .orderBy(asc(packageDatesTable.outbound))
@@ -7622,13 +7616,14 @@ async function buildReplyContent(
       const packageWindow = flightInfo.pkg && !flightInfo.dates.length
         ? formatTravelWindow(flightInfo.pkg.departureDate, flightInfo.pkg.returnDate)
         : null;
+      const pendingFlight = flightInfo.pkg?.inclusions?.some(item => /\bflights?\b/i.test(item));
       const flightScheduleLine = selectedFlight
         ? `• Flight Schedule: ${formatFlightScheduleLine(selectedFlight)}`
         : typeof data.packageDateId === "string" && data.packageDateId.trim()
           ? "• Flight Schedule: ⚠️ Selected departure is no longer available — send 'edit flight' to pick another"
           : flightInfo.dates.length > 0
             ? "• Flight Schedule: To be assigned by staff"
-            : packageWindow ? `• Package dates: ${packageWindow}` : null;
+            : packageWindow ? `• Package dates: ${packageWindow}${pendingFlight ? "\n• Flight details pending" : ""}` : null;
       const editFlightHint = flightInfo.dates.length > 0 ? ", 'edit flight'" : "";
 
       const validity = await checkChatPassport(data);

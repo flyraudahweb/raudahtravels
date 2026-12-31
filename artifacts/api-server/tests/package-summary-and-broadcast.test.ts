@@ -84,9 +84,18 @@ describe("Package summary & compact receipts", () => {
     const chatLines = buildChatPackageInfoLines(summary, { includeInclusions: true });
     expect(chatLines).toEqual([
       "• Travel Dates: 1 Mar 2027 – 15 Mar 2027 (14 days)",
+      "• Flight details pending",
       "• Room Type: 2-Person Room (Upgraded)",
       "• Package Includes: Return Flight • Umrah Visa • Makkah Hotel • Transfers (+1 more)",
     ]);
+  });
+
+  it("removes the pending notice once the booking has an assigned departure", () => {
+    const summary = buildSummaryFromRecords({
+      packageId: "example", pkg: { name: "Example", inclusions: ["Return Flights"] },
+      packageDate: { outbound: "2090-01-19", returnDate: "2090-02-02" },
+    });
+    expect(buildChatPackageInfoLines(summary).join(" ")).not.toContain("pending");
   });
 
   it("renders a compact single-page A4 PDF receipt with key package summary", async () => {

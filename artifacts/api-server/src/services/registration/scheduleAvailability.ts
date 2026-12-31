@@ -15,6 +15,7 @@ type Package = {
 export async function scheduleAvailability(
   executor: DbExecutor,
   dates: Schedule[],
+  mode: "registration" | "existing-booking" = "registration",
 ) {
   const ids = dates.filter((d) => Number(d.capacity) > 0).map((d) => d.id);
   const b = bookingsTable;
@@ -33,9 +34,9 @@ export async function scheduleAvailability(
     : [];
   const used = new Map(rows.map((row) => [row.id, row.used]));
   return <T extends Schedule>(pkg: Package, date: T) => {
-    if (!pkg.isActive || pkg.status !== "active") return date;
+    if (mode === "registration" && (!pkg.isActive || pkg.status !== "active")) return date;
     // A null departure limit means no separate cap. An explicit zero is full.
-    const remaining = pkg.capacity > 0 && Number.isInteger(pkg.currentBookings) && pkg.currentBookings >= 0
+    const remaining = mode === "registration" && pkg.capacity > 0 && Number.isInteger(pkg.currentBookings) && pkg.currentBookings >= 0
       ? Math.max(0, pkg.capacity - pkg.currentBookings)
       : Infinity;
     if (remaining === Infinity && date.capacity == null) return date;

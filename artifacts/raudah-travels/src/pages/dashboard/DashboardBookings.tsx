@@ -1,3 +1,4 @@
+import { PackageTravelDates } from "@/components/FlightSchedulePicker";
 import LoadError from "./LoadError";
 import { useState, useMemo } from "react";
 import { useListBookings, getListBookingsQueryKey } from "@workspace/api-client-react";
@@ -400,6 +401,9 @@ export default function DashboardBookings() {
                   </div>
                 </div>
 
+                {!b.packageDate && !b.packageDateId && ["confirmed", "pending"].includes(b.status) && (
+                  <PackageTravelDates trip={b.package} />
+                )}
                 {b.packageDate && (
                   <div className="rounded-xl border border-[#DCE3F0] p-4 space-y-2">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] flex items-center gap-1.5">

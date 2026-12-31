@@ -2560,6 +2560,41 @@ describe("package checkout consistency", () => {
     expect(saved.every(row => row.packageDateId === null)).toBe(true);
   });
 
+  it("assigns a matching flight once after package sellout and preserves the original price", async () => {
+    const packageId = await packageWithCapacity(1);
+    await module.db.update(module.packagesTable).set({
+      name: "Luxury 19th January", departureDate: "2090-01-19", returnDate: "2090-02-02",
+    }).where(eq(module.packagesTable.id, packageId));
+    const wrong = { id: randomUUID(), packageId, outbound: "2090-01-19", returnDate: "2090-02-10", airline: "Wrong" };
+    expect((await legacyRequest("/package-dates", "super", { ...wrong, capacity: 1 })).status).toBe(400);
+    // A historic explicit link with a different return must not force the wrong trip.
+    await module.db.insert(module.packageDatesTable).values(wrong);
+    const get = async (path: string) => (await legacyRequest(path, "super", undefined, "GET")).json();
+    expect((await get("/packages/" + packageId)).packageDates).toEqual([]);
+    expect((await get("/package-dates?openOnly=true&packageId=" + packageId)).dates).toEqual([]);
+    const draft = { packageId, fullName: "Example Traveller", checkoutId: randomUUID() };
+    expect((await legacyRequest("/bookings", "user", { ...draft, packageDateId: wrong.id })).status).toBe(409);
+    expect((await legacyRequest("/bookings", "user", draft)).status).toBe(201);
+    const [before] = await module.db.query.bookingsTable.findMany();
+    const path = "/admin/bookings/" + before.id;
+    expect((await get(path + "/available-flights")).packageDates).toEqual([]);
+    expect((await legacyRequest(path + "/available-flights", "user", undefined, "GET")).status).toBe(403);
+    const flight = { ...wrong, id: randomUUID(), airline: "Right", returnDate: "2090-02-02", capacity: 1 };
+    await module.db.insert(module.packageDatesTable).values(flight);
+    expect((await get(path + "/available-flights")).packageDates).toMatchObject([{ id: flight.id, placesLeft: 1 }]);
+    const assign = (id: string) => legacyRequest(path + "/upgrade-package", "super", {
+      newPackageId: packageId, newPackageDateId: id, assignFlightOnly: true,
+    });
+    expect((await assign(wrong.id)).status).toBe(409);
+    const attempts = await Promise.all([assign(flight.id), assign(flight.id)]);
+    expect(attempts.map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await legacyRequest("/package-dates/" + flight.id, "super", { returnDate: wrong.returnDate }, "PUT")).status).toBe(409);
+    expect(await module.db.query.bookingsTable.findMany()).toMatchObject([{
+      packageId, packageDateId: flight.id, totalPrice: before.totalPrice, amountPaid: before.amountPaid, status: before.status,
+    }]);
+    expect(await module.db.query.paymentsTable.findMany()).toEqual([]);
+  });
+
   it("keeps unrelated shared dates off dated Umrah offers, including stale selections", async () => {
     const packageId = await packageWithCapacity(6);
     await module.db.update(module.packagesTable).set({

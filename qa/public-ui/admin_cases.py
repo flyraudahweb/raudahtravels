@@ -92,6 +92,10 @@ def response(case, path, package, query=""):
             dict(package, name="Agency draft", id="draft", status="draft", isActive=False),
             dict(package, name="Old offer", id="old", status="archived", isActive=False),
         ], total=3)
+    if case == "profiles" and path == "/api/admin/bookings/qa/available-flights":
+        return dict(package, packageDates=[dict(id="matching", outbound=package["departureDate"],
+                    returnDate=package["returnDate"], airline="Example Air", outboundRoute="KANO-JEDDAH",
+                    status="open", placesLeft=1)])
     if case == "desk" and path == "/api/packages":
         # Exercise schedules outside Umrah, with and without a capacity.
         flight = dict(id="flight-hajj", outbound="2031-01-10", returnDate="2031-01-20",
@@ -312,6 +316,26 @@ def exercise(case, page, visit, snap, calls, mobile):
         page.get_by_test_id("row-pilgrim-qa").click()
         panel("Pilgrim Profile", "pilgrim")
         profile = page.locator(".ops-panel")
+        page.route("**/api/admin/bookings/qa/available-flights", lambda route: route.fulfill(json={
+            "id": "umrah-a", "type": "umrah", "departureDate": "2031-01-10",
+            "returnDate": "2031-01-20", "packageDates": []
+        }), times=1)
+        assign = profile.get_by_role("button", name="Assign flight", exact=True)
+        assign.click(timeout=5000)
+        pending = page.get_by_role("dialog", name="Assign flight")
+        expect(pending).to_contain_text("No matching flight yet")
+        expect(pending.get_by_role("button", name="Confirm flight")).to_be_disabled()
+        snap("pending-flight")
+        pending.get_by_role("button", name="Cancel").click()
+        expect(pending).to_have_count(0)
+        assign.click(timeout=5000)
+        flight = page.get_by_role("dialog", name="Assign flight")
+        expect(flight).to_contain_text("Example Air")
+        expect(flight.get_by_role("button", name="Confirm flight")).to_be_enabled()
+        expect(flight).not_to_contain_text("Confirm Change")
+        snap("assign-flight")
+        flight.get_by_role("button", name="Cancel").click()
+        expect(flight).to_have_count(0)
         profile.evaluate("""el => {
             for (const target of el.querySelectorAll('.ops-profile-scroll, .ops-panel-body'))
                 target.scrollTop = target.scrollHeight;
